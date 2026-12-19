@@ -54,7 +54,7 @@ function makeService(over: {
     removeFile: vi.fn().mockResolvedValue(undefined),
   };
   const storageService = {
-    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
   };
   const fileService = {
     getFileById: vi.fn().mockResolvedValue(

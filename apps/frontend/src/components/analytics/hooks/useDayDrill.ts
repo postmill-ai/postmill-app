@@ -11,6 +11,9 @@ interface DayDrillParams {
   integrations: string[];
   /** Campaign filter (1.6) — server-scopes the day drill to these campaigns' posts. */
   campaigns?: string[];
+  /** Chart window — lets percent drills reconstruct the series post set. */
+  from?: string;
+  to?: string;
 }
 
 function serializeParams(p: DayDrillParams): string {
@@ -22,6 +25,8 @@ function serializeParams(p: DayDrillParams): string {
   if (p.campaigns?.length) {
     params.set('campaigns', p.campaigns.join(','));
   }
+  if (p.from) params.set('from', p.from);
+  if (p.to) params.set('to', p.to);
   return `/public/v1/analytics/day?${params.toString()}`;
 }
 

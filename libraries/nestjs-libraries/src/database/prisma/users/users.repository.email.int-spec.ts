@@ -2,6 +2,7 @@ import { inject } from 'vitest';
 import {
   PrismaRepository,
   PrismaService,
+  PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { UsersRepository } from './users.repository';
@@ -16,6 +17,7 @@ describe('UsersRepository email lookup (integration)', () => {
       new PrismaRepository<'userOrganization'>(
         prisma as unknown as PrismaService,
       ),
+      new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const domain = `lookup-${suffix}.example.com`;

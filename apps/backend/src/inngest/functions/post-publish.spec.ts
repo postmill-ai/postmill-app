@@ -28,6 +28,7 @@ import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/p
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
+import { SocialPostPartialError } from '@postmill-ai/provider-kernel';
 
 describe('createPostPublishFunctions', () => {
   const postActivity = {} as any;
@@ -116,6 +117,16 @@ const makeStep = () => ({
   waitForEvent: vi.fn(async () => {}),
 });
 
+// Mirrors Inngest's step state boundary: step outputs are JSON-serialized and
+// errors lose custom fields unless they are returned as normal step data.
+const makeSerializingStep = () => ({
+  ...makeStep(),
+  run: vi.fn(async (_id: string, fn: () => any) => {
+    const value = await fn();
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  }),
+});
+
 const rootPost = (over: any = {}) => ({
   id: 'post-1',
   organizationId: 'org-1',
@@ -144,6 +155,7 @@ const makeActivity = (over: any = {}) => {
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
     claimForRepeat: vi.fn(async () => 1),
+    markPublishAttempt: vi.fn(async () => 1),
     isOrganizationPaused: vi.fn(async () => false),
     postSocial: vi.fn(async () => [
       { postId: 'PLATFORM123', releaseURL: 'http://x/1' },
@@ -226,7 +238,83 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
   });
 
-  it('atomically claims a repeat occurrence before publishing', async () => {
+  it('KAN-948 — stamps the publish attempt inside post-social before the provider call', async () => {
+    const order: string[] = [];
+    const activity = makeActivity({
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push('post');
+        return [{ postId: 'PLATFORM123', releaseURL: 'http://x/1' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(step.run).toHaveBeenCalledWith('post-social', expect.any(Function));
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      'post-1',
+      'org-1'
+    );
+    expect(order).toEqual(['attempt', 'post']);
+  });
+
+  it('persists provider-returned settings with the publish result', async () => {
+    const settings = { __type: 'slack', channel: 'C_STORED' };
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        { postId: '1700000000.000100', releaseURL: 'http://x/1', settings },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      '1700000000.000100',
+      'http://x/1',
+      'org-1',
+      settings,
+      undefined
+    );
+  });
+
+  it('persists every additional release returned by a multi-story publish', async () => {
+    const additionalReleases = [
+      {
+        postId: 'earlier-story',
+        releaseURL: 'https://facebook.com/stories/earlier-story',
+      },
+    ];
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'final-story',
+          releaseURL: 'https://facebook.com/stories/final-story',
+          additionalReleases,
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'final-story',
+      'https://facebook.com/stories/final-story',
+      'org-1',
+      undefined,
+      additionalReleases
+    );
+  });
+
+  it('0.7 — repeat events skip the claim entirely', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
     const occurrenceDate = '2026-07-08T00:00:00.000Z';
@@ -299,6 +387,59 @@ describe('runPostPublish handler', () => {
     ).toBe(false);
     expect(activity.notifyPostFailed).not.toHaveBeenCalled();
     expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('rejects a provider result with status error without marking the post published', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          id: 'post-1',
+          postId: '',
+          releaseURL: 'https://kick.com/channel',
+          status: 'error',
+          error: 'Kick rejected the chat message',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostFailed.mock.calls[0][4]).toBe(
+      'Kick rejected the chat message'
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('KAN-1219 — a result without a platform post id fails instead of persisting PUBLISHED', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: '',
+          releaseURL: 'https://primal.net/e/',
+          status: 'completed',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-1']);
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
   });
 
   it('0.10 — a step-propagated RefreshTokenError (name only) reaches refresh-token', async () => {
@@ -666,6 +807,46 @@ describe('runPostPublish handler', () => {
     expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
   });
 
+  it('redacts credentials from a provider failure before notifying post-failed', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error(
+          'Outbound request to https://graph.facebook.com/v20.0/video-1?fields=status&access_token=live-secret timed out after 30000ms'
+        );
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    const notifiedMessage = activity.notifyPostFailed.mock.calls[0][4];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
+  });
+
+  it('redacts access_token before persisting the error or notifying on publish failure', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error(
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out after 30000ms'
+        );
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    const failedCall = activity.notifyPostFailed.mock.calls[0];
+    expect(failedCall[4]).not.toContain('SECRET123');
+    expect(failedCall[4]).toContain('access_token=[REDACTED]');
+    const errorStateCall = activity.changeState.mock.calls.find(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(JSON.stringify(errorStateCall)).not.toContain('SECRET123');
+    expect(JSON.stringify(errorStateCall)).toContain('access_token=[REDACTED]');
+  });
+
   it('2.4 — send-webhooks receives the internal post id, not the platform release id', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
@@ -719,7 +900,7 @@ describe('runPostPublish handler', () => {
     const step = makeStep();
 
     // A rethrown StepError would be final and leave the row PUBLISHING for the
-    // stale-claim recovery to republish, so the write is retried in a new step.
+    // stale-claim recovery to flag ERROR, so the write is retried in a new step.
     await expect(handler({ step, event: runEvent() })).resolves.toBeUndefined();
 
     expect(step.run).toHaveBeenCalledWith('record-published', expect.any(Function));
@@ -794,7 +975,8 @@ describe('runPostPublish handler', () => {
       expect.anything(),
       expect.anything(),
       'hi',
-      expect.objectContaining({ firstComment: 'hi' })
+      expect.objectContaining({ firstComment: 'hi' }),
+      expect.any(String)
     );
   });
 
@@ -1040,6 +1222,145 @@ describe('runPostPublish handler', () => {
     expect(payload.data.repeat).toBe(true);
   });
 
+  it('KAN-635 — a stored negative repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublished).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(0);
+  });
+
+  it('KAN-635 — a negative interval keeps the plug step ids of the release list shape', async () => {
+    // A negative interval must not remove the repeat-post slot: doing so would
+    // shift every plug down one index and renumber the step ids of an in-flight
+    // v1.6.0/release run whose memoized steps are keyed by that index.
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      globalPlugs: vi.fn(async () => [
+        { type: 'global', plugId: 'plug-a', delay: 60_000, totalRuns: 1 },
+      ]),
+      processPlug: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    const sleepIds = step.sleep.mock.calls.map(([id]: [string]) => id);
+    expect(sleepIds).toContain('wait-plug-delay-0');
+    expect(sleepIds).toContain('wait-plug-delay-1');
+
+    const runIds = step.run.mock.calls.map(([id]: [string]) => id);
+    expect(runIds).toContain('process-global-plug-1');
+    expect(runIds).not.toContain('process-global-plug-0');
+    expect(activity.processPlug).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a stored zero repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 0 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a positive repeat interval still sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 7 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(repeatSends[0][1].data).toEqual(
+      expect.objectContaining({ repeat: true, postNow: true })
+    );
+  });
+
+  it('KAN-635 — a stored negative repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: -3 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublished).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(0);
+  });
+
+  it('KAN-635 — a stored zero repeat interval publishes once and never sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 0 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('KAN-635 — a positive repeat interval still sends repeat-post', async () => {
+    const post = rootPost({ intervalInDays: 7 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(repeatSends[0][1].data).toEqual(
+      expect.objectContaining({ repeat: true, postNow: true })
+    );
+  });
+
   it('resumed repeat-post advances from the scheduled occurrence cursor', async () => {
     const post = rootPost({
       publishDate: '2026-07-01T00:00:00.000Z',
@@ -1070,6 +1391,56 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe('2026-07-15T00:00:00.000Z');
     expect(payload.id).toBe(
       `post_post-1_repeat_0_${Date.parse('2026-07-15T00:00:00.000Z')}`
+    );
+  });
+
+  it('KAN-1472 — repeat occurrences pass the occurrence date, not the row publishDate, to every publish step', async () => {
+    const publishDate = '2026-07-01T00:00:00.000Z';
+    const occurrenceDate = '2026-07-08T00:00:00.000Z';
+    const root = rootPost({
+      publishDate,
+      settings: JSON.stringify({ firstComment: 'hi' }),
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 0,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate,
+      }),
+    });
+
+    expect(activity.postSocial).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postComment).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postFirstComment).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'hi',
+      expect.objectContaining({ firstComment: 'hi' }),
+      occurrenceDate
     );
   });
 
@@ -1201,6 +1572,457 @@ describe('runPostPublish handler', () => {
       `post_post-1_repeat_0_${Date.parse('2026-07-04T00:00:00.000Z')}`
     );
     expect(second.id).not.toBe(first.id);
+  });
+
+  it('KAN-2387 — persists partial comment successes and unfinished targets before marking the child ERROR', async () => {
+    const root = rootPost({
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 0,
+      settings: JSON.stringify({ subreddit: ['a', 'b'] }),
+      integration: root.integration,
+    };
+    const partialError = new SocialPostPartialError(
+      'reddit',
+      [
+        {
+          id: child.id,
+          postId: 'c1',
+          releaseURL: 'http://reddit/c1',
+          status: 'published',
+        },
+      ],
+      2,
+      undefined,
+      'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)'
+    );
+    const activity = makeActivity({
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postSocial: vi.fn(async () => [
+        { id: root.id, postId: 'a,b', releaseURL: 'http://a,http://b' },
+      ]),
+      postComment: vi.fn(async () => {
+        throw partialError;
+      }),
+      savePartialPost: vi.fn(async () => {}),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeSerializingStep(), event: runEvent() });
+
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePostSettings).toHaveBeenCalledWith(
+      child.id,
+      expect.any(String),
+      'org-1'
+    );
+    const savedSettings = JSON.parse(
+      activity.updatePostSettings.mock.calls[0][1]
+    );
+    expect(savedSettings.subreddit).toEqual(['a', 'b']);
+    expect(savedSettings.__postmillPartialCommentRetry).toEqual({
+      pendingPostId: 'b',
+      completedPostId: 'c1',
+      completedReleaseURL: 'http://reddit/c1',
+      completedCount: 1,
+      totalTargets: 2,
+    });
+    expect(activity.savePartialPost).toHaveBeenCalledWith(
+      child.id,
+      'c1',
+      'http://reddit/c1',
+      'org-1'
+    );
+    expect(activity.updatePost).not.toHaveBeenCalledWith(
+      child.id,
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+    expect(activity.changeState).toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      'org-1',
+      expect.objectContaining({
+        name: 'SocialPostPartialError',
+        message: partialError.message,
+        responses: partialError.responses,
+        totalTargets: 2,
+      }),
+      [child]
+    );
+  });
+
+  it('KAN-2387 — retries only unfinished Reddit comment targets and merges the completed ones', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b',
+      releaseURL: 'http://a,http://b',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 2,
+        },
+      }),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c2', releaseURL: 'http://reddit/c2' },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b',
+      undefined,
+      root.integration,
+      [child],
+      expect.any(String)
+    );
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      child.id,
+      'c1,c2',
+      'http://reddit/c1,http://reddit/c2',
+      'org-1',
+      { subreddit: ['a', 'b'] },
+      undefined
+    );
+    expect(activity.changeState).not.toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('KAN-2387 — a successful child retry skips root post-loop side effects and first comments', async () => {
+    const rootPublishDate = '2026-07-01T00:00:00.000Z';
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b',
+      releaseURL: 'http://a,http://b',
+      publishDate: rootPublishDate,
+      intervalInDays: 3,
+      settings: JSON.stringify({
+        firstComment: 'Root first comment',
+        firstCommentId: 'FC-ROOT',
+        firstCommentPostedAt: '2026-07-01T00:05:00.000Z',
+        firstCommentOccurrenceDate: rootPublishDate,
+      }),
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: '2026-07-03T00:00:00.000Z',
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 2,
+        },
+      }),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c2', releaseURL: 'http://reddit/c2' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    // The retried child comments under the root occurrence timestamp, not the
+    // retry's fresh publishDate.
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b',
+      undefined,
+      root.integration,
+      [child],
+      rootPublishDate
+    );
+    // Root-level side effects already ran in the original publish run.
+    expect(activity.postFirstComment).not.toHaveBeenCalled();
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+    expect(activity.internalPlugs).not.toHaveBeenCalled();
+    expect(activity.globalPlugs).not.toHaveBeenCalled();
+    expect(
+      step.sendEvent.mock.calls.some((c: any[]) =>
+        String(c[0]).startsWith('repeat-post-')
+      )
+    ).toBe(false);
+    // The completed thread still gets its finisher.
+    expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['disabled', 'Channel disabled'],
+    ['refreshNeeded', 'Refresh channel needed'],
+  ])(
+    'KAN-2387 — a child retry on a %s channel fails only the child and leaves the root PUBLISHED',
+    async (flag, expectedMessage) => {
+      const root = rootPost({
+        state: 'PUBLISHED',
+        releaseId: 'a,b',
+        releaseURL: 'http://a,http://b',
+        integration: {
+          ...rootPost().integration,
+          providerIdentifier: 'reddit',
+          name: 'Reddit',
+          [flag]: true,
+        },
+      });
+      const child = {
+        id: 'post-2',
+        organizationId: 'org-1',
+        state: 'QUEUE',
+        integrationId: 'int-1',
+        publishDate: new Date(Date.now() - 1000).toISOString(),
+        delay: 0,
+        settings: JSON.stringify({
+          subreddit: ['a', 'b'],
+          __postmillPartialCommentRetry: {
+            pendingPostId: 'b',
+            completedPostId: 'c1',
+            completedReleaseURL: 'http://reddit/c1',
+            completedCount: 1,
+            totalTargets: 2,
+          },
+        }),
+        integration: root.integration,
+      };
+      const activity = makeActivity({
+        getPost: vi.fn(async () => child),
+        getPostsList: vi.fn(async () => [root, child]),
+        isCommentable: vi.fn(async () => true),
+      });
+      const handler = getHandler(activity);
+
+      await handler({
+        step: makeStep(),
+        event: runEvent({ postId: child.id }),
+      });
+
+      const errorCalls = activity.changeState.mock.calls.filter(
+        (c: any[]) => c[1] === 'ERROR'
+      );
+      expect(errorCalls).toEqual([
+        [child.id, 'ERROR', 'org-1', expectedMessage, [child]],
+      ]);
+      expect(activity.notifyChannelError).toHaveBeenCalledWith(
+        root.organizationId,
+        root.integration.name,
+        root.integration.providerIdentifier,
+        flag === 'disabled' ? 'disabled' : 'refresh',
+        child.id
+      );
+      expect(root.state).toBe('PUBLISHED');
+      expect(activity.postComment).not.toHaveBeenCalled();
+      expect(activity.sendWebhooks).not.toHaveBeenCalled();
+    }
+  );
+
+  it('KAN-2387 — accumulates completed targets when a retry partially fails again', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b,c',
+      releaseURL: 'http://a,http://b,http://c',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b', 'c'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b,c',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 3,
+        },
+      }),
+      integration: root.integration,
+    };
+    const partialError = new SocialPostPartialError(
+      'reddit',
+      [
+        {
+          id: child.id,
+          postId: 'c2',
+          releaseURL: 'http://reddit/c2',
+          status: 'published',
+        },
+      ],
+      2,
+      undefined,
+      'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)'
+    );
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw partialError;
+      }),
+      savePartialPost: vi.fn(async () => {}),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b,c',
+      undefined,
+      root.integration,
+      [child],
+      expect.any(String)
+    );
+    const savedSettings = JSON.parse(
+      activity.updatePostSettings.mock.calls[0][1]
+    );
+    expect(savedSettings.__postmillPartialCommentRetry).toEqual({
+      pendingPostId: 'c',
+      completedPostId: 'c1,c2',
+      completedReleaseURL: 'http://reddit/c1,http://reddit/c2',
+      completedCount: 2,
+      totalTargets: 3,
+    });
+  });
+
+  it('KAN-2387 — accepts a legacy memoized PostResponse[] post-comment step result', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a',
+      releaseURL: 'http://reddit/a',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({ subreddit: ['a', 'b'] }),
+      integration: root.integration,
+    };
+    const legacyResponses = [
+      { id: child.id, postId: 'c1', releaseURL: 'http://reddit/c1' },
+    ];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw new Error('memoized post-comment step must not re-run');
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) =>
+        id === 'post-comment'
+          ? JSON.parse(JSON.stringify(legacyResponses))
+          : fn()
+      ),
+    };
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postComment).not.toHaveBeenCalled();
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      child.id,
+      'c1',
+      'http://reddit/c1',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.changeState).not.toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
   });
 
   it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {

@@ -27,13 +27,83 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function extractErrorDetail(body: unknown): string | undefined {
+  if (typeof body === 'string') {
+    return body.trim() || undefined;
+  }
+  if (!body || typeof body !== 'object') {
+    return undefined;
+  }
+
+  const record = body as Record<string, unknown>;
+  for (const key of ['msg', 'message', 'error']) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+    if (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((entry) => typeof entry === 'string')
+    ) {
+      return (value as string[]).join('; ');
+    }
+  }
+  return undefined;
+}
+
+async function readResponseBody(res: Response): Promise<unknown> {
+  const text = await res.text();
+  if (!text) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Thrown when the Postmill API responds with a non-2xx status.
+ *
+ * The parsed response body is preserved on `body` so callers can inspect the
+ * API's error envelope (`{ msg }`, `{ message }`, ...) without re-reading the
+ * response.
+ */
+export class PostmillApiError extends Error {
+  readonly status: number;
+  readonly statusText: string;
+  readonly url: string;
+  readonly body: unknown;
+
+  constructor(
+    response: { status: number; statusText?: string; url: string },
+    body: unknown
+  ) {
+    const statusText = response.statusText || '';
+    const statusLabel = `HTTP ${response.status}${statusText ? ` ${statusText}` : ''}`;
+    const detail = extractErrorDetail(body);
+    super(
+      detail
+        ? `Postmill API request failed (${statusLabel}): ${detail}`
+        : `Postmill API request failed (${statusLabel})`
+    );
+    this.name = 'PostmillApiError';
+    this.status = response.status;
+    this.statusText = statusText;
+    this.url = response.url;
+    this.body = body;
+  }
+}
+
 export default class Postmill {
   constructor(
     private _apiKey: string,
     private _path = 'https://api.postmill.ai'
   ) {}
 
-  private _request(
+  private async _request(
     method: string,
     path: string,
     options: { body?: unknown; query?: Record<string, unknown>; form?: FormData } = {}
@@ -56,7 +126,15 @@ export default class Postmill {
       init.body = JSON.stringify(options.body);
     }
 
-    return fetch(url, init).then((res) => res.json());
+    const res = await fetch(url, init);
+    const body = await readResponseBody(res);
+    if (!res.ok) {
+      throw new PostmillApiError(
+        { status: res.status, statusText: res.statusText, url },
+        body
+      );
+    }
+    return body;
   }
 
   async post(posts: CreatePostDto): Promise<unknown> {
@@ -83,14 +161,7 @@ export default class Postmill {
     const blob = new Blob([file as unknown as BlobPart], { type });
     formData.append('file', blob, extension);
 
-    return fetch(`${this._path}/public/v1/upload`, {
-      method: 'POST',
-      // @ts-ignore
-      body: formData,
-      headers: {
-        Authorization: this._apiKey,
-      },
-    }).then((res) => res.json());
+    return this._request('POST', '/upload', { form: formData });
   }
 
   async uploadFromUrl(url: string): Promise<unknown> {

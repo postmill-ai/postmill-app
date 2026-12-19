@@ -15,7 +15,6 @@ export const metadata: ProviderMetadata = {
     "vision"
   ],
   "mediaCategories": [
-    "image-to-image",
     "image-to-video",
     "text-to-image",
     "text-to-video"
@@ -46,11 +45,6 @@ export const metadata: ProviderMetadata = {
       "gpt-image-1",
       "flux-2-pro",
       "flux-2-flex"
-    ],
-    "image-to-image": [
-      "flux-kontext-pro",
-      "flux-kontext-max",
-      "gpt-image-1"
     ],
     "text-to-video": [
       "wan-v2.6-t2v",

@@ -87,6 +87,10 @@ const SELF_SCOPED_CONTROLLERS = new Set<string>([
   'OAuthAppController',
   // /user/approved-apps/* — a user managing their own approved apps.
   'ApprovedAppsController',
+  // /settings/team/leave — self-service exit: the caller can only remove their
+  // own membership (the service refuses the last enabled owner). Gating it on
+  // an org permission would trap members whose role lacks that permission.
+  'LeaveOrganizationController',
 ]);
 
 // Super-admin controllers: the class-level gate is SuperAdminGuard, not RBAC.
@@ -96,6 +100,7 @@ const ADMIN_CONTROLLERS = new Set<string>([
   'AdminNotificationsController',
   'AdminProvidersController',
   'AdminOrgsController',
+  'AdminLifetimeCodesController',
 ]);
 
 // Public, unauthenticated, or external-callback controllers.
@@ -231,15 +236,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
   // Render-worker progress sink: token-gated (verifyMediaJobWebhookToken against the
   // job's org from the Redis payload), writes only an ephemeral progress key.
   'DesignRenderFrameController.renderProgress',
-
-  // Billing self-service endpoints (discount, trial finish, checkout, proration preview).
-  // These are intentionally open to any authenticated org member managing their own
-  // subscription; every other billing mutation carries @RequirePermission('billing', 'manage').
-  'BillingController.applyDiscount',
-  'BillingController.finishTrial',
-  'BillingController.embedded',
-  'BillingController.subscribe',
-  'BillingController.prorate',
 
   // Enterprise onboarding/integration handshake endpoints. Auth is via signed JWT +
   // API-key hash, not org RBAC.
@@ -414,6 +410,7 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
     const gatedControllers = [
       'PublicAnalyticsV1Controller',
       'PublicIntegrationsController',
+      'BillingController',
       'CampaignsController',
       'ChannelConfigPerTenantController',
       'ContentPackController',

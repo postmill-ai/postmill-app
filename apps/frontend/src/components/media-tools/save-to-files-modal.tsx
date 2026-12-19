@@ -7,6 +7,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 interface SaveToFilesModalProps {
   url: string;
@@ -83,7 +84,10 @@ export const SaveToFilesModal: FC<SaveToFilesModalProps> = ({ url, name, source,
         });
       }
       if (!res.ok) {
-        toaster.show(t('failed_to_save_file', 'Failed to save file'), 'warning');
+        toaster.show(
+          await readErrorMessage(res, t('failed_to_save_file', 'Failed to save file')),
+          'warning'
+        );
         return;
       }
       const savedFile = await res.json();

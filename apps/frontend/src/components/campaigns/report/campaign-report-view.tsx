@@ -6,6 +6,8 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
@@ -14,8 +16,11 @@ import {
   campaignGoalLabel,
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
+import { useCampaignReportDownload } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+
+dayjs.extend(utc);
 
 const stripHtml = (html?: string | null): string =>
   (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -136,7 +141,15 @@ const formatNumber = (value: number | null | undefined): string => {
 
 const formatDate = (value: string | Date | null | undefined, format: string): string => {
   if (!value) return '—';
-  return dayjs(value).format(format);
+  return formatDateForLanguage(value, format);
+};
+
+const formatCampaignDate = (
+  value: string | Date | null | undefined,
+  format: string
+): string => {
+  if (!value) return '—';
+  return dayjs.utc(value).format(format);
 };
 
 const DownloadIcon: FC<{ className?: string }> = ({ className }) => (
@@ -175,9 +188,9 @@ const CampaignReportViewContent: FC<{
   const toast = useToaster();
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [creatingShare, setCreatingShare] = useState(false);
-  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
 
   const campaign = report.campaign;
+  const { download: downloadBlob, exporting } = useCampaignReportDownload(campaign);
   const engagement = report.engagement;
   const color = campaign.color || '#2B5CD3';
 
@@ -218,33 +231,6 @@ const CampaignReportViewContent: FC<{
       values: byChannel.map((c) => c.kpis?.[0]?.total || 0),
     };
   }, [report.analytics]);
-
-  const downloadBlob = useCallback(
-    async (format: 'csv' | 'pdf') => {
-      setExporting(format);
-      try {
-        const res = await fetch(`/campaigns/${campaign.id}/report?format=${format}`);
-        if (!res.ok) throw new Error(`Failed to download ${format.toUpperCase()}`);
-        const blob = await res.blob();
-        const ext = format === 'csv' ? 'csv' : 'pdf';
-        const filename = `${campaign.name.replace(/\s+/g, '_')}-report.${ext}`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast.show(t('report_downloaded', 'Report downloaded'), 'success');
-      } catch {
-        toast.show(t('report_download_failed', 'Download failed'), 'warning');
-      } finally {
-        setExporting(null);
-      }
-    },
-    [campaign.id, campaign.name, fetch, toast, t]
-  );
 
   const copyToClipboard = useCallback(
     async (text: string) => {
@@ -331,14 +317,14 @@ const CampaignReportViewContent: FC<{
       >
         <h1 className="text-[28px] font-[600]">{campaign.name}</h1>
         <p className="text-[14px]">
-          {t('campaign_report', 'Campaign Report')} &bull; {dayjs().format(t('campaign_report_header_date_format', 'MMM D, YYYY'))}
+          {t('campaign_report', 'Campaign Report')} &bull; {formatDateForLanguage(new Date(), t('campaign_report_header_date_format', 'MMM D, YYYY'))}
         </p>
         {campaign.description && <p className="text-[13px] max-w-[720px]">{campaign.description}</p>}
         {(campaign.startDate || campaign.endDate) && (
           <p className="text-[13px]">
-            {campaign.startDate ? formatDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.startDate ? formatCampaignDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
             {campaign.startDate && campaign.endDate ? ' — ' : ''}
-            {campaign.endDate ? formatDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.endDate ? formatCampaignDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
           </p>
         )}
       </div>
@@ -456,13 +442,13 @@ const CampaignReportViewContent: FC<{
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -478,9 +464,9 @@ const CampaignReportViewContent: FC<{
                       </span>
                     </td>
                     <td className="py-[12px] px-[16px] text-[13px] text-newTableText">{formatDate(post.publishDate, t('campaign_report_date_format', 'MMM D, YYYY'))}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -498,21 +484,21 @@ const CampaignReportViewContent: FC<{
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedChannels.map((channel, index) => (
                   <tr key={`${channel.integrationId ?? channel.name ?? 'channel'}-${index}`} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
                     <td className="py-[12px] px-[16px] text-[13px] text-textColor">{channel.name}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.views)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.views)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
                   </tr>
                 ))}
               </tbody>

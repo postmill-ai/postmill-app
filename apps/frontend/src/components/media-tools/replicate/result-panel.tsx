@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
@@ -13,6 +13,7 @@ import { ElapsedTimer } from './elapsed-timer';
 import { useGenerate } from './use-generate';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 
 type Medium = 'image' | 'video' | 'audio';
@@ -39,11 +40,14 @@ function useJobPoll(jobId: string | null) {
         result: {
           kind: string;
           urls: string[];
+          text?: string;
+          segments?: Array<{ text: string; start?: number; end?: number }>;
           fileId?: string | null;
           fileType?: string | null;
           metadata?: GeneratedMediaMetadata | null;
         } | null;
         error: string | null;
+        errorCode?: string | null;
       };
     },
     { refreshInterval: 6000 }
@@ -168,12 +172,14 @@ export function ResultPanel({ medium }: { medium: Medium }) {
   const runState = useReplicateStore((s) => s.runState);
   const result = useReplicateStore((s) => s.result);
   const error = useReplicateStore((s) => s.error);
+  const budgetExceeded = useReplicateStore((s) => s.budgetExceeded);
   const selectedModel = useReplicateStore((s) => s.selectedModel);
   const selectedCategory = useReplicateStore((s) => s.selectedCategory);
   const saveFolderId = useReplicateStore((s) => s.saveFolderId);
   const setResult = useReplicateStore((s) => s.setResult);
   const setRunState = useReplicateStore((s) => s.setRunState);
   const setError = useReplicateStore((s) => s.setError);
+  const setBudgetExceeded = useReplicateStore((s) => s.setBudgetExceeded);
   const resultJobId = useReplicateStore((s) => s.result?.jobId);
 
   const fetch = useFetch();
@@ -185,30 +191,116 @@ export function ResultPanel({ medium }: { medium: Medium }) {
 
   const isPolling = runState === 'running' && !!result?.jobId;
   const { data: jobData } = useJobPoll(isPolling ? result!.jobId! : null);
+  // Captures the selection that owns the polled job. If the shared store's
+  // selection changes while the job is pending, its completion belongs to the
+  // superseded model and must not land under the new selection.
+  const polledJobRef = useRef<{
+    jobId: string;
+    modelId: string | undefined;
+    category: string | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (jobData?.status === 'completed' && jobData.result) {
-      setResult({
-        kind: jobData.result.kind as Medium | 'text',
-        urls: jobData.result.urls,
-        jobId: resultJobId,
-        fileId: jobData.result.fileId,
-        fileType: jobData.result.fileType,
-        metadata: jobData.result.metadata,
-      });
-      setRunState('success');
+    if (!isPolling || !resultJobId) {
+      polledJobRef.current = null;
+      return;
     }
-    if (jobData?.status === 'failed') {
+    if (polledJobRef.current?.jobId !== resultJobId) {
+      polledJobRef.current = {
+        jobId: resultJobId,
+        modelId: selectedModel?.id,
+        category: selectedCategory,
+      };
+    }
+  }, [isPolling, resultJobId, selectedModel?.id, selectedCategory]);
+
+  // If the selection changes while a job is still polling, abandon that job
+  // instead of leaving the panel spinning on a result that can never apply.
+  useEffect(() => {
+    const pending = polledJobRef.current;
+    if (!pending) return;
+    if (
+      selectedModel?.id === pending.modelId &&
+      selectedCategory === pending.category
+    ) {
+      return;
+    }
+    polledJobRef.current = null;
+    const store = useReplicateStore.getState();
+    store.setResult(null);
+    store.setResultMeta(null);
+    store.setError(null);
+    store.setBudgetExceeded(false);
+    store.setRunState('idle');
+  }, [selectedModel?.id, selectedCategory]);
+
+  useEffect(() => {
+    if (!jobData || !resultJobId) return;
+    const pending = polledJobRef.current;
+    if (!pending || pending.jobId !== resultJobId) return;
+    const current = useReplicateStore.getState();
+    if (
+      current.selectedModel?.id !== pending.modelId ||
+      current.selectedCategory !== pending.category
+    ) {
+      return;
+    }
+    if (jobData.status === 'completed') {
+      const result = jobData.result;
+      const isTextResult =
+        !!result &&
+        (result.kind === 'text' || typeof result.text === 'string');
+      if (
+        jobData.errorCode === 'transcript_unavailable' ||
+        jobData.error ||
+        (isTextResult && typeof result?.text !== 'string')
+      ) {
+        // A missing/unreadable transcript is a failure, never an empty result.
+        setError(
+          jobData.errorCode === 'transcript_unavailable'
+            ? t(
+                'transcript_unavailable',
+                'Transcript could not be loaded. Please try again.'
+              )
+            : jobData.error
+              ? presentJobError(t, jobData.error).message
+              : t(
+                  'transcript_unavailable',
+                  'Transcript could not be loaded. Please try again.'
+                )
+        );
+        setBudgetExceeded(false);
+        setRunState('error');
+        return;
+      }
+      if (result) {
+        setResult({
+          kind: result.kind as Medium | 'text',
+          urls: result.urls,
+          text: result.text,
+          segments: result.segments,
+          jobId: resultJobId,
+          fileId: result.fileId,
+          fileType: result.fileType,
+          metadata: result.metadata,
+        });
+        setRunState('success');
+        return;
+      }
+    }
+    if (jobData.status === 'failed') {
       setError(presentJobError(t, jobData.error).message);
+      setBudgetExceeded(false);
       setRunState('error');
     }
-  }, [jobData, setResult, setRunState, setError, resultJobId, t]);
+  }, [jobData, setResult, setRunState, setError, setBudgetExceeded, resultJobId, t]);
 
   const handleNew = useCallback(() => {
     setResult(null);
     setError(null);
+    setBudgetExceeded(false);
     setRunState('idle');
-  }, [setResult, setError, setRunState]);
+  }, [setResult, setError, setBudgetExceeded, setRunState]);
 
   const handleSaveToFiles = useCallback(
     async (url: string) => {
@@ -332,7 +424,14 @@ export function ResultPanel({ medium }: { medium: Medium }) {
       <Frame>
         <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-red-900/50 bg-red-950/20 py-16 px-6">
           <p className="text-dangerText text-center">{error || t('generation_failed', 'Generation failed')}</p>
-          {!isInputError && (
+          {budgetExceeded && (
+            <p className="text-xs text-newTextColor/65 text-center max-w-sm">
+              <a href={AI_SETUP_HREF} className="text-btnPrimaryAccent underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </p>
+          )}
+          {!isInputError && !budgetExceeded && (
             <p className="text-xs text-newTextColor/65 text-center max-w-sm">
               {t('check_replicate_balance_prefix', 'If a generation fails for no clear reason, check your')}{' '}
               <a
@@ -411,9 +510,11 @@ export function ResultPanel({ medium }: { medium: Medium }) {
             </div>
           )}
 
-          {result.kind === 'text' && result.text && (
+          {result.kind === 'text' && typeof result.text === 'string' && (
             <div className="rounded-2xl border border-studioBorder bg-newBgColorInner p-4 max-h-[50vh] overflow-y-auto">
-              <p className="text-sm text-textColor whitespace-pre-wrap">{result.text}</p>
+              <p className="text-sm text-textColor whitespace-pre-wrap">
+                {result.text || t('transcript_empty', 'No speech was detected.')}
+              </p>
             </div>
           )}
 
@@ -470,7 +571,7 @@ export function ResultPanel({ medium }: { medium: Medium }) {
             </div>
           )}
 
-          {result.kind === 'text' && result.text && (
+          {result.kind === 'text' && typeof result.text === 'string' && (
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => navigator.clipboard.writeText(result.text!)}

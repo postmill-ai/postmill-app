@@ -42,7 +42,7 @@ export class OrgShortLinkSettingsRepository {
 
   getActive(orgId: string) {
     return this._orgShortLinkConfig.model.orgShortLinkConfig.findFirst({
-      where: { organizationId: orgId, isActive: true },
+      where: { organizationId: orgId, isActive: true, enabled: true },
     });
   }
 
@@ -100,7 +100,7 @@ export class OrgShortLinkSettingsRepository {
       customDomain?: string;
       extraConfig?: string;
       name?: string;
-      accountFingerprint?: string;
+      accountFingerprint?: string | null;
       version?: string;
     },
   ) {
@@ -166,6 +166,20 @@ export class OrgShortLinkSettingsRepository {
   findLinkByShortUrl(orgId: string, shortUrl: string) {
     return this._shortLink.model.shortLink.findUnique({
       where: { organizationId_shortUrl: { organizationId: orgId, shortUrl } },
+    });
+  }
+
+  // Resolve the org's stored short links for a set of candidate URLs. Used by
+  // statistics so links created before a custom-domain change are still
+  // recognised after the active domain moves on.
+  findLinksByShortUrls(orgId: string, provider: string, shortUrls: string[]) {
+    if (shortUrls.length === 0) return Promise.resolve([]);
+    return this._shortLink.model.shortLink.findMany({
+      where: {
+        organizationId: orgId,
+        provider,
+        shortUrl: { in: shortUrls },
+      },
     });
   }
 

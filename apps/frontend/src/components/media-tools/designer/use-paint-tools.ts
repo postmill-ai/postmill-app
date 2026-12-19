@@ -10,6 +10,7 @@ import {
   commitBuffer,
   buildRasterElement,
   captureLayerPixels,
+  reconcileBuffersWithDoc,
 } from './raster-layers';
 import {
   stamp,
@@ -506,38 +507,33 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
         const ownerTrack = state.doc.mode === 'video'
           ? output.tracks.find((track) => track.clips.some((clip) => clip.id === owner))
           : undefined;
-        if (ownerTrack) {
-          if (state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
-            maskSrc: result.src,
-            maskFileId: result.fileId,
-            maskEnabled: true,
-          })) {
-            state.pushHistory();
-          }
-        } else {
-          state.updateElement(owner, {
-            maskSrc: result.src,
-            maskFileId: result.fileId,
-            maskEnabled: true,
-          });
-          state.pushHistory();
-        }
+        const accepted = ownerTrack
+          ? state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
+              maskSrc: result.src,
+              maskFileId: result.fileId,
+              maskEnabled: true,
+            })
+          : state.updateElement(owner, {
+              maskSrc: result.src,
+              maskFileId: result.fileId,
+              maskEnabled: true,
+            });
+        if (accepted) state.pushHistory();
+        else reconcileBuffersWithDoc(state.doc);
         return;
       }
       const trackId = rasterClipTrack.current;
-      if (trackId) {
-        // Only a landed write earns an undo entry; a track locked mid-stroke
-        // refuses the commit and must not leave an empty step behind.
-        if (store.getState().updateClipSilent(store.getState().currentOutput, trackId, id, {
-          src: result.src,
-          fileId: result.fileId,
-        })) {
-          store.getState().pushHistory();
-        }
-      } else {
-        store.getState().updateElement(id, { src: result.src, fileId: result.fileId });
-        store.getState().pushHistory();
-      }
+      const state = store.getState();
+      const accepted = trackId
+        ? state.updateClipSilent(state.currentOutput, trackId, id, {
+            src: result.src,
+            fileId: result.fileId,
+          })
+        : state.updateElement(id, { src: result.src, fileId: result.fileId });
+      // Only a landed write earns an undo entry; a target removed or locked
+      // mid-stroke refuses the commit and must not record a local history step.
+      if (accepted) state.pushHistory();
+      else reconcileBuffersWithDoc(state.doc);
     }
   }, [fetchFn, store]);
 

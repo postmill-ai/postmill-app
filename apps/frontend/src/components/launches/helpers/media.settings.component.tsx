@@ -5,6 +5,8 @@ import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { aiErrorMessage } from '@postmill-ai/frontend/components/ai/ai-error-message';
+import { readApiError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -442,17 +444,23 @@ export const MediaComponentInner: FC<{
         }),
       });
 
-      const data = await response.json();
-
       if (!response.ok) {
+        // Budget refusals arrive as `{ error: 'BudgetExceeded', message:
+        // 'org_budget_exceeded' }` (429 after KAN-1660, 500 before it). Map
+        // them to copy — never print the raw reason code in the panel.
+        const apiError = await readApiError(response);
         setAltTextError(
-          data?.message ||
-            data?.error ||
-            t('failed_to_generate_alt_text', 'Failed to generate alt text')
+          aiErrorMessage(
+            t,
+            apiError.body,
+            'failed_to_generate_alt_text',
+            'Failed to generate alt text'
+          )
         );
         return;
       }
 
+      const data = await response.json();
       setAltText(data.altText || data.text || data.url || '');
     } catch (err: any) {
       setAltTextError(
@@ -515,10 +523,15 @@ export const MediaComponentInner: FC<{
               ? t('generating', 'Generating...')
               : t('generate_alt_text', 'Generate Alt Text')}
           </button>
-          {altTextError && (
-            <span className="text-[12px] text-dangerText">{altTextError}</span>
-          )}
         </div>
+        {altTextError && (
+          // Its own line: a budget/provider explanation is longer than a
+          // status chip and must not squeeze the button label. role="alert"
+          // so assistive tech announces the failure.
+          <p role="alert" className="text-[12px] text-dangerText">
+            {altTextError}
+          </p>
+        )}
       </div>
       {hasExtension(media?.path, 'mp4') && (
         <>

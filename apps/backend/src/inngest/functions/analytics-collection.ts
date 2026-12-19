@@ -7,6 +7,7 @@ import {
 import {
   AnalyticsActivity,
   ChannelSnapshotIntegrationRef,
+  LegacyChannelSnapshotIntegration,
 } from '@postmill-ai/nestjs-libraries/inngest/activities/analytics.activity';
 import { InngestRunService } from '@postmill-ai/nestjs-libraries/inngest/inngest-run.service';
 import { trackRun } from './track-run';
@@ -96,11 +97,12 @@ export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
         // settled. `allSettled` keeps a single failed channel (already retried by
         // the child) from failing the whole org or suppressing the other
         // channels' dependent work; its own failure is recorded on the child run.
+        // Send only the scoped reference: the child re-reads credentials itself.
         await Promise.allSettled(
           integrations.map((integration) =>
             step.invoke(`sync-channel-${integration.id}`, {
               function: analyticsSyncIntegrationFn,
-              data: integration as any,
+              data: { id: integration.id, organizationId },
             })
           )
         );
@@ -179,7 +181,9 @@ export const createAnalyticsSyncIntegration = (
       triggers: [analyticsSyncIntegrationEvent],
     },
     async ({ step, event }) => {
-      const integration = event.data as ChannelSnapshotIntegrationRef;
+      const integration = event.data as
+        | ChannelSnapshotIntegrationRef
+        | LegacyChannelSnapshotIntegration;
       const { organizationId } = integration;
 
       await step.run(`collect-channel-${integration.id}`, () =>

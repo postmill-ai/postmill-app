@@ -104,14 +104,14 @@ describe('OrgShortLinkSettingsRepository', () => {
   });
 
   describe('getActive', () => {
-    it('queries by orgId and isActive = true', async () => {
-      const mockData = { id: 'c1', organizationId: orgId, identifier, isActive: true };
+    it('queries by orgId, isActive = true and enabled = true', async () => {
+      const mockData = { id: 'c1', organizationId: orgId, identifier, isActive: true, enabled: true };
       config.model.orgShortLinkConfig.findFirst.mockResolvedValue(mockData);
 
       const result = await repo.getActive(orgId);
 
       expect(config.model.orgShortLinkConfig.findFirst).toHaveBeenCalledWith({
-        where: { organizationId: orgId, isActive: true },
+        where: { organizationId: orgId, isActive: true, enabled: true },
       });
       expect(result).toEqual(mockData);
     });
@@ -245,6 +245,32 @@ describe('OrgShortLinkSettingsRepository', () => {
         where: { organizationId_shortUrl: { organizationId: orgId, shortUrl } },
       });
       expect(result).toEqual(mockData);
+    });
+  });
+
+  describe('findLinksByShortUrls', () => {
+    it('queries by org, provider and candidate short URLs', async () => {
+      const shortUrls = ['https://old.example/abc', 'https://old.example/def'];
+      const mockData = [{ id: 'l1', shortUrl: shortUrls[0] }];
+      link.model.shortLink.findMany.mockResolvedValue(mockData);
+
+      const result = await repo.findLinksByShortUrls(orgId, 'bitly', shortUrls);
+
+      expect(link.model.shortLink.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: orgId,
+          provider: 'bitly',
+          shortUrl: { in: shortUrls },
+        },
+      });
+      expect(result).toEqual(mockData);
+    });
+
+    it('does not query Prisma when there are no candidate URLs', async () => {
+      const result = await repo.findLinksByShortUrls(orgId, 'bitly', []);
+
+      expect(result).toEqual([]);
+      expect(link.model.shortLink.findMany).not.toHaveBeenCalled();
     });
   });
 

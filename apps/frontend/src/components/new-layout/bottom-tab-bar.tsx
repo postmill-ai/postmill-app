@@ -213,7 +213,7 @@ export const BottomTabBar: FC = () => {
               onClick={() => setSheet('create')}
               aria-expanded={sheet === 'create'}
               aria-haspopup="dialog"
-              aria-controls="bottom-create-sheet"
+              aria-controls={sheet === 'create' ? 'bottom-create-sheet' : undefined}
               className={clsx(
                 tabClass,
                 sheet === 'create'
@@ -233,7 +233,7 @@ export const BottomTabBar: FC = () => {
             onClick={() => setSheet('more')}
             aria-expanded={sheet === 'more'}
             aria-haspopup="dialog"
-            aria-controls="bottom-more-sheet"
+            aria-controls={sheet === 'more' ? 'bottom-more-sheet' : undefined}
             className={clsx(
               tabClass,
               sheet === 'more'

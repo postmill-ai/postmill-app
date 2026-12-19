@@ -464,6 +464,7 @@ class DesignerMocks {
           email: 'qa@example.test',
           orgId: 'e2e-org',
           role: 'owner',
+          tier: 'TEAM',
           isSuperAdmin: true,
           activated: true,
           setupCompleted: true,

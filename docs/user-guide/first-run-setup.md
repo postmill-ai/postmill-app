@@ -1,6 +1,6 @@
 # First-run setup
 
-> Verified against v1.7.0
+> Verified against v2.0.0
 
 When a brand-new organization is created, Postmill shows a one-time onboarding wizard at **`/setup`**. It takes about five minutes and has four steps:
 

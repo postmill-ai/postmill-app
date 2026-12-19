@@ -255,4 +255,4 @@ You can import multiple posts at once via CSV. Each row is validated and created
 and per-row successes, warnings, and errors are reported. Failed rows do not block successful rows. See [Bulk Import](./bulk-import.md)
 for details.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

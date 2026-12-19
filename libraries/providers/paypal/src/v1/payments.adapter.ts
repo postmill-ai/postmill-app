@@ -2,6 +2,7 @@ import { metadata as providerMetadata } from './metadata';
 import {
   NormalizedPaymentEvent,
   NormalizedSubscriptionState,
+  PaymentsCancelResult,
   PaymentsCapability,
   PaymentsCapabilityFlags,
   PaymentsCharge,
@@ -12,6 +13,7 @@ import {
   PaymentsPlanChangeResult,
   PaymentsPlanPrice,
   PaymentsPublicConfig,
+  PaymentsSubscriptionStatus,
   PaymentsTier,
   PaymentsUnsupportedOperationError,
   PaymentsWebhookInput,
@@ -86,8 +88,10 @@ class PaypalApiError extends Error {
  * - No period-end cancel (`periodEndCancel: false`): cancelling is immediate
  *   at PayPal; the adapter returns the next billing time as `cancelAt` and the
  *   orchestrator keeps access until then.
- * - No portal, no proration preview (PayPal prorates plan revisions itself),
- *   no promo codes, no add-ons in v1.
+ * - No portal and no proration preview: PayPal does not prorate plan
+ *   revisions, and an approved revision takes effect at the next cycle. The
+ *   orchestrator records the target as pending and keeps the paid tier until
+ *   the next `payment.succeeded`. No promo codes, no add-ons in v1.
  * - Webhook verification is PayPal's own `verify-webhook-signature` API — the
  *   only outbound URLs are PayPal's, never the attacker-influenced `cert_url`.
  * - Webhooks can lag the approval redirect by minutes; `pullSubscription`
@@ -402,11 +406,13 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     if (approve) {
       return { kind: 'redirect', url: approve };
     }
-    // PayPal applies a revision at the next cycle; a downgrade therefore stays
-    // pending until the renewal payment lands.
-    return request.direction === 'downgrade'
-      ? { kind: 'pending', tier: request.plan.tier }
-      : { kind: 'applied' };
+    // PayPal applies a revision at the next cycle for upgrades and downgrades
+    // alike (revisions are not prorated). Keep both pending until the renewal
+    // payment lands; an undo restores the current tier, so it has nothing left
+    // to apply at renewal.
+    return request.direction === 'undo'
+      ? { kind: 'applied' }
+      : { kind: 'pending', tier: request.plan.tier };
   }
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
@@ -446,10 +452,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return this._toState(live);
   }
 
-  async cancelNow(customerRef: string): Promise<void> {
-    await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
-      reason: 'Cancelled from Postmill',
-    });
+  async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
+    try {
+      await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
+        reason: 'Cancelled from Postmill',
+      });
+    } catch (err) {
+      // PayPal already forgot the subscription (a missed CANCELLED/EXPIRED
+      // webhook left only our local row). Confirmed absent; auth/5xx still throw.
+      if (err instanceof PaypalApiError && err.status === 404) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    return { canceled: true };
   }
 
   async finishTrial(_customerRef: string): Promise<void> {
@@ -658,6 +674,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return { customerRef: sub.id };
   }
 
+  /** A cancel carries the ref it tears down, so a late event for an old subscription is ignored. */
+  private _cancelRefs(sub: PaypalSubscription): {
+    customerRef: string;
+    providerSubscriptionRef: string;
+    identifier?: string;
+  } {
+    const identifier = sub.custom_id?.split('|')[1];
+    return {
+      customerRef: sub.id,
+      providerSubscriptionRef: sub.id,
+      ...(identifier ? { identifier } : {}),
+    };
+  }
+
   private async _toState(sub: PaypalSubscription): Promise<NormalizedSubscriptionState | null> {
     const plan = await this._planTier(sub.plan_id);
     if (!plan) {
@@ -753,12 +783,12 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         );
         const until = sub.billing_info?.next_billing_time ? new Date(sub.billing_info.next_billing_time) : null;
         if (!until || until.getTime() <= Date.now()) {
-          return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
         }
         // Access runs to the paid-through date; the expiry cron ends it.
         const state = await this._toState(sub);
         if (!state) {
-          return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
         }
         return [
           {
@@ -770,7 +800,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       }
       case 'BILLING.SUBSCRIPTION.EXPIRED': {
         const sub = resource as PaypalSubscription;
-        return [{ type: 'subscription.canceled', ...this._refs(sub) }];
+        return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
       }
       case 'BILLING.SUBSCRIPTION.PAYMENT.FAILED': {
         const sub = resource as PaypalSubscription;
@@ -780,6 +810,23 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         const subId: string | undefined = resource.billing_agreement_id;
         if (!subId) {
           return [];
+        }
+        // A sale is not a subscription snapshot: PayPal may deliver it late,
+        // after a newer failure/suspension. Read the live subscription instead
+        // of asserting `active`, otherwise the orchestrator clears a fresh
+        // grace window and applies a stale pending tier on an unpaid account.
+        // A gone subscription (404) is authoritative too — never `active`. Any
+        // other lookup failure propagates so the webhook answers 500 and
+        // PayPal redelivers rather than us recording a false recovery.
+        let subscriptionStatus: PaymentsSubscriptionStatus;
+        try {
+          const live = await this._api<PaypalSubscription>('GET', `/v1/billing/subscriptions/${subId}`);
+          subscriptionStatus = this._toStatus(live.status);
+        } catch (err) {
+          if ((err as PaypalApiError)?.status !== 404) {
+            throw err;
+          }
+          subscriptionStatus = 'canceled';
         }
         // No amount ⇒ omit it: the orchestrator then skips conversion tracking
         // rather than recording a $0 purchase.
@@ -794,7 +841,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
             currency: (resource.amount?.currency || 'USD').toLowerCase(),
             isAddon: false,
             providerSubscriptionRef: subId,
-            subscriptionStatus: 'active',
+            subscriptionStatus,
           },
         ];
       }

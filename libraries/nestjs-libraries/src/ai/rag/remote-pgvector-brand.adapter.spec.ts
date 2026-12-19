@@ -39,6 +39,21 @@ describe('RemotePgVectorStoreAdapter Brand Kit metadata', () => {
     expect(pg.pool.query.mock.calls.some(([sql]) => String(sql).includes('ADD COLUMN IF NOT EXISTS "brandProfileId"'))).toBe(true);
     const insert = pg.client.query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO'));
     expect(insert?.[0]).toContain('"brandProfileId"');
-    expect(insert?.[1]).toEqual(['chunk-1', 'org-1', 'text', 'source-1', 'brand-1', 'Fact', '[0.1,0.2,0.3]']);
+    expect(insert?.[0]).toContain('"indexVersion"');
+    expect(insert?.[1]).toEqual(['chunk-1', 'org-1', 'text', 'source-1', 'brand-1', null, 'Fact', '[0.1,0.2,0.3]']);
+  });
+
+  it('writes the submission version and prunes older/unversioned rows by filter', async () => {
+    const store = adapter();
+    await store.upsertBatch('org-1', [{
+      id: 'chunk-1', vector: [0.1, 0.2, 0.3], text: 'Fact', sourceType: 'text', sourceId: 'source-1', indexVersion: 4,
+    }]);
+    const insert = pg.client.query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO'));
+    expect(insert?.[1][5]).toBe(4);
+
+    await store.removeSource('org-1', 'text', 'source-1', { below: 4n });
+    const remove = pg.pool.query.mock.calls.find(([sql]) => String(sql).startsWith('DELETE FROM'));
+    expect(remove?.[0]).toContain('"indexVersion" IS NULL OR "indexVersion" < $4::bigint');
+    expect(remove?.[1]).toEqual(['org-1', 'text', 'source-1', '4']);
   });
 });

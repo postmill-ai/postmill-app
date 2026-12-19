@@ -350,6 +350,30 @@ describe('CompactStudio (descriptor provider)', () => {
     expect(onGenerated).not.toHaveBeenCalled();
   });
 
+  it('shows the storage-specific reason when the generate route refuses with 402', async () => {
+    const message =
+      'You have reached the hosted storage limit for your subscription. Buy a storage add-on, or upgrade your plan.';
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/status')) return Promise.resolve(ok({ configured: true, enabled: true }));
+      if (url.includes('/models')) return Promise.resolve(ok([]));
+      if (url.includes('/generate')) {
+        return Promise.resolve({
+          ok: false,
+          status: 402,
+          text: async () => JSON.stringify({ statusCode: 402, error: 'Payment Required', message }),
+        } as Response);
+      }
+      if (url.includes('/jobs')) return Promise.resolve(ok(jobsPayload));
+      return Promise.resolve(ok({}));
+    });
+    renderStudio(
+      <CompactStudio provider="google" operation="image" prompt="a cat" onGenerated={vi.fn()} />
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', message);
+    expect(generateCalls('google')).toHaveLength(1);
+  });
+
   it('shows a configure note instead of the form when the provider is not configured', async () => {
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/status')) return Promise.resolve(ok({ configured: false, enabled: false }));

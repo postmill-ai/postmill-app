@@ -36,9 +36,38 @@ describe('redactError', () => {
     expect(out).toContain('[REDACTED]');
   });
 
+  it('redacts OAuth credential query params from Graph timeout errors', () => {
+    const body =
+      'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_id=app&client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token&access_token=live-token timed out';
+    const out = redactError(body);
+    expect(out).not.toContain('topsecret');
+    expect(out).not.toContain('authcode');
+    expect(out).not.toContain('exchange-token');
+    expect(out).not.toContain('live-token');
+    expect(out).toContain('client_secret=[REDACTED]');
+    expect(out).toContain('code=[REDACTED]');
+  });
+
   it('tolerates empty/undefined bodies', () => {
     expect(redactError('')).toBe('');
     expect(redactError(undefined as unknown as string)).toBe('');
+  });
+
+  it('redacts OAuth credential query params inside provider error URLs', () => {
+    const body =
+      'failed https://graph.facebook.com/v20.0/oauth/access_token?client_id=app&client_secret=SECRET_CODE&code=AUTH_CODE&fb_exchange_token=FB_TOKEN&refresh_token=REFRESH_TOKEN&access_token=ACCESS_TOKEN';
+    const out = redactError(body);
+    for (const secret of [
+      'SECRET_CODE',
+      'AUTH_CODE',
+      'FB_TOKEN',
+      'REFRESH_TOKEN',
+      'ACCESS_TOKEN',
+    ]) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain('client_secret=[REDACTED]');
+    expect(out).toContain('fb_exchange_token=[REDACTED]');
   });
 });
 

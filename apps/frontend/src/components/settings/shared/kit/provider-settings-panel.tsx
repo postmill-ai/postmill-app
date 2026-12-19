@@ -424,6 +424,14 @@ export function ProviderSettingsPanel<Meta = any>({
                           {t('primary', 'Primary')}
                         </span>
                       )}
+                      {row?.unsupported && (
+                        <span
+                          className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-red-500/15 text-red-700 dark:text-red-400"
+                          title={(row.meta as any)?.setupNotes}
+                        >
+                          {t('provider_cannot_create_links', 'Cannot create links')}
+                        </span>
+                      )}
                       {showStart && (
                         <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-btnPrimary/15 text-btnPrimaryAccent">
                           {t('badge_start_here', 'Not sure? Start here')}
@@ -461,7 +469,8 @@ export function ProviderSettingsPanel<Meta = any>({
                   {primaryEnabled &&
                     row?.isConfigured &&
                     row?.enabled &&
-                    !row?.isPrimary && (
+                    !row?.isPrimary &&
+                    !row?.unsupported && (
                       <button
                         className="text-[12px] text-btnPrimaryAccent hover:underline"
                         onClick={() =>

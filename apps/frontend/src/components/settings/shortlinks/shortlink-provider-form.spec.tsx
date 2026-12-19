@@ -43,6 +43,11 @@ describe('shortlinksDescriptor', () => {
       expect(filled.credentials).toEqual({ apiKey: 'abc' });
     });
 
+    it('omits credentials entirely when no field was touched', () => {
+      const empty = shortlinksDescriptor.form.buildBody(baseState({}), {} as any);
+      expect(empty.credentials).toBeUndefined();
+    });
+
     it('maps extra.clientId/clientSecret into extraConfig', () => {
       const body = shortlinksDescriptor.form.buildBody(
         baseState({ extra: { clientId: 'my-client-id' } }),
@@ -57,6 +62,31 @@ describe('shortlinksDescriptor', () => {
         {} as any,
       );
       expect(both.extraConfig).toEqual({ clientId: 'id', clientSecret: 'secret' });
+    });
+
+    it('omits unchanged seeded client settings so a re-save keeps the stored secret', () => {
+      // The form seeds the non-secret clientId from the saved row. Saving an
+      // untouched form must not resend it (the update path replaces extraConfig,
+      // so resending just the id would delete the stored secret).
+      const body = shortlinksDescriptor.form.buildBody(
+        baseState({ extra: { clientId: 'saved-id' } }),
+        { oauthClientId: 'saved-id' } as any,
+      );
+      expect(body.extraConfig).toBeUndefined();
+    });
+
+    it('sends only the changed OAuth client field', () => {
+      const body = shortlinksDescriptor.form.buildBody(
+        baseState({ extra: { clientId: 'new-id' } }),
+        { oauthClientId: 'saved-id' } as any,
+      );
+      expect(body.extraConfig).toEqual({ clientId: 'new-id' });
+
+      const secretOnly = shortlinksDescriptor.form.buildBody(
+        baseState({ extra: { clientId: 'saved-id', clientSecret: 'new-secret' } }),
+        { oauthClientId: 'saved-id' } as any,
+      );
+      expect(secretOnly.extraConfig).toEqual({ clientSecret: 'new-secret' });
     });
 
     it('includes customDomain and version when present', () => {
@@ -112,6 +142,17 @@ describe('shortlinksDescriptor', () => {
 
     it('returns empty when no custom domain', () => {
       expect(shortlinksDescriptor.form.seedState!({ customDomain: '' } as any)).toEqual({});
+    });
+
+    it('seeds the saved non-secret client id so a saved OAuth setup is recognised', () => {
+      expect(
+        shortlinksDescriptor.form.seedState!({
+          customDomain: '',
+          oauthClientId: 'saved-id',
+          oauthClientSecretConfigured: true,
+          oauthClientConfigured: true,
+        } as any),
+      ).toEqual({ extra: { clientId: 'saved-id' } });
     });
   });
 

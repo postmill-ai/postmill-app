@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
@@ -130,17 +130,30 @@ vi.mock('./hooks/useAttention', () => ({
   useAttention: () => ({ data: { items: [] }, isLoading: false, retryPost: vi.fn(), dismissAnomaly: vi.fn() }),
 }));
 
+const mockBriefGenerate = vi.hoisted(() => vi.fn());
+const mockBriefData = vi.hoisted(() => ({ value: { cached: false } as any }));
+const mockAiActive = vi.hoisted(() => ({ value: false as boolean | undefined }));
 vi.mock('./hooks/useDailyBrief', () => ({
-  useDailyBrief: () => ({ data: { cached: false }, isLoading: false, generate: vi.fn() }),
+  useDailyBrief: () => ({
+    data: mockBriefData.value,
+    isLoading: false,
+    generate: mockBriefGenerate,
+  }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
-  useAiActive: () => false,
+  useAiActive: () => mockAiActive.value,
 }));
 
 let mockOverview: any = { data: undefined, isLoading: false };
+const overviewCalls = vi.hoisted(() => [] as any[]);
+let mockOverviewParams: any = undefined;
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: () => mockOverview,
+  useOverview: (params: any) => {
+    overviewCalls.push(params);
+    mockOverviewParams = params;
+    return mockOverview;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
@@ -228,6 +241,10 @@ describe('DashboardComponent shell', () => {
     mockPermissions.isAdmin = false;
     mockPermissions.hasPermission.mockReturnValue(true);
     mockOverview = { data: undefined, isLoading: false };
+    overviewCalls.length = 0;
+    mockAiActive.value = false;
+    mockBriefData.value = { cached: false };
+    mockBriefGenerate.mockReset();
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -240,6 +257,22 @@ describe('DashboardComponent shell', () => {
         removeEventListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requests an inclusive seven-day engagement window ending today', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 31, 12));
+
+    render(<DashboardComponent />);
+
+    expect(overviewCalls[0]).toMatchObject({
+      from: '2026-01-25',
+      to: '2026-01-31',
     });
   });
 
@@ -260,6 +293,25 @@ describe('DashboardComponent shell', () => {
     expect(screen.getByText('Media queue')).toBeTruthy();
     expect(screen.getByText('Usage & budget')).toBeTruthy();
     expect(screen.getByText('Recommendations')).toBeTruthy();
+  });
+
+  it('generates the Daily Brief when opened from the dashboard header with no cached brief', async () => {
+    mockAiActive.value = true;
+    mockBriefData.value = { cached: false };
+    mockBriefGenerate.mockResolvedValue({
+      brief: 'Generated brief.',
+      generatedAt: '2026-01-01T00:00:00Z',
+    });
+
+    render(<DashboardComponent />);
+
+    expect(mockBriefGenerate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText(/daily brief/i));
+
+    await waitFor(() => expect(mockBriefGenerate).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText('No brief yet for today. Click above to generate one.')
+    ).toBeTruthy();
   });
 
   it('hides a section when its id is in dashboard_prefs', () => {
@@ -367,5 +419,31 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      localStorage.setItem('timezone', 'Pacific/Auckland');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+    });
+
+    it('ends the 7-day tile on the configured-zone today', () => {
+      mockOverviewParams = undefined;
+
+      render(<DashboardComponent />);
+
+      expect(mockOverviewParams?.to).toBe('2026-12-11');
+      expect(mockOverviewParams?.from).toBe('2026-12-05');
+    });
   });
 });

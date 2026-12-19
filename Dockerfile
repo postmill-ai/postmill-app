@@ -45,7 +45,7 @@ RUN pnpm install --frozen-lockfile
 # minification byte-identical; docker/entrypoint.sh seds the real runtime value
 # across .next/ on container start.
 ENV NEXT_PUBLIC_BACKEND_URL=https://backend-url-not-set.postmill.invalid/api
-RUN NODE_OPTIONS="--max-old-space-size=4096" pnpm run build \
+RUN NODE_OPTIONS="--max-old-space-size=8192" pnpm run build \
     # The Turbopack/Webpack build cache (~700 MB) is useless at runtime and still
     # contains the placeholder URL; drop it so it never ships in the image.
  && rm -rf apps/frontend/.next/cache

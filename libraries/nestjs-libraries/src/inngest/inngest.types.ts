@@ -100,7 +100,7 @@ export type InngestEvents = {
       userId: string;
       email: string;
       organizationId: string;
-      frequency: 'daily' | 'weekly';
+      frequency: 'instant' | 'daily' | 'weekly';
     };
   };
   'media/render': {

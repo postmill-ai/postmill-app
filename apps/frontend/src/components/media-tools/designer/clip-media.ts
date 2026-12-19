@@ -59,6 +59,12 @@ export const clipMediaOperationIsCurrent = (
   mediaOperations.get(store)?.get(operationKey(target)) === operation.id &&
   store.getState().history === operation.history;
 
+/**
+ * Only checks that a newer operation has not replaced this one. Long-running
+ * jobs use this instead of `clipMediaOperationIsCurrent`: `pushHistory` swaps
+ * the history array on every edit in the document, so the history check would
+ * throw away a finished result after any unrelated edit while the job ran.
+ */
 export const clipMediaOperationIsLatest = (
   store: Store,
   target: ClipMediaTarget,

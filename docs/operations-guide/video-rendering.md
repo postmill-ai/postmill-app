@@ -41,6 +41,8 @@ local compute; without bounds a backlog can starve the host.
    ```
    Rootless Podman keeps a separate image store per user, so an image built as root (or as
    any other user) is not visible to the backend.
+   `node tools/release/verify-deploy.mjs --build-render-image` does the same build and verifies the
+   image is visible to that user.
 2. Enable it:
    ```bash
    VIDEO_RENDER_PODMAN_ENABLED=true
@@ -88,4 +90,4 @@ local compute; without bounds a backlog can starve the host.
 | `VIDEO_RENDER_FRAME_TIMEOUT_MS` | `30000` | Per-frame capture watchdog; a wedged frame is retried once, then the render fails fast. Passed through to the container |
 | `VIDEO_RENDER_SPLIT_FALLBACK` | `true` | Even-split caps if the pod can't be created |
 
-> Verified against v1.7.0
+> Verified against v2.0.0

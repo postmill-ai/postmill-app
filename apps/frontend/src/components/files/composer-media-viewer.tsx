@@ -166,15 +166,24 @@ export const ComposerMediaViewer: FC<{
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
+      const target = event.target as HTMLElement | null;
       const scope =
         viewerRef.current?.closest('[role="dialog"]') ?? viewerRef.current;
-      if (!scope?.contains(target)) return;
+      if (!scope) return;
+      const targetIsBody =
+        !target ||
+        target === document.body ||
+        target === document.documentElement;
+      if (!targetIsBody && !scope.contains(target)) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body && !scope.contains(active)) return;
+      const control = targetIsBody ? active : target;
       if (
-        ['INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO'].includes(
-          target.tagName
+        control &&
+        (['INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO'].includes(
+          control.tagName
         ) ||
-        target.isContentEditable
+          control.isContentEditable)
       ) {
         return;
       }

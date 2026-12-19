@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 
 const mockFetchFn = vi.fn();
+const mockToast = vi.fn();
 
 vi.mock('swr', () => ({
   default: vi.fn(),
@@ -10,6 +11,10 @@ vi.mock('swr', () => ({
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockToast }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -73,6 +78,12 @@ function buildComment(id: string, overrides?: Record<string, any>): Record<strin
     platformCreatedAt: '2024-01-01T12:00:00Z',
     ...overrides,
   };
+}
+
+// CommentItem's depth is expressed as margin-inline-start on the row two levels
+// above the rendered content (content → body column → comment row).
+function commentRowFor(content: string): HTMLElement {
+  return screen.getByText(content).parentElement?.parentElement as HTMLElement;
 }
 
 describe('CommentThread', () => {
@@ -255,6 +266,133 @@ describe('CommentThread', () => {
     expect(screen.getByText('Child reply')).toBeTruthy();
   });
 
+  it('renders direct comments whose parent is the post anchor', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('c1', {
+            parentPlatformCommentId: 'pc-post',
+            platformCommentId: 'pc-c1',
+            content: 'Comment anchored to the post',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="pc-post"
+        integrationName="Telegram"
+      />
+    );
+    // The post itself is not a comment row, so this row must be re-rooted.
+    expect(screen.getByText('Comment anchored to the post')).toBeTruthy();
+    expect(commentRowFor('Comment anchored to the post').style.marginInlineStart).toBe('');
+  });
+
+  it('renders replies whose parent is not in the loaded page', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent-on-another-page',
+            platformCommentId: 'pc-child',
+            content: 'Reply without its parent',
+          }),
+          buildComment('top', { content: 'Unrelated top-level comment' }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Reply without its parent')).toBeTruthy();
+    expect(screen.getByText('Unrelated top-level comment')).toBeTruthy();
+    expect(commentRowFor('Reply without its parent').style.marginInlineStart).toBe('');
+  });
+
+  it('keeps replies of an orphaned reply visible under it', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('orphan', {
+            parentPlatformCommentId: 'pc-missing',
+            platformCommentId: 'pc-orphan',
+            content: 'Orphaned parent reply',
+          }),
+          buildComment('grandchild', {
+            parentPlatformCommentId: 'pc-orphan',
+            platformCommentId: 'pc-grandchild',
+            content: 'Nested under the orphan',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Orphaned parent reply')).toBeTruthy();
+    expect(screen.getByText('Nested under the orphan')).toBeTruthy();
+    expect(commentRowFor('Orphaned parent reply').style.marginInlineStart).toBe('');
+    expect(commentRowFor('Nested under the orphan').style.marginInlineStart).toBe('20px');
+  });
+
+  it('nests a reply under its parent when a later page loads that parent', async () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent',
+            platformCommentId: 'pc-child',
+            content: 'Reply waiting for its parent',
+          }),
+        ],
+        nextCursor: '2024-01-01T12:00:00.000Z',
+        nextCursorId: 'child',
+      },
+    });
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        comments: [
+          buildComment('parent', {
+            platformCommentId: 'pc-parent',
+            content: 'Parent from a later page',
+          }),
+        ],
+        nextCursor: undefined,
+      }),
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('');
+
+    fireEvent.click(screen.getByText('Load more replies'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Parent from a later page')).toBeTruthy();
+    });
+    expect(screen.getByText('Reply waiting for its parent')).toBeTruthy();
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('20px');
+  });
+
   it('renders author name and username for top-level comment', () => {
     stubSwr({
       data: {
@@ -350,6 +488,23 @@ describe('CommentThread', () => {
     expect(screen.queryByLabelText('Reply')).toBeNull();
   });
 
+  it('hides the like button when the provider capability is absent', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
   it('like button triggers POST to like endpoint', async () => {
     mockFetchFn.mockResolvedValueOnce({ ok: true });
     stubSwr({
@@ -357,6 +512,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { id: 'c1', likeCount: 5, likedByMe: false }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -381,6 +537,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { id: 'c1', likedByMe: true }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -398,12 +555,67 @@ describe('CommentThread', () => {
     );
   });
 
+  it('shows a refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+        canLike: true,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "can't be liked on LinkedIn"
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+        canLike: true,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Couldn't update like — please try again"
+    );
+  });
+
   it('displays like count when greater than zero', () => {
     stubSwr({
       data: {
         comments: [
           buildComment('c1', { likeCount: 5 }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -423,6 +635,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { likeCount: 0 }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -552,5 +765,144 @@ describe('CommentThread', () => {
       />
     );
     expect(screen.queryByText('@john123')).toBeNull();
+  });
+
+  describe('comment mutation failures', () => {
+    const refused = (status: number, message: string) => ({
+      ok: false,
+      status,
+      json: async () => ({ message }),
+    });
+    const httpFailures: [number, string][] = [
+      [403, 'Forbidden'],
+      [500, 'Internal server error'],
+    ];
+    const renderThread = (mutate = vi.fn()) => {
+      stubSwr({
+        data: {
+          comments: [buildComment('c1', { status: 'needs_reply' })],
+        },
+        mutate,
+      });
+      render(
+        <CommentThread
+          postId="p1"
+          integrationId="i1"
+          releaseId="r1"
+          integrationName="Twitter"
+        />
+      );
+      return mutate;
+    };
+    const statusButton = () => screen.getByTitle('Needs reply');
+    const openAssignInput = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+      return screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+    };
+
+    it.each(httpFailures)('warns and does not revalidate when status update returns %i', async (status, message) => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce(refused(status, message));
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it('warns and does not revalidate when status update rejects', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it('revalidates without warning when status update succeeds', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce({ ok: true });
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments/c1/status',
+        { method: 'POST', body: JSON.stringify({ status: 'handled' }) }
+      );
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it.each(httpFailures)('keeps assignment open with its input and warns when assignment returns %i', async (status, message) => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce(refused(status, message));
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: 'user-1' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(mutate).not.toHaveBeenCalled();
+      const stillOpen = screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+      expect(stillOpen.value).toBe('user-1');
+    });
+
+    it('keeps assignment open with its input and warns when assignment rejects', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: 'user-1' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mutate).not.toHaveBeenCalled();
+      const stillOpen = screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+      expect(stillOpen.value).toBe('user-1');
+    });
+
+    it('closes assignment, clears its input, and revalidates without warning when assignment succeeds', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce({ ok: true });
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: ' user-1 ' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments/c1/assign',
+        { method: 'POST', body: JSON.stringify({ assigneeId: 'user-1' }) }
+      );
+      expect(screen.queryByPlaceholderText('Assignee ID...')).toBeNull();
+      expect(mockToast).not.toHaveBeenCalled();
+    });
   });
 });

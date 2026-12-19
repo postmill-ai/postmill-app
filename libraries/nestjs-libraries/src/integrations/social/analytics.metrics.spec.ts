@@ -7,6 +7,8 @@ import {
   normalizeMetric,
   isChannelMetric,
   isKnownMetric,
+  pickPostCounters,
+  POST_COUNTER_METRICS,
 } from './analytics.metrics';
 
 describe('METRIC_REGISTRY', () => {
@@ -265,5 +267,52 @@ describe('channel-level metric classification', () => {
   it('rejects unknown metrics as non-channel-level', () => {
     expect(isChannelMetric('nonexistent')).toBe(false);
     expect(CHANNEL_METRICS).not.toContain('nonexistent');
+  });
+});
+
+describe('pickPostCounters', () => {
+  it('reads every counter key used by the sweep and enrichment paths', () => {
+    expect(POST_COUNTER_METRICS).toEqual(
+      expect.arrayContaining([
+        'views',
+        'impressions',
+        'likes',
+        'reactions',
+        'favorites',
+        'comments',
+        'replies',
+      ])
+    );
+  });
+
+  it('falls back to favorites for providers that report likes that way', () => {
+    expect(
+      pickPostCounters({ favorites: 10, replies: 2 })
+    ).toEqual({ views: undefined, likes: 10, comments: 2 });
+  });
+
+  it('prefers likes, then reactions, then favorites', () => {
+    expect(
+      pickPostCounters({ likes: 3, reactions: 4, favorites: 5 })
+    ).toMatchObject({ likes: 3 });
+    expect(pickPostCounters({ reactions: 4, favorites: 5 })).toMatchObject({
+      likes: 4,
+    });
+  });
+
+  it('keeps a reported zero instead of treating it as missing', () => {
+    expect(pickPostCounters({ views: 0, likes: 0, comments: 0 })).toEqual({
+      views: 0,
+      likes: 0,
+      comments: 0,
+    });
+  });
+
+  it('resolves views and comment aliases', () => {
+    expect(pickPostCounters({ impressions: 8, replies: 3 })).toEqual({
+      views: 8,
+      likes: undefined,
+      comments: 3,
+    });
   });
 });

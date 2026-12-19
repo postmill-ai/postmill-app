@@ -1,10 +1,11 @@
 'use client';
 import { providerErrorFromBody, providerErrorToastText } from '@postmill-ai/frontend/components/ai/provider-error';
 
-import React, { FC, useCallback, useState } from 'react';
+import React, { FC, useCallback, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SavedRepliesMenu } from '@postmill-ai/frontend/components/comments/saved-replies';
+import type { RecoverableChannel } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 
 interface CommentComposerProps {
   postId: string;
@@ -14,6 +15,15 @@ interface CommentComposerProps {
   onSubmitted: () => void;
   postContent?: string;
   parentCommentText?: string;
+  /**
+   * Channel the reply is sent as. Enables the reconnect prompt when the
+   * backend rejects the reply because the channel needs reauthorizing.
+   */
+  channel?: RecoverableChannel | null;
+  /** Starts the existing reconnect flow, preserving the named config. */
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  /** True while the reconnect flow for `channel` is in progress. */
+  reconnecting?: boolean;
   /** Brand voice for AI drafts; omitted falls back to the org default brand. */
   brandId?: string | null;
   /**
@@ -32,6 +42,54 @@ interface CommentComposerProps {
 // framework internals: interpolating it into the AI rate-limit copy would show
 // the user untranslated exception text instead of the shared notice.
 const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
+
+// `crypto.randomUUID` only exists in a secure context (https or localhost); fall
+// back so reply submission never crashes on a plain-http dev origin. An
+// idempotency key needs uniqueness, not cryptographic strength.
+function makeIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* fall through to the non-crypto fallback */
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * Read a reply failure body once and surface its message. Nest wraps thrown
+ * errors as `{ statusCode, message }` and the missing-scopes filter as
+ * `{ msg, code }`; showing either as raw JSON puts braces and quotes in the UI.
+ * The authorization code is returned so the caller can offer a reconnect.
+ */
+export const parseReplyErrorBody = (
+  text: string
+): { message?: string; code?: string } => {
+  const trimmed = text.trim();
+  if (!trimmed || /<\/?[a-z][\s\S]*>/i.test(trimmed)) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object') {
+      return {};
+    }
+    const rawMessage = parsed.message ?? parsed.msg ?? parsed.error;
+    const message = Array.isArray(rawMessage)
+      ? rawMessage.join(', ')
+      : rawMessage;
+    return {
+      ...(typeof message === 'string' && message.trim() ? { message } : {}),
+      ...(typeof parsed.code === 'string' && parsed.code
+        ? { code: parsed.code }
+        : {}),
+    };
+  } catch {
+    // Plain-text body — the caller shows it as-is.
+    return {};
+  }
+};
 
 const humanizeAiError = (
   t: ReturnType<typeof useT>,
@@ -113,6 +171,9 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   onSubmitted,
   postContent,
   parentCommentText,
+  channel,
+  onReconnect,
+  reconnecting = false,
   brandId,
   enableAiSuggestions = true,
   enableSavedReplies = false,
@@ -122,6 +183,12 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  // Keep one idempotency key while retrying the same message so a retry after a
+  // partial/failed response cannot duplicate a comment already created on the
+  // platform. Editing the message or succeeding starts a fresh attempt.
+  const idempotencyKeyRef = useRef('');
+  const submittedMessageRef = useRef<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDrafted, setAiDrafted] = useState(false);
   // Summarize prompts the model with the selected comment only. With no
@@ -130,23 +197,42 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const canSummarize = Boolean(parentCommentText?.trim());
 
   const handleSend = async () => {
-    if (!message.trim() || sending) return;
+    const trimmedMessage = message.trim();
+    if (!trimmedMessage || sending) return;
+    if (submittedMessageRef.current !== trimmedMessage) {
+      submittedMessageRef.current = trimmedMessage;
+      idempotencyKeyRef.current = makeIdempotencyKey();
+    }
     setSending(true);
     setError('');
+    setErrorCode(null);
     try {
       const url = replyToCommentId
         ? `/posts/${postId}/social-comments/${replyToCommentId}/reply`
         : `/posts/${postId}/social-comments`;
       const res = await fetch(url, {
         method: 'POST',
-        body: JSON.stringify({ message: message.trim() }),
+        headers: { 'X-Idempotency-Key': idempotencyKeyRef.current },
+        body: JSON.stringify({ message: trimmedMessage }),
       });
       if (!res.ok) {
-        const text = await res.text();
+        const text = await res.text().catch(() => '');
+        const body = parseReplyErrorBody(text);
+        if (body.code === 'CHANNEL_AUTHORIZATION_REJECTED') {
+          setErrorCode(body.code);
+          setError(
+            t(
+              'comment_reply_channel_reconnect_required',
+              'This channel needs to be reconnected before you can reply. Reconnect to resume replies.'
+            )
+          );
+          return;
+        }
         const looksLikeHtml = /<\/?[a-z][\s\S]*>/i.test(text);
-        throw new Error(!text || looksLikeHtml ? '' : text);
+        throw new Error(body.message || (looksLikeHtml ? '' : text.trim()));
       }
       setMessage('');
+      submittedMessageRef.current = null;
       onSubmitted();
     } catch (err: any) {
       setError(err.message || t('failed_to_send', 'Failed to send reply'));
@@ -213,7 +299,23 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         className="bg-newBgColor border border-newTableBorder rounded-[6px] px-[10px] py-[6px] text-[13px] text-textColor outline-hidden resize-none"
       />
       {error && (
-        <div className="text-[12px] text-red-500" role="alert">{error}</div>
+        <div className="flex flex-col gap-[4px]" role="alert">
+          <div className="text-[12px] text-dangerText">{error}</div>
+          {errorCode === 'CHANNEL_AUTHORIZATION_REJECTED' &&
+            channel &&
+            onReconnect && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onReconnect(channel)}
+                  disabled={reconnecting || sending}
+                  className="text-[12px] font-[500] text-btnPrimaryAccent hover:underline disabled:opacity-50"
+                >
+                  {t('reconnect', 'Reconnect')}
+                </button>
+              </div>
+            )}
+        </div>
       )}
       <div className="flex flex-col gap-[6px]">
         <div className="flex flex-wrap items-center gap-[8px]">

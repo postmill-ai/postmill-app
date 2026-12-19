@@ -1,8 +1,10 @@
 import {
   AnalyticsData,
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ClientInformation,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
@@ -14,6 +16,7 @@ import {
   BadBody,
   SocialAbstract,
   ValidityMedia,
+  isRefreshTokenError,
 } from '../social-base';
 import { InstagramDto } from '../social-dtos';
 import { Integration } from '@prisma/client';
@@ -21,6 +24,7 @@ import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 import { isMetaGraphTokenError } from '../meta-graph-errors';
+import { redactError } from '../media-guards';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -28,6 +32,22 @@ export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
 export const INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS = 60;
 /** Maximum pagination depth for page / Business Manager discovery. */
 export const INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH = 100;
+/**
+ * Maximum days-back window a single analytics() call fetches. total_value
+ * metrics require one Graph request per day, so callers fetch older history
+ * through offset windows / durable backfill batches instead of one 90–400 day
+ * sequential burst.
+ */
+export const INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS = 30;
+
+/**
+ * Facebook-login Instagram stores its credential as `pageToken___userToken`
+ * (see `fetchPageInformation`). Comment APIs act on the Page's Instagram
+ * account, so they must send the page-token component alone. Standalone
+ * Instagram credentials have no delimiter and pass through unchanged.
+ */
+const instagramPageAccessToken = (token: string): string =>
+  token.split('___')[0];
 
 export const instagramOAuthErrorDetail = (body: string): string | undefined => {
   try {
@@ -76,6 +96,7 @@ export class InstagramProvider
     'instagram_manage_insights',
   ];
   override maxConcurrentJob = 400;
+  analyticsMaxWindowDays = INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS;
   editor = 'normal' as const;
   dto = InstagramDto;
   private readonly logger = new Logger(InstagramProvider.name);
@@ -524,7 +545,9 @@ export class InstagramProvider
             }`
           )}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&code=${params.code}`
+          `&code=${params.code}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -534,13 +557,17 @@ export class InstagramProvider
           '?grant_type=fb_exchange_token' +
           `&client_id=${clientInformation?.client_id || ''}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&fb_exchange_token=${getAccessToken.access_token}`
+          `&fb_exchange_token=${getAccessToken.access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
     const { data } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -551,7 +578,9 @@ export class InstagramProvider
 
     const { id, name, picture } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -575,7 +604,7 @@ export class InstagramProvider
       let nextUrl: string | undefined = startUrl;
       let pageCount = 0;
       while (nextUrl && pageCount < INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH) {
-        const response = await (await this.fetch(nextUrl)).json();
+        const response = await (await this.fetch(nextUrl, {}, this.identifier)).json();
         if (response.data) {
           for (const page of response.data) {
             if (!seenPageIds.has(page.id)) {
@@ -603,7 +632,7 @@ export class InstagramProvider
       let bizPageCount = 0;
 
       while (bizUrl && bizPageCount < INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH) {
-        const bizResponse = await (await this.fetch(bizUrl)).json();
+        const bizResponse = await (await this.fetch(bizUrl, {}, this.identifier)).json();
         if (bizResponse.data) {
           for (const business of bizResponse.data) {
             try {
@@ -638,7 +667,9 @@ export class InstagramProvider
             pageId: p.id,
             ...(await (
               await this.fetch(
-                `https://graph.facebook.com/v20.0/${p.instagram_business_account.id}?fields=name,profile_picture_url&access_token=${accessToken}`
+                `https://graph.facebook.com/v20.0/${p.instagram_business_account.id}?fields=name,profile_picture_url&access_token=${accessToken}`,
+                {},
+                this.identifier
               )
             ).json()),
             id: p.instagram_business_account.id,
@@ -661,13 +692,17 @@ export class InstagramProvider
     const [accessToken, userToken] = token.split('___');
     const { access_token, ...all } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/${data.pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`
+        `https://graph.facebook.com/v20.0/${data.pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`,
+        {},
+        this.identifier
       )
     ).json();
 
     const { id, name, profile_picture_url, username } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/${data.id}?fields=username,name,profile_picture_url&access_token=${accessToken}`
+        `https://graph.facebook.com/v20.0/${data.id}?fields=username,name,profile_picture_url&access_token=${accessToken}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -687,7 +722,7 @@ export class InstagramProvider
    */
   private async fetchPermalinkAfterPublish(url: string): Promise<string> {
     try {
-      const { permalink } = await (await this.fetch(url)).json();
+      const { permalink } = await (await this.fetch(url, {}, this.identifier)).json();
       return permalink || '';
     } catch {
       // Do not log the raw error: a transport timeout includes the request URL,
@@ -713,52 +748,62 @@ export class InstagramProvider
     const isTrialReel = !!firstPost.settings.is_trial_reel;
     const medias = await Promise.all(
       firstPost?.media?.map(async (m) => {
-        const caption =
-          firstPost.media?.length === 1
-            ? `&caption=${encodeURIComponent(firstPost.message)}`
-            : ``;
-        const isCarousel =
-          (firstPost?.media?.length || 0) > 1 && !isStory
-            ? `&is_carousel_item=true`
-            : ``;
-        const mediaType = hasExtension(m.path, 'mp4')
-          ? firstPost?.media?.length === 1
-            ? isStory
-              ? `video_url=${m.path}&media_type=STORIES`
-              : `video_url=${m.path}&media_type=REELS&thumb_offset=${
-                  m?.thumbnailTimestamp || 0
-                }`
-            : isStory
-            ? `video_url=${m.path}&media_type=STORIES`
-            : `video_url=${m.path}&media_type=VIDEO&thumb_offset=${
-                m?.thumbnailTimestamp || 0
-              }`
-          : isStory
-          ? `image_url=${m.path}&media_type=STORIES`
-          : `image_url=${m.path}`;
+        const params = new URLSearchParams();
+        if (hasExtension(m.path, 'mp4')) {
+          params.set('video_url', m.path);
+          params.set(
+            'media_type',
+            isStory
+              ? 'STORIES'
+              : firstPost?.media?.length === 1
+              ? 'REELS'
+              : 'VIDEO'
+          );
+          if (!isStory) {
+            params.set('thumb_offset', String(m?.thumbnailTimestamp || 0));
+          }
+        } else {
+          params.set('image_url', m.path);
+          if (isStory) {
+            params.set('media_type', 'STORIES');
+          }
+        }
 
-        const trialParams = isTrialReel
-          ? `&trial_params=${encodeURIComponent(
-              JSON.stringify({
-                graduation_strategy:
-                  firstPost.settings.graduation_strategy || 'MANUAL',
-              })
-            )}`
-          : ``;
+        if ((firstPost?.media?.length || 0) > 1 && !isStory) {
+          params.set('is_carousel_item', 'true');
+        }
 
-        const collaborators =
-          firstPost?.settings?.collaborators?.length && !isStory
-            ? `&collaborators=${JSON.stringify(
-                firstPost?.settings?.collaborators.map((p) => p.label)
-              )}`
-            : ``;
+        if (firstPost?.settings?.collaborators?.length && !isStory) {
+          params.set(
+            'collaborators',
+            JSON.stringify(
+              firstPost.settings.collaborators.map((p) => p.label)
+            )
+          );
+        }
+
+        if (isTrialReel) {
+          params.set(
+            'trial_params',
+            JSON.stringify({
+              graduation_strategy:
+                firstPost.settings.graduation_strategy || 'MANUAL',
+            })
+          );
+        }
+
+        params.set('access_token', accessToken);
+        if (firstPost.media?.length === 1) {
+          params.set('caption', firstPost.message);
+        }
 
         const { id: photoId } = await (
           await this.fetch(
-            `https://${type}/v20.0/${id}/media?${mediaType}${isCarousel}${collaborators}${trialParams}&access_token=${accessToken}${caption}`,
+            `https://${type}/v20.0/${id}/media?${params.toString()}`,
             {
               method: 'POST',
-            }
+            },
+            this.identifier
           )
         ).json();
 
@@ -774,7 +819,7 @@ export class InstagramProvider
                 userToken || accessToken
               }&fields=status_code`,
               undefined,
-              '',
+              this.identifier,
               0,
               true
             )
@@ -796,8 +841,7 @@ export class InstagramProvider
 
     if (isStory && medias.length > 1) {
       // Stories don't support carousels - publish each media as a separate story
-      let lastMediaId = '';
-      let lastPermalink = '';
+      const storyReleases: PostRelease[] = [];
       let published = false;
       for (const mediaCreationId of medias) {
         const publishStory = async () => {
@@ -806,7 +850,8 @@ export class InstagramProvider
               `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
               {
                 method: 'POST',
-              }
+              },
+              this.identifier
             )
           ).json();
           return mediaId;
@@ -818,23 +863,27 @@ export class InstagramProvider
           ? await this.fetchAfterWrite(publishStory)
           : await publishStory();
         published = true;
-        lastMediaId = mediaId;
 
         // The story is already published. A failed permalink read must not
         // fail the step and replay media_publish.
-        lastPermalink = await this.fetchPermalinkAfterPublish(
+        const permalink = await this.fetchPermalinkAfterPublish(
           `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
             userToken || accessToken
           }`
         );
+        storyReleases.push({ postId: mediaId, releaseURL: permalink ?? null });
       }
 
+      const finalRelease = storyReleases[storyReleases.length - 1];
       return [
         {
           id: firstPost.id,
-          postId: lastMediaId,
-          releaseURL: lastPermalink,
+          postId: finalRelease?.postId ?? '',
+          releaseURL: finalRelease?.releaseURL ?? '',
           status: 'success',
+          ...(storyReleases.length > 1
+            ? { additionalReleases: storyReleases.slice(0, -1) }
+            : {}),
         },
       ];
     } else if (medias.length === 1) {
@@ -843,7 +892,8 @@ export class InstagramProvider
           `https://${type}/v20.0/${id}/media_publish?creation_id=${medias[0]}&access_token=${accessToken}&field=id`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -871,7 +921,8 @@ export class InstagramProvider
           )}&access_token=${accessToken}`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -887,7 +938,7 @@ export class InstagramProvider
               userToken || accessToken
             }`,
             undefined,
-            '',
+            this.identifier,
             0,
             true
           )
@@ -909,7 +960,8 @@ export class InstagramProvider
           `https://${type}/v20.0/${id}/media_publish?creation_id=${containerId}&access_token=${accessToken}&field=id`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -956,7 +1008,8 @@ export class InstagramProvider
         )}&access_token=${accessToken}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -1024,47 +1077,102 @@ export class InstagramProvider
     id: string,
     token: string,
     date: number,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]> {
     const graphHost = clientInformation?.instanceUrl || 'graph.facebook.com';
-    const [accessToken, userToken] = token.split('___');
-    const until = dayjs().startOf('day').unix();
-    const since = dayjs().subtract(date, 'day').unix();
+    const [accessToken] = token.split('___');
+    // Bound every call to a small window of day requests. Callers that need
+    // older history pass options.offsetDays (durable backfill batches),
+    // instead of one 90–400 day sequential Graph burst.
+    const requestedDays = Number.isFinite(date) ? Math.max(0, Math.floor(date)) : 0;
+    const days = Math.min(requestedDays, INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS);
+    const offsetDays = Number.isFinite(options?.offsetDays)
+      ? Math.max(0, Math.floor(options!.offsetDays!))
+      : 0;
+    const end = dayjs().startOf('day').subtract(offsetDays, 'day');
+    const start = end.subtract(days, 'day');
+    const until = end.unix();
+    const since = start.unix();
 
-    const { data, ...all } = await (
-      await this.fetch(
-        `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
+    const analytics: AnalyticsData[] = [];
+    try {
+      const { data } = await (
+        await this.fetch(
+          `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`,
+          {},
+          `instagram analytics series (${id})`
+        )
+      ).json();
 
-    const { data: data2, ...all2 } = await (
-      await this.fetch(
-        `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
-    const analytics = [];
+      analytics.push(
+        ...(data?.map((d: any) => ({
+          label: this.setTitle(d.name),
+          data: d.values.map((v: any) => ({
+            total: v.value,
+            date: dayjs(v.end_time).format('YYYY-MM-DD'),
+          })),
+        })) || [])
+      );
+    } catch (err) {
+      // Auth failures must bubble up so the caller refreshes/reconnects the
+      // channel. Non-auth failures return whatever was already collected.
+      if (isRefreshTokenError(err)) throw err;
+      this.logger.warn('Instagram analytics series request failed', {
+        integrationId: id,
+        error: redactError((err as Error)?.message ?? '', 240),
+      });
+      return analytics;
+    }
 
-    analytics.push(
-      ...(data?.map((d: any) => ({
-        label: this.setTitle(d.name),
-        data: d.values.map((v: any) => ({
-          total: v.value,
-          date: dayjs(v.end_time).format('YYYY-MM-DD'),
-        })),
-      })) || [])
-    );
+    // likes/views/comments/shares/saves/replies are total_value-only metrics
+    // on this endpoint: a multi-day request returns ONE aggregate for the whole
+    // range. Ask for a one-day window per day instead, so each stored point is
+    // the activity for that day rather than the whole range re-stamped on today.
+    const dailyTotals = new Map<
+      string,
+      { label: string; data: { total: string; date: string }[] }
+    >();
+    let cursor = start;
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      try {
+        const { data: totals } = await (
+          await this.fetch(
+            `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
+              .startOf('day')
+              .unix()}&until=${cursor.endOf('day').unix()}`,
+            {},
+            `instagram analytics daily (${id}) ${cursor.format('YYYY-MM-DD')}`
+          )
+        ).json();
 
-    analytics.push(
-      ...data2.map((d: any) => ({
-        label: this.setTitle(d.name),
-        data: [
-          {
-            total: d.total_value.value,
-            date: dayjs().format('YYYY-MM-DD'),
-          },
-        ],
-      }))
-    );
+        const day = cursor.format('YYYY-MM-DD');
+        for (const d of totals || []) {
+          const label = this.setTitle(d.name);
+          if (!label || d.total_value?.value === undefined) continue;
+          const entry = dailyTotals.get(label) || { label, data: [] };
+          entry.data.push({
+            total: String(d.total_value.value),
+            date: day,
+          });
+          dailyTotals.set(label, entry);
+        }
+      } catch (err) {
+        if (isRefreshTokenError(err)) throw err;
+        // Keep every day already fetched (and the series data) instead of
+        // discarding the whole window because one day was throttled/failed.
+        this.logger.warn('Instagram analytics daily request failed', {
+          integrationId: id,
+          day: cursor.format('YYYY-MM-DD'),
+          error: redactError((err as Error)?.message ?? '', 240),
+        });
+        break;
+      }
+
+      cursor = cursor.add(1, 'day');
+    }
+
+    analytics.push(...dailyTotals.values());
 
     return analytics;
   }
@@ -1073,7 +1181,9 @@ export class InstagramProvider
     return this.fetch(
       `https://graph.facebook.com/v20.0/music/search?q=${encodeURIComponent(
         data.q
-      )}&access_token=${accessToken}`
+      )}&access_token=${accessToken}`,
+      {},
+      this.identifier
     );
   }
 
@@ -1092,7 +1202,9 @@ export class InstagramProvider
       // Fetch media insights from Instagram Graph API
       const { data } = await (
         await this.fetch(
-          `https://${graphHost}/v21.0/${postId}/insights?metric=views,reach,saved,likes,comments,shares&access_token=${accessToken}`
+          `https://${graphHost}/v21.0/${postId}/insights?metric=views,reach,saved,likes,comments,shares&access_token=${accessToken}`,
+          {},
+          this.identifier
         )
       ).json();
 
@@ -1142,7 +1254,12 @@ export class InstagramProvider
 
       return result;
     } catch (err) {
-      this.logger.error(`Error fetching Instagram post analytics: ${(err as Error)?.message || String(err)}`);
+      this.logger.error(
+        `Error fetching Instagram post analytics: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
       return [];
     }
   }
@@ -1159,16 +1276,24 @@ export class InstagramProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    _integration: Integration
+    _integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      const pageAccessToken = instagramPageAccessToken(accessToken);
+      // Instagram comments expose the IG Comment shape, not the Facebook
+      // Comment shape: text/timestamp/from{id,username}/replies. Requesting
+      // Facebook-only fields (message, created_time, reply_count, user_likes)
+      // makes Graph reject the whole request with error #100.
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,text,timestamp,like_count,replies,from{id,username}&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
       }
 
-      const response = await this.fetch(url);
+      const response = await this.fetch(url, {}, this.identifier);
       const json = await response.json() as any;
 
       // An empty list is authoritative for comment reconciliation, so only a
@@ -1196,28 +1321,93 @@ export class InstagramProvider
 
       const data = json.data;
 
-      const comments: SocialCommentDTO[] = data.map((item: any) => ({
-        platformCommentId: item.id,
-        parentPlatformCommentId: undefined as string | undefined,
-        author: {
-          id: item.from?.id || '',
-          name: item.from?.name || '',
-          picture: item.from?.picture?.data?.url,
-          profileUrl: item.from?.id
-            ? `https://www.instagram.com/${item.from.id}`
-            : undefined,
-        },
-        content: item.message || '',
-        createdAt: item.created_time || '',
-        likeCount: item.like_count || 0,
-        replyCount: item.reply_count || 0,
-        likedByMe: !!item.user_likes,
-      }));
+      const comments: SocialCommentDTO[] = data.map((item: any) => {
+        const username = item.from?.username || '';
+        const replies = Array.isArray(item.replies)
+          ? item.replies
+          : item.replies?.data;
+
+        return {
+          platformCommentId: item.id,
+          parentPlatformCommentId: undefined as string | undefined,
+          author: {
+            id: item.from?.id || '',
+            name: username,
+            username: username || undefined,
+            profileUrl: username
+              ? `https://www.instagram.com/${username}`
+              : undefined,
+          },
+          content: item.text || '',
+          createdAt: item.timestamp || '',
+          likeCount: item.like_count || 0,
+          replyCount: replies?.length ?? 0,
+        };
+      });
 
       const nextCursor = json?.paging?.cursors?.after;
 
       return { comments, nextCursor };
     } catch (err) {
+      throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    type = 'graph.facebook.com'
+  ) {
+    try {
+      // Facebook-login tokens are stored as `pageToken___userToken`; the comment
+      // APIs need the page token. Standalone tokens have no delimiter and pass
+      // through unchanged.
+      const [pageAccessToken] = accessToken.split('___');
+
+      // Root comments are created on the media object. The /{commentId}/replies
+      // endpoint only accepts an actual comment id.
+      const response = await this.fetch(
+        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+          message
+        )}&access_token=${pageAccessToken}`,
+        {
+          method: 'POST',
+        },
+        this.identifier
+      );
+
+      const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram createComment returned no comment id'
+        );
+      }
+
+      return {
+        platformCommentId: json.id,
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(
+        `Instagram createComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
       throw err;
     }
   }
@@ -1228,24 +1418,37 @@ export class InstagramProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ) {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
+      const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://${host}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ message }),
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram replyToComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -1257,18 +1460,13 @@ export class InstagramProvider
         createdAt: new Date().toISOString(),
       };
     } catch (err) {
-      this.logger.error(`Instagram replyToComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      this.logger.error(
+        `Instagram replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
     }
   }
 }

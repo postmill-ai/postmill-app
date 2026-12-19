@@ -52,6 +52,7 @@ import {
 } from '@postmill-ai/frontend/components/new-layout/create-menu-items';
 import { usePreferredLanguageSync } from '@postmill-ai/frontend/components/layout/use-preferred-language-sync';
 import { GuidedTourProvider } from '@postmill-ai/frontend/components/guided-tour/provider';
+import { clearNoWorkspaceMediaNotices } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
@@ -91,6 +92,14 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
     errorRetryCount: 10,
   });
   usePreferredLanguageSync(user, fetch);
+  // This shell only renders once the account has an active workspace. Reaching it
+  // means a prior /no-workspace handoff has served its purpose, so retire it
+  // instead of resurfacing stale media notices on a later workspace loss.
+  useEffect(() => {
+    if (user) {
+      clearNoWorkspaceMediaNotices();
+    }
+  }, [user]);
 
   const router = useRouter();
   const pathname = usePathname();

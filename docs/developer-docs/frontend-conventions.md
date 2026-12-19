@@ -15,7 +15,6 @@ Source: `apps/frontend/src/app/`
 | `(app)/(site)/agents/[id]/` | `/agents/[id]` | Individual agent detail |
 | `(app)/auth/` | `/auth/login`, `/auth/forgot`, `/auth/activate` | Authentication flows |
 | `(app)/integrations/social/` | `/integrations/social/[provider]` | OAuth redirect handler for social providers |
-| `(app)/(preview)/p/[id]/` | `/p/[id]` | Public post preview page |
 | `(extension)/` | Extension pages | Browser extension UI |
 | `(provider)/` | Provider pages | Provider bridge UI |
 | `(app)/oauth/` | `/oauth/authorize` | OAuth authorization grant page |
@@ -196,4 +195,4 @@ Reuse the `StudioErrorBoundary` pattern for new canvas tools rather than adding 
 - **No `dangerouslySetInnerHTML` without DOMPurify sanitization.**
 - Access `localStorage` / `sessionStorage` through `apps/frontend/src/lib/safe-storage.ts` (`storageGet` / `storageSet` / `storageRemove` / `getStorage`, keyed by `'local' | 'session'`) — storage can throw when site data is blocked or in private mode.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

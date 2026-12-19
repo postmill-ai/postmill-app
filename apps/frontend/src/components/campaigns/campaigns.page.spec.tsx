@@ -9,6 +9,7 @@ const mockFetch = vi.fn();
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
 const mockSwrMutate = vi.fn();
+const mockSwr = vi.fn();
 let searchParams = new URLSearchParams();
 let campaigns: any[] = [];
 let permissions: Record<string, boolean> = {};
@@ -44,7 +45,10 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   }),
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: campaigns, error: undefined, isLoading: false }),
+  default: (...args: any[]) => {
+    mockSwr(...args);
+    return { data: campaigns, error: undefined, isLoading: false };
+  },
   mutate: (...args: any[]) => mockSwrMutate(...args),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar', () => ({
@@ -60,7 +64,11 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', 
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => ({
   CampaignCard: (props: any) => {
     mockCampaignCard(props);
-    return <div data-testid="campaign-card" />;
+    return (
+      <div>
+        <button onClick={props.onDelete}>Delete {props.campaign.name}</button>
+      </div>
+    );
   },
 }));
 
@@ -76,8 +84,17 @@ const campaign = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
+const response = (status: number, body: unknown = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: vi.fn(async () => body),
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mockFetch.mockReset();
+  mockDeleteDialog.mockReset();
+  mockDeleteDialog.mockResolvedValue(true);
   searchParams = new URLSearchParams();
   campaigns = [];
   permissionsResolved = true;
@@ -86,7 +103,6 @@ beforeEach(() => {
     'posts:update': true,
     'posts:delete': true,
   };
-  mockDeleteDialog.mockResolvedValue(true);
 });
 
 describe('CampaignsPage RBAC', () => {
@@ -146,7 +162,21 @@ describe('CampaignsPage mutation failures', () => {
 
     await cardProps().onArchive();
 
-    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).toHaveBeenCalledWith('Failed to update campaign', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the campaign list as-is and shows the refusal when archiving is rejected', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 402,
+      json: async () => ({ message: 'Your plan does not include archiving' }),
+    });
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Your plan does not include archiving', 'warning');
     expect(mockShow).not.toHaveBeenCalledWith('Campaign archived', 'success');
     expect(mockSwrMutate).not.toHaveBeenCalled();
   });
@@ -165,9 +195,41 @@ describe('CampaignsPage mutation failures', () => {
 
     await cardProps().onDelete();
 
-    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).toHaveBeenCalledWith('Failed to delete campaign', 'warning');
     expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the campaign and shows the server refusal instead of claiming success', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ message: 'Your role cannot delete campaigns' }),
+    });
+
+    await cardProps().onDelete();
+
+    expect(mockShow).toHaveBeenCalledWith('Your role cannot delete campaigns', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports deleted and refreshes only after the server accepts the delete', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await cardProps().onDelete();
+
+    expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('reports archived and refreshes only after the server accepts the update', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
   });
 
   it('retains success behavior for archive and delete', async () => {
@@ -183,6 +245,19 @@ describe('CampaignsPage mutation failures', () => {
   });
 });
 
+
+describe('CampaignsPage refresh contract', () => {
+  it('revalidates the campaign list when the tab regains focus', () => {
+    campaigns = [campaign];
+    render(<CampaignsPage />);
+
+    expect(mockSwr).toHaveBeenCalledWith(
+      '/campaigns',
+      expect.any(Function),
+      expect.objectContaining({ revalidateOnFocus: true })
+    );
+  });
+});
 
 describe('CampaignsPage new query', () => {
   it('waits for a denied permission to resolve without opening or stripping the query', async () => {
@@ -312,5 +387,51 @@ describe('CampaignsPage pagination', () => {
     expect(renderedNames()).toHaveLength(25);
     expect(renderedNames()).toContain('Campaign 26');
     expect(renderedNames()).not.toContain('Campaign 1');
+  });
+});
+
+describe('CampaignsPage — refused delete', () => {
+  it('keeps the campaign and shows the server refusal instead of claiming success', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(
+      response(403, { message: 'Your role cannot delete campaigns' })
+    );
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() =>
+      expect(mockShow).toHaveBeenCalledWith(
+        'Your role cannot delete campaigns',
+        'warning'
+      )
+    );
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('does not duplicate the shared rate-limit notice on a 429', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(response(429, { message: 'Too many requests' }));
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(mockSwrMutate).not.toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('reports deleted and refreshes only after the server accepts the delete', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(response(204));
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() =>
+      expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success')
+    );
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
   });
 });

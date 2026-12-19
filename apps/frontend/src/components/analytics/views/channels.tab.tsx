@@ -26,6 +26,22 @@ interface ChannelsTabProps {
   onSelectChannel: (integrationId: string) => void;
 }
 
+const formatChannelKpiValue = (total: number | undefined, format?: string) => {
+  const value = total ?? 0;
+  if (format === 'percent') return `${value.toFixed(1)}%`;
+  if (format === 'currency') {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 0,
+    }).format(Math.round(value));
+  }
+  return new Intl.NumberFormat().format(Math.round(value));
+};
+
+const formatChannelKpiChange = (change: number, format?: string) =>
+  `${change >= 0 ? '+' : ''}${change.toFixed(1)}${format === 'percent' ? 'pp' : '%'}`;
+
 export const ChannelsTab: FC<ChannelsTabProps> = ({
   data,
   loading,
@@ -116,7 +132,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             {mainKpi && (
               <div className="text-right">
                 <div className="text-[16px] font-semibold tabular-nums">
-                  {new Intl.NumberFormat().format(Math.round(mainKpi.total ?? 0))}
+                  {formatChannelKpiValue(mainKpi.total, mainKpi.format)}
                 </div>
                 {mainKpi.percentageChange != null && mainKpi.percentageChange !== 0 && (
                   <div
@@ -126,8 +142,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
                         : 'text-(--negative,#f97066)'
                     }`}
                   >
-                    {mainKpi.percentageChange >= 0 ? '+' : ''}
-                    {mainKpi.percentageChange.toFixed(1)}%
+                    {formatChannelKpiChange(
+                      mainKpi.percentageChange,
+                      mainKpi.format
+                    )}
                   </div>
                 )}
               </div>

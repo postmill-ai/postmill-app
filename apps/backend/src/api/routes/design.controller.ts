@@ -645,9 +645,10 @@ export class DesignController {
   @RequirePermission('media', 'create')
   async renderVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RenderVideoDesignDto,
   ) {
-    return this._videoRenderService.enqueueRender(org.id, body);
+    return this._videoRenderService.enqueueRender(org.id, body, user.id);
   }
 
   @Get('/render-video/:jobId')
@@ -880,14 +881,19 @@ export class DesignTemplateController {
    */
   private _enqueueAnimatedPreview(
     orgId: string,
-    template: { id: string; doc?: any } | null | undefined,
+    template: { id: string; doc?: any; previewRevision?: number } | null | undefined,
   ) {
     const doc = template?.doc;
     if (!template || doc?.mode !== 'video') return;
     const composition = doc?.outputs?.[0];
     if (!composition) return;
     this._videoRenderService
-      .enqueueTemplatePreview(orgId, template.id, composition)
+      .enqueueTemplatePreview(
+        orgId,
+        template.id,
+        composition,
+        template.previewRevision ?? 0,
+      )
       .catch((err) =>
         this._logger.warn(
           `Animated preview enqueue failed for template ${template.id}: ${(err as Error).message}`,

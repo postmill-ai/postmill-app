@@ -159,6 +159,64 @@ describe('ChannelsTab', () => {
     expect(screen.getByText('+50.0%')).toBeTruthy();
   });
 
+  it('formats percent KPI values and percentage-point changes', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              ...sampleData.byChannel[0],
+              kpis: [
+                {
+                  metric: 'avg_view_percentage',
+                  label: 'Average View Percentage',
+                  format: 'percent',
+                  total: 62.5,
+                  previousTotal: 50,
+                  percentageChange: 12.5,
+                },
+              ],
+            },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText('62.5%')).toBeTruthy();
+    expect(screen.getByText('+12.5pp')).toBeTruthy();
+  });
+
+  it('formats currency KPI values with a dollar sign', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              ...sampleData.byChannel[0],
+              kpis: [
+                {
+                  metric: 'revenue',
+                  label: 'Revenue',
+                  format: 'currency',
+                  total: 1500,
+                  previousTotal: 1000,
+                  percentageChange: 50,
+                },
+              ],
+            },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText('$1,500')).toBeTruthy();
+    expect(screen.getByText('+50.0%')).toBeTruthy();
+  });
+
   it('calls onSelectChannel when a channel card is clicked', () => {
     const onSelectChannel = vi.fn();
     render(

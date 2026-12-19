@@ -35,6 +35,7 @@ const composerKeys = [
   'ai_draft',
   'ai_draft_failed',
   'ai_drafting',
+  'comment_reply_channel_reconnect_required',
   'failed_to_send',
   'reply_input',
   'replying_as',

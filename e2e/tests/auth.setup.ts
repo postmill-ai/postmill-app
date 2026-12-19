@@ -18,16 +18,17 @@ fs.mkdirSync(AUTH_DIR, { recursive: true });
  * - member — plain org member (RBAC-gated): exercises hidden/denied paths.
  * - free   — free/billing-disabled surface. NOTE: Stripe is unconfigured locally, so
  *            `billingEnabled` is already false for every persona and the free-tier paywall
- *            can't be exercised without Stripe test keys. Until then `free` reuses the
- *            member login; the separate state file keeps the config stable for when billing
- *            is enabled. See dev/UI_UX_AUDIT.md.
+ *            can't be exercised without Stripe test keys. Until then `free` uses the
+ *            least-privileged viewer cast member; the separate state file keeps the config
+ *            stable for when billing is enabled. See dev/UI_UX_AUDIT.md.
  *
- * Creds via env, defaulting to the seeded users (e2e/seed-test-data.js).
+ * Creds via env, defaulting to the seed:demo cast (apps/commands seed:demo). Legacy
+ * e2e/seed-test-data.js accounts can still be selected with the E2E_* overrides.
  */
 const PERSONAS = [
   { name: 'admin', email: process.env.E2E_ADMIN_EMAIL || 'test@test.com', password: process.env.E2E_ADMIN_PASSWORD || 'Test123!' },
-  { name: 'member', email: process.env.E2E_MEMBER_EMAIL || 'jordan@acme.test', password: process.env.E2E_MEMBER_PASSWORD || 'Test123!' },
-  { name: 'free', email: process.env.E2E_FREE_EMAIL || 'jordan@acme.test', password: process.env.E2E_FREE_PASSWORD || 'Test123!' },
+  { name: 'member', email: process.env.E2E_MEMBER_EMAIL || 'demo-sam@solstice.demo', password: process.env.E2E_MEMBER_PASSWORD || 'Test123!' },
+  { name: 'free', email: process.env.E2E_FREE_EMAIL || 'demo-priya@solstice.demo', password: process.env.E2E_FREE_PASSWORD || 'Test123!' },
 ];
 
 for (const p of PERSONAS) {

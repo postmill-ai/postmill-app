@@ -145,3 +145,97 @@ describe('MediaComponentInner save failures', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+const respond = (
+  status: number,
+  body: Record<string, unknown> | string,
+  jsonParses = true
+) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: { get: () => null },
+  clone() {
+    return this;
+  },
+  text: () =>
+    Promise.resolve(typeof body === 'string' ? body : JSON.stringify(body)),
+  json: () =>
+    jsonParses
+      ? Promise.resolve(body)
+      : Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+});
+
+const renderPanel = () =>
+  render(
+    <MediaComponentInner
+      onClose={vi.fn()}
+      onSelect={vi.fn()}
+      media={media}
+    />
+  );
+
+describe('media settings — Generate Alt Text error copy', () => {
+  beforeEach(() => {
+    mocks.fetch.mockReset();
+  });
+
+  it('shows the budget-cap message for a 429 BudgetExceeded, not the reason code', async () => {
+    mocks.fetch.mockResolvedValue(
+      respond(429, { statusCode: 429, error: 'BudgetExceeded', message: 'org_budget_exceeded' })
+    );
+    renderPanel();
+
+    fireEvent.click(screen.getByText('Generate Alt Text'));
+
+    expect(
+      await screen.findByText(
+        "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers."
+      )
+    ).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('AI budget cap');
+    expect(screen.queryByText('org_budget_exceeded')).toBeNull();
+  });
+
+  it('shows the budget-cap message for the legacy 500 that only carries the reason code', async () => {
+    mocks.fetch.mockResolvedValue(respond(500, { message: 'org_budget_exceeded' }));
+    renderPanel();
+
+    fireEvent.click(screen.getByText('Generate Alt Text'));
+
+    expect(
+      await screen.findByText(
+        "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText('org_budget_exceeded')).toBeNull();
+  });
+
+  it('keeps an unrecognised server message as-is', async () => {
+    mocks.fetch.mockResolvedValue(
+      respond(502, { message: 'Alt text provider is unavailable' })
+    );
+    renderPanel();
+
+    fireEvent.click(screen.getByText('Generate Alt Text'));
+
+    expect(await screen.findByText('Alt text provider is unavailable')).toBeTruthy();
+  });
+
+  it('falls back to the localised message when the failure is not JSON', async () => {
+    mocks.fetch.mockResolvedValue(respond(502, '<html>Bad Gateway</html>', false));
+    renderPanel();
+
+    fireEvent.click(screen.getByText('Generate Alt Text'));
+
+    expect(await screen.findByText('Failed to generate alt text')).toBeTruthy();
+  });
+
+  it('still fills the field on success', async () => {
+    mocks.fetch.mockResolvedValue(respond(200, { altText: 'A cat on a sofa' }));
+    renderPanel();
+
+    fireEvent.click(screen.getByText('Generate Alt Text'));
+
+    expect(await screen.findByDisplayValue('A cat on a sofa')).toBeTruthy();
+  });
+});

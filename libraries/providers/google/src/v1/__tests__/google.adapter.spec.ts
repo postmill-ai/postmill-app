@@ -15,6 +15,7 @@ vi.mock('@langchain/google-genai', () => ({
   ChatGoogleGenerativeAI: vi.fn(function() { return {}; }),
 }));
 
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { GoogleAdapter } from '../ai.adapter';
 
@@ -87,6 +88,31 @@ describe('GoogleAdapter', () => {
       const result = await adapter.validateCredentials({});
       expect(result.ok).toBe(false);
       expect(result.error).toBe('API key is required');
+    });
+
+    it('validates via the free model-catalog read, not paid inference', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'AIza-test' });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://generativelanguage.googleapis.com/v1beta/models',
+        { headers: { 'x-goog-api-key': 'AIza-test' } },
+      );
+      // 5.15: the SDK provider/model is never built, so no doGenerate ping runs.
+      expect(createGoogleGenerativeAI).not.toHaveBeenCalled();
+    });
+
+    it('maps an invalid key response to a generic message', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('', { status: 400 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'bad-key' });
+      expect(result).toEqual({ ok: false, error: 'Invalid API key' });
+    });
+
+    it('returns cannot-validate without an injected safe fetch', async () => {
+      const result = await adapter.validateCredentials({ apiKey: 'AIza-test' });
+      expect(result).toEqual({ ok: false, error: 'cannot validate' });
     });
   });
 

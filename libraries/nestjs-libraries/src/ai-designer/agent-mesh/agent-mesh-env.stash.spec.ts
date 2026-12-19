@@ -15,8 +15,8 @@ const packageVersion = JSON.parse(readFileSync(AGENT_MESH_PKG, 'utf8')).version;
 
 /**
  * Extract the keys declared in `EnvironmentSchema` from the package's CJS dist.
- * This avoids importing `@reaatech/agent-mesh` (which would run `loadEnv()` and
- * potentially `process.exit(1)`) just to inspect the schema shape.
+ * This avoids importing `@reaatech/agent-mesh` (which would trigger its lazy
+ * env validation) just to inspect the schema shape.
  */
 function schemaKeysFromDist(): string[] {
   const source = readFileSync(AGENT_MESH_CJS, 'utf8');
@@ -41,8 +41,8 @@ describe('agent-mesh-env stash/shim', () => {
 
   beforeEach(() => {
     originalEnv = { ...process.env };
-    // Prevent a schema failure from killing the test runner while still
-    // making such a failure observable.
+    // The v2 package throws instead of exiting, but keep the guard so a
+    // regression that reintroduces process.exit fails observably.
     exitStub = vi.spyOn(process, 'exit').mockImplementation(() => {
       throw new Error('agent-mesh called process.exit');
     });
@@ -104,18 +104,43 @@ describe('agent-mesh-env stash/shim', () => {
     expect(process.env.SESSION_TTL_MINUTES).toBe('999999');
   });
 
-  it('deletes seeded placeholders and restores ENABLE_CIRCUIT_BREAKER', async () => {
-    process.env.ENABLE_CIRCUIT_BREAKER = 'true';
+  it('leaves optional keys unset and preserves valid boolean flags', async () => {
+    process.env.ENABLE_CIRCUIT_BREAKER = 'false';
     delete process.env.GOOGLE_CLOUD_PROJECT;
     delete process.env.API_KEY;
 
-    await import('./agent-mesh-env.stash');
-    expect(process.env.ENABLE_CIRCUIT_BREAKER).toBe('');
-
+    const { stashedEnv } = await import('./agent-mesh-env.stash');
+    expect(stashedEnv).not.toContainEqual([
+      'ENABLE_CIRCUIT_BREAKER',
+      'false',
+    ]);
     await import('./agent-mesh-env.shim');
     expect(process.env.GOOGLE_CLOUD_PROJECT).toBeUndefined();
     expect(process.env.API_KEY).toBeUndefined();
-    expect(process.env.ENABLE_CIRCUIT_BREAKER).toBe('true');
+    expect(process.env.ENABLE_CIRCUIT_BREAKER).toBe('false');
+  });
+
+  it('neutralizes HOST/booleans/empty optional values while validating, then restores them', async () => {
+    process.env.HOST = '0.0.0.0';
+    process.env.ALLOW_REMOTE_ACCESS = 'yes';
+    process.env.GOOGLE_CLOUD_PROJECT = '';
+    process.env.API_KEY = '';
+    process.env.ENABLE_RATE_LIMITING = '1';
+
+    const { stashedEnv } = await import('./agent-mesh-env.stash');
+    expect(stashedEnv).toContainEqual(['HOST', '0.0.0.0']);
+    expect(stashedEnv).toContainEqual(['ALLOW_REMOTE_ACCESS', 'yes']);
+    expect(stashedEnv).toContainEqual(['GOOGLE_CLOUD_PROJECT', '']);
+    expect(stashedEnv).toContainEqual(['API_KEY', '']);
+    expect(stashedEnv).toContainEqual(['ENABLE_RATE_LIMITING', '1']);
+
+    await import('./agent-mesh-env.shim');
+
+    expect(process.env.HOST).toBe('0.0.0.0');
+    expect(process.env.ALLOW_REMOTE_ACCESS).toBe('yes');
+    expect(process.env.GOOGLE_CLOUD_PROJECT).toBe('');
+    expect(process.env.API_KEY).toBe('');
+    expect(process.env.ENABLE_RATE_LIMITING).toBe('1');
   });
 
   it('survives an otherwise fatal env without crashing the process', async () => {
@@ -123,6 +148,8 @@ describe('agent-mesh-env stash/shim', () => {
     process.env.NODE_ENV = 'staging';
     process.env.PORT = 'abc';
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'not-a-url';
+    process.env.HOST = '0.0.0.0';
+    process.env.PUBLIC_BASE_URL = 'not-a-url';
 
     await expect(import('./agent-mesh-env.shim')).resolves.toBeDefined();
     expect(process.exit).not.toHaveBeenCalled();
@@ -131,5 +158,7 @@ describe('agent-mesh-env stash/shim', () => {
     expect(process.env.NODE_ENV).toBe('staging');
     expect(process.env.PORT).toBe('abc');
     expect(process.env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe('not-a-url');
+    expect(process.env.HOST).toBe('0.0.0.0');
+    expect(process.env.PUBLIC_BASE_URL).toBe('not-a-url');
   });
 });

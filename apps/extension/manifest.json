@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Postmill",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Postmill browser extension for social media scheduling",
   "icons": {
     "32": "icon-32.png",

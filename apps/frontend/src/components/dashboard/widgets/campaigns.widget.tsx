@@ -3,6 +3,7 @@
 import { FC, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { useDashboardCampaigns, CampaignSummary } from '../hooks/useDashboardCampaigns';
 import { EmptyState, ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -12,6 +13,10 @@ import {
   campaignGoalLabel,
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
+
+dayjs.extend(utc);
+
+dayjs.extend(utc);
 
 const BAR_COLORS: Record<string, string> = {
   queue: 'bg-(--chart-5,#ffac30)',
@@ -102,7 +107,13 @@ export const CampaignsWidget: FC = () => {
     <div className="flex flex-col gap-[12px]">
       {campaigns.map((campaign) => {
         const daysLeft = campaign.endDate
-          ? Math.max(0, dayjs(campaign.endDate).diff(dayjs(), 'day'))
+          ? Math.max(
+              0,
+              dayjs
+                .utc(campaign.endDate)
+                .startOf('day')
+                .diff(dayjs.utc().startOf('day'), 'day')
+            )
           : null;
         return (
           <button

@@ -188,4 +188,4 @@ cloud object storage.
 Configure storage providers in **Settings → File Storage**. See
 [Storage Setup](../operations-guide/storage.md) for provider configuration and quota management.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

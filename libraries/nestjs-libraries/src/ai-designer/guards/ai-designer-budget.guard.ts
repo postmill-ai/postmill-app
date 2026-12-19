@@ -6,6 +6,6 @@ export class AiDesignerBudgetGuard {
   constructor(private readonly _budget: BudgetService) {}
 
   async checkStartBudget(orgId: string): Promise<{ allowed: boolean; reason?: string }> {
-    return this._budget.checkBudget('agent', orgId);
+    return this._budget.checkBudget('agent', orgId, undefined, { checkOnly: true });
   }
 }

@@ -5,6 +5,15 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import { randomBytes } from 'crypto';
+import {
+  buildOAuthState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for Facebook OAuth login (SSO).
 //
@@ -42,6 +51,14 @@ interface AuthProviderRepoLike {
 
 const defaultRedirect = () =>
   `${process.env.FRONTEND_URL}/integrations/social/facebook`;
+
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('Facebook auth provider requires Redis (login state store)');
+  }
+  return redis;
+}
 
 async function resolveConfig(ctx: ProviderRuntimeContext): Promise<{
   clientId: string;
@@ -81,18 +98,38 @@ class FacebookAuthCapability implements AuthCapability {
 
   async generateLink(): Promise<string> {
     const { clientId, configId } = await resolveConfig(this.ctx);
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'FACEBOOK', nonce);
     return (
       'https://www.facebook.com/v20.0/dialog/oauth' +
       `?client_id=${clientId}` +
       `&redirect_uri=${encodeURIComponent(defaultRedirect())}` +
-      `&state=login` +
+      `&state=${encodeURIComponent(buildOAuthState('FACEBOOK', nonce))}` +
       (configId
         ? `&config_id=${encodeURIComponent(configId)}`
         : `&scope=public_profile,email`)
     );
   }
 
-  async getToken(code: string): Promise<string> {
+  async getToken(
+    code: string,
+    _redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Fail closed before resolving credentials or calling the token endpoint.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'FACEBOOK') {
+      throw new OAuthLoginStateError(
+        'Facebook login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (
+      !(await claimOAuthState(redisFrom(this.ctx), 'FACEBOOK', parsed.nonce))
+    ) {
+      throw new OAuthLoginStateError(
+        'Facebook login state was not issued by this server or has expired — restart the login'
+      );
+    }
     const { clientId, clientSecret } = await resolveConfig(this.ctx);
     const { access_token } = await (
       await this.ctx.fetch(
@@ -107,12 +144,18 @@ class FacebookAuthCapability implements AuthCapability {
     return access_token;
   }
 
-  async getUser(access_token: string): Promise<AuthUserInfo> {
+  async getUser(access_token: string): Promise<AuthUserInfo | false> {
     const userData = await (
       await this.ctx.fetch(
         `https://graph.facebook.com/v20.0/me?fields=id,name,email,picture&access_token=${access_token}`
       )
     ).json();
+
+    // A Graph error body (e.g. { error: { code: 190 } }) has no subject. Fail
+    // closed instead of minting the shared 'undefined' identity (KAN-1332).
+    if (!userData?.id) {
+      return false;
+    }
 
     // Facebook returns no email when the user denied the email permission (or
     // signed up with a phone number). Fall back to a synthetic stable address
@@ -123,6 +166,9 @@ class FacebookAuthCapability implements AuthCapability {
 
     return {
       email,
+      // Graph /me exposes no verification flag, so even a real address is not
+      // provider-asserted proof here (and the fallback is synthetic).
+      emailVerified: false,
       id: String(userData.id),
       picture: userData.picture?.data?.url || null,
       name: userData.name || null,

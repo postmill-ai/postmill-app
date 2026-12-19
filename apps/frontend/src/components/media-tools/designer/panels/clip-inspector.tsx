@@ -30,6 +30,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-blur';
 import type { EaseType } from '../video-preview';
 import { NATIVE_BLEND_ORDER } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
+import { blendLabelKey } from './layers-panel';
 import {
   clipTimeForSourceTime,
   hasSpeedCurve,
@@ -55,6 +56,8 @@ import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
 import { useContentPackImport } from '../use-content-pack-import';
+import { isContentPackSource } from '../../content-pack-sources';
+import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
 import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
@@ -454,7 +457,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     (updates: Partial<VideoClip>) => {
       // Locked tracks stay inspectable but read-only: no write, no toast, no
       // empty history entry.
-      if (locked) return;
+      if (locked) return false;
       const st = store.getState();
       // A rejected write used to vanish silently — the inspector looked alive
       // but nothing landed. Say so.
@@ -463,22 +466,29 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-        return;
+        return false;
       }
       st.pushHistory(clipPatchHistoryLabel(updates));
+      return true;
     },
     [locked, store, outputIndex, trackId, clipId, toaster, translate],
   );
 
   // Continuous controls (sliders, keyframe drags) write silently per tick and
   // commit ONE history entry on release — the same discipline
-  // `updateElementsSilent` gives the element inspector.
+  // `updateElementsSilent` gives the element inspector. Return the store's
+  // acceptance so gradient controls can skip the release commit when the write
+  // was rejected (a frozen output), instead of pushing an unchanged snapshot.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      if (locked) return;
-      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+      if (locked) return false;
+      const accepted = store
+        .getState()
+        .updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (accepted) {
         pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
       }
+      return accepted;
     },
     [locked, store, outputIndex, trackId, clipId],
   );
@@ -489,8 +499,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     pendingClipHistoryLabel.current = null;
   }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
-    if (commit) updateClip(updates);
-    else updateClipSilent(updates);
+    if (commit) return updateClip(updates);
+    return updateClipSilent(updates);
   }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
@@ -498,7 +508,19 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
-      if (locked) return false;
+      const initial = store.getState();
+      const initialOutput = initial.doc.outputs[outputIndex];
+      const initialTrack = initialOutput && 'tracks' in initialOutput
+        ? initialOutput.tracks.find((candidate: any) => candidate.id === trackId)
+        : undefined;
+      if (locked || initialTrack?.locked) return false;
+      if (isOutputFrozen(initialOutput)) {
+        toaster.show(
+          translate('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
+          'warning'
+        );
+        return false;
+      }
       let resolved = item;
       try {
         resolved = await importContentPack(item);
@@ -512,7 +534,28 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           target: { outputIndex, trackId, clipId },
           item: resolved,
         });
-        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
+        if (!replaced) {
+          const currentOutput = store.getState().doc.outputs[outputIndex];
+          const message = isOutputFrozen(currentOutput)
+            ? translate('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+            : translate('designer_clip_update_rejected', 'That clip change could not be applied');
+          const importedFileId = item.source === 'stock' && isContentPackSource(item.stockSource)
+            ? resolved.fileId
+            : undefined;
+          if (importedFileId) {
+            toaster.show(
+              `${message} ${translate('saved_to_files', 'Saved to Files')}`,
+              'warning',
+              `/files?highlight=${encodeURIComponent(importedFileId)}`,
+              translate('open_files', 'Open Files'),
+              true
+            );
+          } else {
+            toaster.show(message, 'warning');
+          }
+          return false;
+        }
+        return resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
@@ -1238,7 +1281,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         >
           {NATIVE_BLEND_ORDER.map((m) => (
             <option key={m} value={m}>
-              {translate(`designer_blend_${m.replace(/-/g, '_')}`, CLIP_BLEND_LABELS[m] || m)}
+              {translate(blendLabelKey(m), CLIP_BLEND_LABELS[m] || m)}
             </option>
           ))}
         </select>

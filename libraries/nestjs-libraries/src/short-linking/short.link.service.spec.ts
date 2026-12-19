@@ -41,10 +41,14 @@ const createMockAdapter = (
   listLinks: vi.fn().mockResolvedValue(opts?.listResult ?? []),
 });
 
-const makeActiveProvider = (id: string, creds = { apiKey: 'key' }) => ({
+const makeActiveProvider = (
+  id: string,
+  creds = { apiKey: 'key' },
+  caps?: Partial<ShortLinkCapabilities>,
+) => ({
   identifier: id,
   name: `Adapter ${id}`,
-  capabilities: mockCapabilities,
+  capabilities: { ...mockCapabilities, ...caps },
   customDomain: undefined as string | undefined,
   credentials: creds,
   version: 'v1',
@@ -91,6 +95,7 @@ describe('ShortLinkService', () => {
       delete: vi.fn(),
       setActive: vi.fn(),
       findLinkByShortUrl: vi.fn(),
+      findLinksByShortUrls: vi.fn().mockResolvedValue([]),
       getLinksForOrg: vi.fn(),
       upsertSnapshotFull: vi.fn(),
       getSnapshotsForLinks: vi.fn(),
@@ -99,6 +104,62 @@ describe('ShortLinkService', () => {
     } as any;
 
     service = new ShortLinkService(settingsService as OrgShortLinkSettingsService, repository as OrgShortLinkSettingsRepository, resolution);
+  });
+
+  describe('listSelectableProviders', () => {
+    it('omits configured providers that cannot create short links', async () => {
+      (settingsService.getProviders as any).mockResolvedValue([
+        {
+          identifier: 'bitly',
+          name: 'Bitly',
+          enabled: true,
+          isConfigured: true,
+          isActive: false,
+          customDomain: '',
+          version: 'v1',
+          capabilities: { ...mockCapabilities },
+        },
+        {
+          identifier: 'owly',
+          name: 'Ow.ly',
+          enabled: true,
+          isConfigured: true,
+          isActive: true,
+          customDomain: '',
+          version: 'v1',
+          capabilities: { ...mockCapabilities, create: false, expand: false, statistics: false, bulkStatistics: false },
+        },
+      ]);
+
+      const result = await service.listSelectableProviders(orgId);
+
+      expect(result.providers.map((p) => p.identifier)).toEqual(['bitly']);
+      // An unsupported provider left active by an older config must not surface
+      // as the composer's active shortening provider.
+      expect(result.activeIdentifier).toBeNull();
+    });
+
+    it('returns the active provider when it supports link creation', async () => {
+      (settingsService.getProviders as any).mockResolvedValue([
+        {
+          identifier: 'bitly',
+          name: 'Bitly',
+          enabled: true,
+          isConfigured: true,
+          isActive: true,
+          customDomain: 'bit.ly',
+          version: 'v1',
+          capabilities: { ...mockCapabilities },
+        },
+      ]);
+
+      const result = await service.listSelectableProviders(orgId);
+
+      expect(result.providers).toEqual([
+        { identifier: 'bitly', name: 'Bitly', customDomain: 'bit.ly', version: 'v1' },
+      ]);
+      expect(result.activeIdentifier).toBe('bitly');
+    });
   });
 
   describe('askShortLinkedin', () => {
@@ -155,6 +216,22 @@ describe('ShortLinkService', () => {
       expect(result).toBe(true);
     });
 
+    it('returns true for URLs with top-level domains longer than six characters', async () => {
+      registerAdapter(adapterMap, createMockAdapter('bitly', { domain: 'bit.ly' }));
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      const result = await service.askShortLinkedin(orgId, ['check https://example.technology/page']);
+      expect(result).toBe(true);
+    });
+
+    it('returns false when the active provider cannot create short links', async () => {
+      registerAdapter(adapterMap, createMockAdapter('owly', { domain: 'ow.ly', caps: { create: false } }));
+      (settingsService.getActiveProvider as any).mockResolvedValue(
+        makeActiveProvider('owly', undefined, { create: false }),
+      );
+      const result = await service.askShortLinkedin(orgId, ['check https://example.com/page']);
+      expect(result).toBe(false);
+    });
+
     it('passes orgId to getActiveProvider', async () => {
       (settingsService.getActiveProvider as any).mockResolvedValue(null);
       await service.askShortLinkedin(orgId, ['']);
@@ -168,6 +245,35 @@ describe('ShortLinkService', () => {
       const messages = ['check https://example.com/long'];
       const result = await service.convertTextToShortLinks(orgId, messages);
       expect(result).toEqual(messages);
+    });
+
+    it('does not resolve or call an adapter for a disabled-but-isActive row', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapterMap.set(adapter.identifier, adapter);
+      const realSettings = new OrgShortLinkSettingsService(
+        {
+          getActive: vi.fn().mockResolvedValue({
+            organizationId: orgId,
+            identifier: 'bitly',
+            version: 'v1',
+            enabled: false,
+            isActive: true,
+            credentials: null,
+          }),
+        } as any,
+        { decrypt: vi.fn(), encrypt: vi.fn() } as any,
+        resolution,
+        { listManifests: vi.fn().mockReturnValue([]) } as any,
+      );
+      const shortLink = new ShortLinkService(realSettings, repository, resolution);
+      const messages = ['check https://example.com/long'];
+
+      const result = await shortLink.convertTextToShortLinks(orgId, messages);
+
+      expect(result).toEqual(messages);
+      expect(resolution.resolveShortLink).not.toHaveBeenCalled();
+      expect(adapter.createShortLink).not.toHaveBeenCalled();
+      expect(repository.recordLink).not.toHaveBeenCalled();
     });
 
     it('returns original messages when adapter not in registry', async () => {
@@ -279,6 +385,68 @@ describe('ShortLinkService', () => {
       );
     });
 
+    it.each([
+      ['comma', 'https://example.com/items?ids=1,2'],
+      ['semicolon', 'https://example.com/path;jsessionid=abc'],
+      ['exclamation mark', 'https://example.com/wow!great'],
+    ])('shortens a URL with an internal %s without truncating it', async (_label, url) => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [`check ${url}`]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(expect.any(Object), url);
+      expect(result).toEqual(['check https://bit.ly/short1']);
+    });
+
+    it('keeps internal punctuation while trimming trailing sentence punctuation', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'Check (https://example.com/items?ids=1,2;sort=asc!fast).',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com/items?ids=1,2;sort=asc!fast',
+      );
+      expect(result).toEqual(['Check (https://bit.ly/short1).']);
+    });
+
+    it('shortens and records URLs with top-level domains longer than six characters', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/longtld', providerLinkId: 'lnk_tld' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'check https://example.technology/path',
+      ]);
+
+      expect(result[0]).toBe('check https://bit.ly/longtld');
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.anything(),
+        'https://example.technology/path',
+      );
+      expect(repository.recordLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          originalUrl: 'https://example.technology/path',
+          shortUrl: 'https://bit.ly/longtld',
+        }),
+      );
+    });
+
     it('skips URLs that are already short links on the same domain', async () => {
       const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
       adapterMap.set(adapter.identifier, adapter);
@@ -308,6 +476,30 @@ describe('ShortLinkService', () => {
       );
     });
 
+    it('shortens adjacent comma-separated URLs without swallowing the comma', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapter.createShortLink = vi.fn(async (_ctx, url) => ({
+        shortUrl: url === 'https://example.com' ? 'https://bit.ly/one' : 'https://bit.ly/two',
+      }));
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'A https://example.com,https://example.org B',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledTimes(2);
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com',
+      );
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.org',
+      );
+      expect(result).toEqual(['A https://bit.ly/one,https://bit.ly/two B']);
+    });
+
     it('handles multiple URLs in a single message', async () => {
       const shortCount = { a: false, b: false };
       const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
@@ -334,6 +526,46 @@ describe('ShortLinkService', () => {
 
       const result = await service.convertTextToShortLinks(orgId, ['check https://example.com/long']);
       expect(result[0]).toContain('https://example.com/long');
+    });
+
+    it('redacts destination URL secrets from shorten failure logs', async () => {
+      const warn = vi
+        .spyOn((service as any)._logger, 'warn')
+        .mockImplementation(() => undefined);
+      const destination = 'https://example.com/reset/abc?token=secret#frag';
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapter.createShortLink = async () => {
+        throw new Error(`provider rejected ${destination}`);
+      };
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [`check ${destination}`]);
+
+      // Publishing still falls back to the user's original message.
+      expect(result[0]).toContain(destination);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0][0]);
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('/reset/abc');
+      expect(logged).not.toContain('#frag');
+      expect(logged).toContain('https://example.com');
+    });
+
+    it('leaves URLs untouched and never calls createShortLink when the active provider cannot create links', async () => {
+      const adapter = createMockAdapter('owly', { domain: 'ow.ly', caps: { create: false } });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(
+        makeActiveProvider('owly', undefined, { create: false }),
+      );
+
+      const messages = ['check https://example.com/long'];
+      const result = await service.convertTextToShortLinks(orgId, messages);
+
+      expect(result).toEqual(messages);
+      expect(adapter.createShortLink).not.toHaveBeenCalled();
+      expect(repository.recordLink).not.toHaveBeenCalled();
     });
 
     it('handles ledger recording failure gracefully', async () => {
@@ -426,6 +658,25 @@ describe('ShortLinkService', () => {
         expect.any(Object),
         'https://bit.ly/abc',
       );
+    });
+
+    it('expands a short link with internal punctuation without truncating it', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        expandImpl: async () => 'https://example.com/original',
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertShortLinksToLinks(orgId, [
+        'Check (https://bit.ly/abc?ids=1,2).',
+      ]);
+
+      expect(adapter.expandShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://bit.ly/abc?ids=1,2',
+      );
+      expect(result).toEqual(['Check (https://example.com/original).']);
     });
 
     it('does not expand URLs on a different domain', async () => {
@@ -533,6 +784,69 @@ describe('ShortLinkService', () => {
       expect(result).toEqual(stats);
     });
 
+    it('keeps stats for a link created before a custom-domain change', async () => {
+      const stats: ShortLinkStat[] = [
+        { short: 'https://old.example/abc', original: 'https://example.com/page', clicks: '42' },
+      ];
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: stats });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      (repository.findLinksByShortUrls as any).mockResolvedValue([
+        {
+          id: 'link-1',
+          organizationId: orgId,
+          provider: 'bitly',
+          shortUrl: 'https://old.example/abc',
+          originalUrl: 'https://example.com/page',
+        },
+      ]);
+
+      const result = await service.getStatistics(orgId, ['check https://old.example/abc']);
+
+      expect(result).toEqual(stats);
+      expect(repository.findLinksByShortUrls).toHaveBeenCalledWith(orgId, 'bitly', [
+        'https://old.example/abc',
+      ]);
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        expect.any(Object),
+        ['https://old.example/abc'],
+      );
+    });
+
+    it('keeps stats for an old-domain link inside HTML with surrounding punctuation', async () => {
+      const stats: ShortLinkStat[] = [
+        { short: 'https://old.example/abc', original: '', clicks: '7' },
+      ];
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: stats });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      (repository.findLinksByShortUrls as any).mockResolvedValue([
+        { id: 'link-1', organizationId: orgId, provider: 'bitly', shortUrl: 'https://old.example/abc' },
+      ]);
+
+      await expect(
+        service.getStatistics(orgId, ['<p>Go (https://old.example/abc).</p><p>Next</p>']),
+      ).resolves.toEqual(stats);
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        expect.any(Object),
+        ['https://old.example/abc'],
+      );
+    });
+
+    it('ignores external links that are not stored short links for the org', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'new.example', statsResult: [] });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.getStatistics(orgId, ['check https://other.com/page']);
+
+      expect(result).toEqual([]);
+      expect(repository.findLinksByShortUrls).toHaveBeenCalledWith(orgId, 'bitly', [
+        'https://other.com/page',
+      ]);
+      expect(adapter.linkStatistics).not.toHaveBeenCalled();
+    });
+
     it('separates adjacent HTML paragraphs before extracting short links', async () => {
       const stats: ShortLinkStat[] = [{ short: 'https://bit.ly/abc', original: '', clicks: '42' }];
       const adapter = createMockAdapter('bitly', { domain: 'bit.ly', statsResult: stats });
@@ -558,6 +872,23 @@ describe('ShortLinkService', () => {
       expect(adapter.linkStatistics).toHaveBeenCalledWith(
         expect.any(Object),
         ['https://bit.ly/abc'],
+      );
+    });
+
+    it('keeps internal punctuation when extracting short links', async () => {
+      const stats: ShortLinkStat[] = [
+        { short: 'https://bit.ly/abc?ids=1,2', original: '', clicks: '42' },
+      ];
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly', statsResult: stats });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      await expect(
+        service.getStatistics(orgId, ['(https://bit.ly/abc?ids=1,2).']),
+      ).resolves.toEqual(stats);
+      expect(adapter.linkStatistics).toHaveBeenCalledWith(
+        expect.any(Object),
+        ['https://bit.ly/abc?ids=1,2'],
       );
     });
 

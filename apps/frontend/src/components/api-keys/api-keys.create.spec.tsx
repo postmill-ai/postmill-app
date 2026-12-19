@@ -38,7 +38,7 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
-const renderSection = async (createResponse: MockResponse) => {
+const renderSection = async (createResponse: MockResponse, expiry?: string) => {
   mockFetchFn.mockImplementation((url: string, init?: RequestInit) => {
     if (init?.method === 'POST') {
       return Promise.resolve(createResponse);
@@ -46,13 +46,19 @@ const renderSection = async (createResponse: MockResponse) => {
     return Promise.resolve({ ok: true, status: 200, json: async () => [] });
   });
 
-  render(<ApiKeysSection />, { wrapper });
+  const { container } = render(<ApiKeysSection />, { wrapper });
 
   // The section renders nothing until the key list has loaded.
   fireEvent.click(await screen.findByRole('button', { name: 'Create Key' }));
   fireEvent.change(screen.getByPlaceholderText('My API Key'), {
     target: { value: 'CI key' },
   });
+  if (expiry) {
+    fireEvent.change(
+      container.querySelector('input[type="datetime-local"]') as HTMLInputElement,
+      { target: { value: expiry } },
+    );
+  }
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 };
 
@@ -110,6 +116,32 @@ describe('ApiKeysSection create', () => {
       )
     );
     expect(screen.getByText('Create API Key')).toBeTruthy();
+  });
+
+  it('sends the selected local expiry as an ISO instant', async () => {
+    await renderSection(
+      {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          plaintext: 'pm_live_secret_value',
+          prefix: 'pm_live_abcd',
+          name: 'CI key',
+        }),
+      },
+      '2031-06-15T00:00'
+    );
+
+    await waitFor(() => {
+      const postCall = mockFetchFn.mock.calls.find(
+        ([url, init]) => url === '/user/api-keys' && init?.method === 'POST'
+      );
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(postCall![1].body)).toEqual({
+        name: 'CI key',
+        expiresAt: new Date('2031-06-15T00:00').toISOString(),
+      });
+    });
   });
 
   it('shows the key once and closes the form when the POST succeeds', async () => {

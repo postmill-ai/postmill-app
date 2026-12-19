@@ -18,6 +18,7 @@ import dayjs from 'dayjs';
 import { Select } from '@postmill-ai/react/form/select';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 const FirstStep: FC = (props) => {
   const router = useRouter();
@@ -48,9 +49,81 @@ const FirstStep: FC = (props) => {
     async (reader: ReadableStreamDefaultReader) => {
       const decoder = new TextDecoder('utf-8');
       let lastResponse = {} as any;
+      let buffer = '';
+      const processRecord = (record: string) => {
+        if (!record || record.indexOf('{') === -1) {
+          return;
+        }
+        // Parse in its own guard: an invalid record must be skipped, but a
+        // successfully-parsed error line must NOT be swallowed (that hung the
+        // wizard). So only JSON.parse is inside the try.
+        let data: any;
+        try {
+          data = JSON.parse(record);
+        } catch (e) {
+          /** invalid record — skip **/
+          return;
+        }
+        // Mid-stream error line from the controller's new NDJSON error contract.
+        // Surface it as an exception so onSubmit's catch shows it and re-enables
+        // the form (do NOT store it as lastResponse — that would hang the wizard).
+        if (data.error) {
+          // A mid-stream budget refusal carries the raw reason code too
+          // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
+          throw new Error(aiErrorMessage(t, data.error));
+        }
+        switch (data.name) {
+          case 'agent':
+            setShowStep(t('agent_starting', 'Agent starting'));
+            break;
+          case 'research':
+            setShowStep(
+              t('researching_your_content', 'Researching your content...')
+            );
+            break;
+          case 'find-category':
+            setShowStep(
+              t('understanding_the_category', 'Understanding the category...')
+            );
+            break;
+          case 'find-topic':
+            setShowStep(t('finding_the_topic', 'Finding the topic...'));
+            break;
+          case 'find-popular-posts':
+            setShowStep(
+              t(
+                'finding_popular_posts_to_match_with',
+                'Finding popular posts to match with...'
+              )
+            );
+            break;
+          case 'generate-hook':
+            setShowStep(t('generating_hook', 'Generating hook...'));
+            break;
+          case 'generate-content':
+            setShowStep(t('generating_content', 'Generating content...'));
+            break;
+          case 'generate-picture':
+            setShowStep(t('generating_pictures', 'Generating pictures...'));
+            break;
+          case 'upload-pictures':
+            setShowStep(t('uploading_pictures', 'Uploading pictures...'));
+            break;
+          case 'post-time':
+            setShowStep(t('finding_time_to_post', 'Finding time to post...'));
+            break;
+        }
+        lastResponse = data;
+      };
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
+          // Flush any pending UTF-8 bytes, then parse a final record without a
+          // trailing newline.
+          buffer += decoder.decode();
+          for (const record of buffer.split('\n')) {
+            processRecord(record);
+          }
           if (!lastResponse?.data?.output) {
             throw new Error(
               t('generator_no_output', 'Generator returned no output')
@@ -59,80 +132,15 @@ const FirstStep: FC = (props) => {
           return lastResponse.data.output;
         }
 
-        // Convert chunked binary data to string
-        const chunkStr = decoder.decode(value, {
+        // Convert chunked binary data to string and parse only complete NDJSON
+        // records; keep the trailing partial line buffered for the next read.
+        buffer += decoder.decode(value, {
           stream: true,
         });
-        for (const chunk of chunkStr
-          .split('\n')
-          .filter((f) => f && f.indexOf('{') > -1)) {
-          // Parse in its own guard: a partial/invalid chunk must be skipped, but a
-          // successfully-parsed error line must NOT be swallowed (that hung the
-          // wizard). So only JSON.parse is inside the try.
-          let data: any;
-          try {
-            data = JSON.parse(chunk);
-          } catch (e) {
-            /** partial/invalid chunk — skip **/
-            continue;
-          }
-          {
-            // Mid-stream error line from the controller's new NDJSON error contract.
-            // Surface it as an exception so onSubmit's catch shows it and re-enables
-            // the form (do NOT store it as lastResponse — that would hang the wizard).
-            if (data.error) {
-              // A mid-stream budget refusal carries the raw reason code too
-              // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
-              throw new Error(aiErrorMessage(t, data.error));
-            }
-            switch (data.name) {
-              case 'agent':
-                setShowStep(t('agent_starting', 'Agent starting'));
-                break;
-              case 'research':
-                setShowStep(
-                  t('researching_your_content', 'Researching your content...')
-                );
-                break;
-              case 'find-category':
-                setShowStep(
-                  t(
-                    'understanding_the_category',
-                    'Understanding the category...'
-                  )
-                );
-                break;
-              case 'find-topic':
-                setShowStep(t('finding_the_topic', 'Finding the topic...'));
-                break;
-              case 'find-popular-posts':
-                setShowStep(
-                  t(
-                    'finding_popular_posts_to_match_with',
-                    'Finding popular posts to match with...'
-                  )
-                );
-                break;
-              case 'generate-hook':
-                setShowStep(t('generating_hook', 'Generating hook...'));
-                break;
-              case 'generate-content':
-                setShowStep(t('generating_content', 'Generating content...'));
-                break;
-              case 'generate-picture':
-                setShowStep(t('generating_pictures', 'Generating pictures...'));
-                break;
-              case 'upload-pictures':
-                setShowStep(t('uploading_pictures', 'Uploading pictures...'));
-                break;
-              case 'post-time':
-                setShowStep(
-                  t('finding_time_to_post', 'Finding time to post...')
-                );
-                break;
-            }
-            lastResponse = data;
-          }
+        const records = buffer.split('\n');
+        buffer = records.pop() ?? '';
+        for (const record of records) {
+          processRecord(record);
         }
       }
     },
@@ -192,16 +200,34 @@ const FirstStep: FC = (props) => {
         setShowStep('');
         const params = new URLSearchParams();
         params.set('date', dayjs.utc(load.date).local().format('YYYY-MM-DDTHH:mm:ss'));
-        params.set('content', encodeURIComponent(messages[0]?.content || ''));
-        // Generated pictures are already saved to the media library, so hand
-        // their file ids to the composer instead of orphaning them. The
-        // composer resolves the ids against the org's media library; the URL
-        // never carries a filesystem path.
-        const mediaIds = (messages[0]?.image || [])
-          .map((image: any) => image?.id)
-          .filter((id: unknown): id is string => typeof id === 'string' && !!id);
-        if (mediaIds.length) {
-          params.set('image', mediaIds.join(','));
+        const posts = messages.map((message: any) => ({
+          content: message?.content || '',
+          imageIds: (message?.image || [])
+            .map((image: any) => image?.id)
+            .filter(
+              (id: unknown): id is string => typeof id === 'string' && !!id
+            ),
+        }));
+        // A whole thread can outgrow a proxy's request-line limit, so the
+        // payload rides in this tab's session storage and the URL carries only
+        // its id. A single post still fits in the URL, but never navigate with
+        // only the first post of a multi-post thread: that would silently drop
+        // the rest and let the user schedule an incomplete thread.
+        const handoffId = saveGeneratorHandoff(posts);
+        if (handoffId) {
+          params.set('handoff', handoffId);
+        } else if (posts.length === 1) {
+          params.set('content', encodeURIComponent(posts[0]?.content || ''));
+          if (posts[0]?.imageIds.length) {
+            params.set('image', posts[0].imageIds.join(','));
+          }
+        } else {
+          throw new Error(
+            t(
+              'generator_thread_storage_unavailable',
+              'Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.'
+            )
+          );
         }
         router.push(`/posts/post?${params.toString()}`);
       } catch (err: any) {
@@ -348,12 +374,15 @@ export const GeneratorComponent = () => {
     });
   }, [user, modal, router, t]);
   return (
-    <div
-      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer"
+    <button
+      type="button"
+      aria-label={t('generate_posts', 'Generate Posts')}
+      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer p-0 border-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/70"
       onClick={generate}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
         width="20"
         height="20"
         viewBox="0 0 20 20"
@@ -381,6 +410,6 @@ export const GeneratorComponent = () => {
           </clipPath>
         </defs>
       </svg>
-    </div>
+    </button>
   );
 };

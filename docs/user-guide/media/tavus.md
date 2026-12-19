@@ -30,4 +30,4 @@ Replica videos are **asynchronous**. After submission, the job appears in the Re
 - [Settings](../settings)
 
 ---
-> Verified against v1.7.0
+> Verified against v2.0.0

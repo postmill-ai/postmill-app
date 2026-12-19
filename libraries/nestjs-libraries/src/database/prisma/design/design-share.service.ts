@@ -97,6 +97,15 @@ export class DesignShareService {
     const enabled = input.enabled ?? existing?.enabled ?? true;
     const commentsEnabled = input.commentsEnabled ?? existing?.commentsEnabled ?? false;
     const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+    // A settings save writes `enabled` only to disable. The update below runs
+    // only while the row read was enabled (re-enabling rotates through
+    // rotateTokenIfDisabled), so writing `true` could only resurrect a link a
+    // concurrent request just disabled, on its old token.
+    const settings = {
+      commentsEnabled,
+      expiresAt,
+      ...(input.enabled === false ? { enabled: false } : {}),
+    };
 
     // First save: create once. A concurrent request may win the unique designId
     // race; we then reuse its row instead of replacing the token its successful
@@ -130,11 +139,7 @@ export class DesignShareService {
       });
       if (rotated) return this._managementShare(rotated as ShareRecord);
     } else {
-      const updated = await this._repository.updateShare(orgId, designId, {
-        enabled,
-        commentsEnabled,
-        expiresAt,
-      });
+      const updated = await this._repository.updateShare(orgId, designId, settings);
       if (updated) return this._managementShare(updated as ShareRecord);
     }
 

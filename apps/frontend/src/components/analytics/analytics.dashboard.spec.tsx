@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AnalyticsDashboard } from './analytics.dashboard';
 import { useOverview } from './hooks/useOverview';
 import { usePosts } from './hooks/usePosts';
@@ -164,6 +164,30 @@ beforeEach(() => {
 });
 
 describe('AnalyticsDashboard', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requests an inclusive 30-day default window ending today', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
+    mockSearchParams = new URLSearchParams();
+
+    render(<AnalyticsDashboard />);
+
+    expect(mockUseOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ from: '2024-01-02', to: '2024-01-31' })
+    );
+  });
+
+  it('leaves an explicit date range unchanged', () => {
+    render(<AnalyticsDashboard />);
+
+    expect(mockUseOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ from: '2024-01-01', to: '2024-01-07' })
+    );
+  });
+
   it('renders the timeframe filter controls', () => {
     render(<AnalyticsDashboard />);
 
@@ -307,6 +331,62 @@ describe('AnalyticsDashboard', () => {
     render(<AnalyticsDashboard />);
 
     expect(screen.getByTestId('shortlinks-tab').getAttribute('data-filtered')).toBe('true');
+  });
+
+  it('clamps an out-of-range posts page to the last page', async () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=3'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 26 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0] as string, 'http://localhost');
+    expect(target.searchParams.get('tab')).toBe('posts');
+    expect(target.searchParams.get('page')).toBe('2');
+  });
+
+  it('drops an out-of-range page when the only page is the first page', async () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=4'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 10 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0] as string, 'http://localhost');
+    expect(target.searchParams.has('page')).toBe(false);
+  });
+
+  it('leaves a valid posts page in the URL untouched', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=posts&page=2'
+    );
+    mockUsePosts.mockReturnValue({
+      data: { posts: [], total: 26 },
+      isLoading: false,
+      error: undefined,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as any);
+
+    render(<AnalyticsDashboard />);
+
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it('passes loading state to the active tab', () => {
@@ -535,5 +615,37 @@ describe('AnalyticsDashboard', () => {
     const tab = screen.getByTestId('overview-tab');
     expect(tab.getAttribute('data-error')).toBe('true');
     expect(tab.textContent).toContain('Overview error');
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      vi.stubGlobal('localStorage', {
+        getItem: vi.fn((key: string) =>
+          key === 'timezone' ? 'Pacific/Auckland' : null
+        ),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      });
+      mockSearchParams = new URLSearchParams('');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+    });
+
+    it('ends the default analytics range on the configured-zone today', () => {
+      render(<AnalyticsDashboard />);
+
+      expect(mockUseOverview).toHaveBeenCalledWith(
+        expect.objectContaining({ from: '2026-11-12', to: '2026-12-11' })
+      );
+    });
   });
 });

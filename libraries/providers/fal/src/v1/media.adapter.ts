@@ -67,6 +67,22 @@ const KLING_V2_6_MODELS = new Set([
 ]);
 const KLING_V2_6_IMAGE_TO_VIDEO = 'fal-ai/kling-video/v2.6/pro/image-to-video';
 
+// fal text-to-video models that accept an `aspect_ratio` frame parameter. Their
+// image-to-video siblings derive the frame from the source image and do not
+// declare it, so they must never receive the field.
+const FAL_ASPECT_RATIO_VIDEO_MODELS = new Set([
+  'fal-ai/kling-video/v2.5-turbo/pro/text-to-video',
+  'fal-ai/kling-video/v2.6/pro/text-to-video',
+  'fal-ai/pika/v2.2/text-to-video',
+]);
+
+// Single source-aware default-model selection for generation and orientation
+// reporting: a model-less request carrying a source must run image-to-video.
+function resolveVideoModel(options?: MediaGenerateOptions): string {
+  const source = resolveSourceUrl(options, ['image_url']);
+  return options?.model || (source ? DEFAULT_IMAGE_TO_VIDEO_MODEL : DEFAULT_VIDEO_MODEL);
+}
+
 function normalizeVideoInput(
   model: string,
   input: MediaGenerateOptions['input'],
@@ -227,7 +243,14 @@ export class FalAdapter implements MediaProviderAdapter {
     const res = await this._fetch(url.toString(), {
       method: 'POST',
       headers: this._headers(options),
-      body: JSON.stringify({ prompt, ...normalizeVideoInput(model, options?.input) }),
+      body: JSON.stringify({
+        prompt,
+        ...normalizeVideoInput(model, options?.input),
+        // The caller's explicit orientation wins over a stored default.
+        ...(options?.aspectRatio && FAL_ASPECT_RATIO_VIDEO_MODELS.has(model)
+          ? { aspect_ratio: options.aspectRatio }
+          : {}),
+      }),
     });
     if (!res.ok) throw await mediaUpstreamError(this, res);
     const data = (await res.json()) as FalQueueSubmitResponse;
@@ -241,12 +264,17 @@ export class FalAdapter implements MediaProviderAdapter {
     // fal models read the native `image_url` (normalizeVideoInput folds it into
     // model-specific fields such as Kling 2.6's `start_image_url`).
     const source = resolveSourceUrl(options, ['image_url']);
-    const model =
-      options?.model || (source ? DEFAULT_IMAGE_TO_VIDEO_MODEL : DEFAULT_VIDEO_MODEL);
+    const model = resolveVideoModel(options);
     return this._submitQueue(model, prompt, {
       ...options,
       input: source ? { ...options?.input, image_url: source } : options?.input,
     });
+  }
+
+  // Only the text-to-video models in the allowlist declare aspect_ratio; every
+  // other model (including all image-to-video ids) ignores it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    return FAL_ASPECT_RATIO_VIDEO_MODELS.has(resolveVideoModel(options));
   }
 
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {

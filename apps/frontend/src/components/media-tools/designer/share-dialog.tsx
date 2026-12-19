@@ -15,19 +15,24 @@ import {
   formatDesignShareDate,
   useDesignShare,
 } from './design-sharing';
+import type { CollaborationStatusStore } from './collaboration-status';
+import { useCollaborationStatus } from './collaboration-status';
 
 export { designShareUrl } from './design-sharing';
 
 export const ShareDialog: FC<{
   designId: string;
-  initialCollabEnabled: boolean;
-  connectedCount: number;
+  collaborationStatus: CollaborationStatusStore;
   onToggleCollaboration: (enabled: boolean) => void;
-}> = ({ designId, initialCollabEnabled, connectedCount, onToggleCollaboration }) => {
+}> = ({ designId, collaborationStatus, onToggleCollaboration }) => {
   const t = useT();
   const i18next = useTranslationSettings();
   const fetch = useFetch();
-  const [collabEnabled, setCollabEnabled] = useState(initialCollabEnabled);
+  const {
+    collabEnabled,
+    collaborationUnavailable: unavailable,
+    connectedCount,
+  } = useCollaborationStatus(collaborationStatus);
   const [teamAccess, setTeamAccess] = useState<'edit' | 'view'>('edit');
   const [copied, setCopied] = useState<'team' | 'client' | null>(null);
   const [defaultExpiry] = useState(() => dayjs().add(7, 'day').format('YYYY-MM-DD'));
@@ -54,9 +59,7 @@ export const ShareDialog: FC<{
   };
 
   const toggle = () => {
-    const next = !collabEnabled;
-    setCollabEnabled(next);
-    onToggleCollaboration(next);
+    onToggleCollaboration(!collabEnabled);
   };
 
   const saveClient = async (enabled: boolean) => {
@@ -222,7 +225,7 @@ export const ShareDialog: FC<{
         )}
         {actionError && <p className="text-[12px] text-dangerText">{actionError}</p>}
         {share?.approvedAt && (
-          <p className="rounded-md bg-positive/10 px-3 py-2 text-[12px] text-positive">
+          <p className="rounded-md bg-(--positive)/10 px-3 py-2 text-[12px] text-(--positive)">
             {t('designer_approved_by_on', 'Approved by {{name}} on {{date}}.', {
               name: share.approvedBy || t('designer_client', 'Client'),
               date: formatDesignShareDate(share.approvedAt, i18next.resolvedLanguage),
@@ -252,11 +255,19 @@ export const ShareDialog: FC<{
           <p className="max-w-[310px] text-[11px] text-newTextColor/60">
             {t('designer_collaboration_hint', 'When enabled, team members with Can edit can see each other’s cursors and changes in real time.')}
           </p>
-          <p className="mt-1 text-[11px] text-newTextColor/60">
-            {collabEnabled
-              ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
-              : t('designer_collaboration_off', 'Collaboration is off')}
-          </p>
+          {collabEnabled && unavailable ? (
+            <p role="status" className="mt-1 text-[11px] text-dangerText">
+              {unavailable === 'too_large'
+                ? t('designer_collaboration_too_large', 'Too large for live collaboration')
+                : t('designer_collaboration_unavailable', 'Collaboration unavailable')}
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-newTextColor/60">
+              {collabEnabled
+                ? t('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : t('designer_collaboration_off', 'Collaboration is off')}
+            </p>
+          )}
         </div>
         <Button secondary onClick={toggle}>
           {collabEnabled ? t('designer_stop_sharing', 'Stop Sharing') : t('designer_enable_sharing', 'Enable collaboration')}

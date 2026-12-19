@@ -145,7 +145,7 @@ describe('UsedCodes unique-code migration (integration)', () => {
       await prisma.$disconnect();
       await drop();
     }
-  });
+  }, 60_000);
 
   it('keeps the earliest row and removes legacy duplicates before creating the index', async () => {
     const { url, drop } = await createTestDatabase('-lifetime-dupes');
@@ -184,5 +184,5 @@ describe('UsedCodes unique-code migration (integration)', () => {
       await prisma.$disconnect();
       await drop();
     }
-  });
+  }, 60_000);
 });

@@ -10,6 +10,7 @@ const createController = () => {
     revokeSession: vi.fn().mockResolvedValue(undefined),
     getUserSessions: vi.fn().mockResolvedValue([]),
     getSessionByTokenHash: vi.fn().mockResolvedValue(null),
+    getCurrentSessionId: vi.fn().mockResolvedValue('admin-session-1'),
   };
   const deletion = { deleteUser: vi.fn().mockResolvedValue(undefined) };
   const controller = new UsersController(
@@ -41,8 +42,10 @@ const mockResponse = () => {
   return response as any;
 };
 
-const mockRequest = (cookies: Record<string, string> = {}) =>
-  ({ cookies }) as any;
+const mockRequest = (
+  cookies: Record<string, string> = {},
+  headers: Record<string, string> = {}
+) => ({ cookies, headers }) as any;
 
 const routeArgs = (handler: string, req: any, res: any = mockResponse()) => {
   const metadata =
@@ -160,6 +163,7 @@ describe('UsersController impersonation session isolation', () => {
       user: { id: 'customer-1', isSuperAdmin: true },
       actorUser: { id: 'admin-1', isSuperAdmin: true },
       cookies: { refresh_token: 'admin-refresh-token' },
+      headers: { auth: 'admin-jwt' },
       params: { id: 'admin-session-2' },
     } as any;
     auth.getSessionByTokenHash.mockResolvedValue({
@@ -180,14 +184,21 @@ describe('UsersController impersonation session isolation', () => {
       'admin-1',
       'admin-session-1'
     );
-    expect(auth.getUserSessions).toHaveBeenCalledWith('admin-1');
+    expect(auth.getCurrentSessionId).toHaveBeenCalledWith(
+      'admin-jwt',
+      'admin-refresh-token'
+    );
+    expect(auth.getUserSessions).toHaveBeenCalledWith(
+      'admin-1',
+      'admin-session-1'
+    );
     expect(auth.revokeSession).toHaveBeenCalledWith(
       'admin-1',
       'admin-session-2'
     );
     expect(auth.revokeAllSessions).toHaveBeenCalledWith(
       'admin-1',
-      expect.any(String)
+      'admin-session-1'
     );
 
     for (const fn of [
@@ -205,21 +216,30 @@ describe('UsersController impersonation session isolation', () => {
     const { controller, auth } = createController();
     const actor = { id: 'admin-1', isSuperAdmin: true } as any;
 
-    await controller.getSessions(actor);
-    await controller.revokeSession(actor, 'admin-session-2');
-    await controller.revokeAllSessions(
-      actor,
-      mockRequest({ refresh_token: 'admin-refresh-token' })
+    const req = mockRequest(
+      { refresh_token: 'admin-refresh-token' },
+      { auth: 'admin-jwt' }
     );
 
-    expect(auth.getUserSessions).toHaveBeenCalledWith('admin-1');
+    await controller.getSessions(actor, req);
+    await controller.revokeSession(actor, 'admin-session-2');
+    await controller.revokeAllSessions(actor, req);
+
+    expect(auth.getCurrentSessionId).toHaveBeenCalledWith(
+      'admin-jwt',
+      'admin-refresh-token'
+    );
+    expect(auth.getUserSessions).toHaveBeenCalledWith(
+      'admin-1',
+      'admin-session-1'
+    );
     expect(auth.revokeSession).toHaveBeenCalledWith(
       'admin-1',
       'admin-session-2'
     );
     expect(auth.revokeAllSessions).toHaveBeenCalledWith(
       'admin-1',
-      expect.any(String)
+      'admin-session-1'
     );
   });
 });

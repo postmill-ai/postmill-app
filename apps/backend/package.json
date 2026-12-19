@@ -4,7 +4,7 @@
   "description": "",
   "scripts": {
     "dev": "NODE_OPTIONS='--max-old-space-size=6144' dotenv -e ../../.env.dev.local -e ../../.env -- node ./dev.cjs",
-    "build": "cross-env NODE_ENV=production nest build",
+    "build": "cross-env NODE_ENV=production NODE_OPTIONS=--max-old-space-size=8192 nest build",
     "start": "dotenv -e ../../.env -- node --experimental-require-module ./dist/apps/backend/src/main.js",
     "pm2": "pm2 start pnpm --name backend -- start",
     "test": "vitest run"
@@ -197,7 +197,7 @@
     "@nestjs/testing": "^11.2.7",
     "@vitest/coverage-v8": "^4.1.11",
     "cross-env": "^10.0.0",
-    "vite": "^6.4.4",
+    "vite": "^6.4.6",
     "vitest": "^4.1.11"
   },
   "keywords": [],

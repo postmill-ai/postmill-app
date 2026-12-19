@@ -196,7 +196,11 @@ describe('CommentComposer', () => {
     screen.getByText('Send').click();
     expect(mockFetchFn).toHaveBeenCalledWith(
       '/posts/post-1/social-comments',
-      { method: 'POST', body: JSON.stringify({ message: 'Hello world' }) }
+      {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': expect.any(String) },
+        body: JSON.stringify({ message: 'Hello world' }),
+      }
     );
   });
 
@@ -209,8 +213,55 @@ describe('CommentComposer', () => {
     screen.getByText('Send').click();
     expect(mockFetchFn).toHaveBeenCalledWith(
       '/posts/post-1/social-comments/c1/reply',
-      { method: 'POST', body: JSON.stringify({ message: 'Reply text' }) }
+      {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': expect.any(String) },
+        body: JSON.stringify({ message: 'Reply text' }),
+      }
     );
+  });
+
+  it('reuses the idempotency key when retrying the same message and rotates it for a changed message', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByText('Error')).toBeTruthy();
+    });
+
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    expect(mockFetchFn).toHaveBeenCalledTimes(2);
+    const firstKey =
+      mockFetchFn.mock.calls[0][1].headers['X-Idempotency-Key'];
+    const retryKey =
+      mockFetchFn.mock.calls[1][1].headers['X-Idempotency-Key'];
+    expect(firstKey).toBeTruthy();
+    expect(retryKey).toBe(firstKey);
+
+    typeMessage('Hello again');
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    expect(mockFetchFn).toHaveBeenCalledTimes(3);
+    const changedKey =
+      mockFetchFn.mock.calls[2][1].headers['X-Idempotency-Key'];
+    expect(changedKey).not.toBe(firstKey);
   });
 
   it('shows error message on API failure with response text', async () => {
@@ -237,6 +288,85 @@ describe('CommentComposer', () => {
     await vi.waitFor(() => {
       expect(screen.getByText('Failed to send reply')).toBeTruthy();
     });
+  });
+
+  it('shows the message from a JSON error body instead of the raw JSON', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            statusCode: 400,
+            message: 'Post not found or missing release ID',
+            error: 'Bad Request',
+          })
+        ),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText('Post not found or missing release ID')
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText(/statusCode/)).toBeNull();
+  });
+
+  it('does not show an HTML error page as the reply error', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('<html><body>Bad gateway</body></html>'),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(screen.getByText('Failed to send reply')).toBeTruthy();
+    });
+    expect(screen.queryByText(/Bad gateway/)).toBeNull();
+  });
+
+  it('shows a reconnect prompt for a CHANNEL_AUTHORIZATION_REJECTED reply error', async () => {
+    const onReconnect = vi.fn();
+    const channel = {
+      id: 'channel-1',
+      providerIdentifier: 'slack',
+      providerConfigId: 'config-1',
+    };
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            msg: 'This channel needs to be reconnected before you can reply to comments.',
+            code: 'CHANNEL_AUTHORIZATION_REJECTED',
+          })
+        ),
+    });
+    render(
+      <CommentComposer
+        {...defaultProps}
+        channel={channel}
+        onReconnect={onReconnect}
+      />
+    );
+    typeMessage('Hello');
+    screen.getByText('Send').click();
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText(
+          'This channel needs to be reconnected before you can reply. Reconnect to resume replies.'
+        )
+      ).toBeTruthy();
+    });
+    expect(
+      screen.queryByText(
+        'This channel needs to be reconnected before you can reply to comments.'
+      )
+    ).toBeNull();
+    fireEvent.click(screen.getByText('Reconnect'));
+    expect(onReconnect).toHaveBeenCalledWith(channel);
   });
 
   it('calls onSubmitted on success', async () => {

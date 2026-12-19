@@ -5,6 +5,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { SocialCommentsRepository } from './social.comments.repository';
 
 describe('SocialCommentsRepository', () => {
@@ -14,6 +15,7 @@ describe('SocialCommentsRepository', () => {
   let mockUserOrganization: Record<string, ReturnType<typeof vi.fn>>;
   let mockPost: Record<string, ReturnType<typeof vi.fn>>;
   let mockSavedReply: Record<string, ReturnType<typeof vi.fn>>;
+  let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -22,6 +24,7 @@ describe('SocialCommentsRepository', () => {
       findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn().mockResolvedValue(null),
       findUnique: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue({}),
       upsert: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -49,6 +52,10 @@ describe('SocialCommentsRepository', () => {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
+    mockIntegration = {
+      findMany: vi.fn().mockResolvedValue([]),
+    };
+
     const socialCommentRepo = new (PrismaRepository as any)();
     socialCommentRepo.model = { socialComment: mockSocialComment };
 
@@ -64,12 +71,16 @@ describe('SocialCommentsRepository', () => {
     const savedReplyRepo = new (PrismaRepository as any)();
     savedReplyRepo.model = { inboxSavedReply: mockSavedReply };
 
+    const integrationRepo = new (PrismaRepository as any)();
+    integrationRepo.model = { integration: mockIntegration };
+
     repository = new SocialCommentsRepository(
       socialCommentRepo,
       postCommentReadRepo,
       userOrganizationRepo,
       postRepo,
       savedReplyRepo,
+      integrationRepo,
     );
   });
 
@@ -306,7 +317,16 @@ describe('SocialCommentsRepository', () => {
       expect(call.include.post.select.brand).toEqual({
         select: { id: true, name: true },
       });
-      expect(call.include.handledBy).toBeTruthy();
+      expect(call.include.handledBy.select.email).toBe(false);
+    });
+
+    it('includes handler email only when team-read access was established', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getInbox('org1', 'u1', {} as any, true);
+
+      const call = mockSocialComment.findMany.mock.calls[0][0];
+      expect(call.include.handledBy.select.email).toBe(true);
     });
   });
 
@@ -405,7 +425,12 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.getCommentById('c1', 'org1');
 
       expect(mockSocialComment.findFirst).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1', post: { deletedAt: null } },
+        where: {
+          id: 'c1',
+          organizationId: 'org1',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
       });
       expect(result).toEqual(comment);
     });
@@ -426,7 +451,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.updateCommentStatus('c1', 'org1', 'handled');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result.status).toBe('handled');
@@ -438,7 +463,7 @@ describe('SocialCommentsRepository', () => {
       await repository.updateCommentStatus('c1', 'org1', 'handled', 'u1');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: {
           status: 'handled',
           handledAt: expect.any(Date),
@@ -453,7 +478,7 @@ describe('SocialCommentsRepository', () => {
       await repository.updateCommentStatus('c1', 'org1', 'needs_reply', 'u1');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { status: 'needs_reply', handledAt: null, handledById: null },
       });
     });
@@ -474,7 +499,13 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.bulkMarkRead(['c1', 'c2', 'c3'], 'org1');
 
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['c1', 'c2', 'c3'] }, organizationId: 'org1', status: 'needs_reply' },
+        where: {
+          id: { in: ['c1', 'c2', 'c3'] },
+          organizationId: 'org1',
+          status: 'needs_reply',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
         data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result).toEqual({ count: 2 });
@@ -486,7 +517,13 @@ describe('SocialCommentsRepository', () => {
       await repository.bulkMarkRead(['c1'], 'org1', 'u1');
 
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['c1'] }, organizationId: 'org1', status: 'needs_reply' },
+        where: {
+          id: { in: ['c1'] },
+          organizationId: 'org1',
+          status: 'needs_reply',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
         data: { status: 'handled', handledAt: expect.any(Date), handledById: 'u1' },
       });
     });
@@ -517,7 +554,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.assignComment('c1', 'org1', 'u2');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { assigneeId: 'u2' },
       });
       expect(result.assigneeId).toBe('u2');
@@ -529,7 +566,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.assignComment('c1', 'org1', null);
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { assigneeId: null },
       });
       expect(result.assigneeId).toBeNull();
@@ -589,15 +626,65 @@ describe('SocialCommentsRepository', () => {
           authorUsername: 'author_user',
           authorPicture: 'https://pic.example.com/avatar.jpg',
           content: 'Test comment content',
+          platformCreatedAt: new Date('2024-01-01T12:00:00Z'),
           likeCount: 5,
           replyCount: 2,
           likedByMe: false,
           isOwn: true,
           raw: '{"key":"value"}',
-          deletedAt: null,
         },
       });
       expect(result).toEqual(created);
+    });
+
+    it('restores a soft-deleted comment only when an authoritative sync asks it to', async () => {
+      const synced = { id: 'existing-id', ...commentData };
+      mockSocialComment.upsert.mockResolvedValue(synced);
+
+      await repository.upsertComment(commentData, { restoreDeleted: true });
+
+      expect(mockSocialComment.upsert.mock.calls[0][0].update).toEqual(
+        expect.objectContaining({ deletedAt: null }),
+      );
+    });
+
+    it('corrects the stored platformCreatedAt when the provider returns a time', async () => {
+      const providerTime = new Date('2023-12-31T09:30:00Z');
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: providerTime,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).toMatchObject({ platformCreatedAt: providerTime });
+    });
+
+    it('keeps the stored platformCreatedAt when the provider returns no time', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        platformCreatedAt: undefined,
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).not.toHaveProperty('platformCreatedAt');
+      // A first insert still needs a timestamp; the create branch stamps "now".
+      expect(call.create.platformCreatedAt).toBeInstanceOf(Date);
     });
 
     it('updates an existing comment via upsert', async () => {
@@ -644,9 +731,76 @@ describe('SocialCommentsRepository', () => {
           authorUsername: undefined,
           authorPicture: undefined,
           content: 'Hello',
-          deletedAt: null,
+          platformCreatedAt: new Date('2024-01-01'),
         },
       });
+    });
+
+    it('stores a replied-to parent on create and never re-parents in the update', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'parent-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: 'parent-1',
+      });
+
+      await repository.upsertComment(replyData);
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.create.parentPlatformCommentId).toBe('parent-1');
+      expect(call.update).not.toHaveProperty('parentPlatformCommentId');
+      expect(mockSocialComment.findFirst).not.toHaveBeenCalled();
+      expect(mockSocialComment.update).not.toHaveBeenCalled();
+    });
+
+    it('fills a missing parent on an existing reply when the parent is a stored comment', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'parent-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: null,
+      });
+      mockSocialComment.findFirst.mockResolvedValue({ id: 'parent-row' });
+
+      await repository.upsertComment(replyData);
+
+      expect(mockSocialComment.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          integrationId: 'i1',
+          platformCommentId: 'parent-1',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      expect(mockSocialComment.update).toHaveBeenCalledWith({
+        where: { id: 'reply-id' },
+        data: { parentPlatformCommentId: 'parent-1' },
+      });
+    });
+
+    it('does not attach a top-level reply to a parent that is not a stored comment (the post itself)', async () => {
+      const replyData = {
+        ...commentData,
+        parentPlatformCommentId: 'post-1',
+      };
+      mockSocialComment.upsert.mockResolvedValue({
+        id: 'reply-id',
+        ...replyData,
+        parentPlatformCommentId: null,
+      });
+      mockSocialComment.findFirst.mockResolvedValue(null);
+
+      await repository.upsertComment(replyData);
+
+      expect(mockSocialComment.findFirst).toHaveBeenCalled();
+      expect(mockSocialComment.update).not.toHaveBeenCalled();
     });
 
     it('does not clobber unspecified counts on a partial update (e.g. a like toggle)', async () => {
@@ -673,12 +827,14 @@ describe('SocialCommentsRepository', () => {
         authorUsername: undefined,
         authorPicture: undefined,
         content: 'Hello',
+        platformCreatedAt: new Date('2024-01-01'),
         likeCount: 7,
         likedByMe: true,
-        deletedAt: null,
       });
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
+      expect(call.update).not.toHaveProperty('deletedAt');
+      expect(call.update).not.toHaveProperty('parentPlatformCommentId');
     });
 
     it('marks an existing row as own when the sync proves it', async () => {
@@ -720,30 +876,503 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('upsertCommentWithCreated', () => {
+    const commentData = {
+      organizationId: 'org-1',
+      postId: 'p1',
+      integrationId: 'i1',
+      platformCommentId: 'pc1',
+      authorId: 'a1',
+      authorName: 'Author',
+      content: 'Hello',
+      platformCreatedAt: new Date('2024-01-01T12:00:00Z'),
+    };
+
+    it('reports created when this replica wins the unique insert', async () => {
+      const created = { id: 'new-id', ...commentData };
+      mockSocialComment.create.mockResolvedValue(created);
+
+      const result = await repository.upsertCommentWithCreated(commentData);
+
+      expect(mockSocialComment.create).toHaveBeenCalledWith({
+        data: {
+          ...commentData,
+          likeCount: 0,
+          replyCount: 0,
+          likedByMe: false,
+          isOwn: false,
+        },
+      });
+      expect(result).toEqual({ comment: created, created: true });
+      expect(mockSocialComment.upsert).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the update path and reports not created on a unique race', async () => {
+      mockSocialComment.create.mockRejectedValue({ code: 'P2002' });
+      const existing = { id: 'existing-id', ...commentData };
+      mockSocialComment.upsert.mockResolvedValue(existing);
+
+      const result = await repository.upsertCommentWithCreated(commentData);
+
+      expect(mockSocialComment.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            integrationId_platformCommentId: {
+              integrationId: 'i1',
+              platformCommentId: 'pc1',
+            },
+          },
+        }),
+      );
+      expect(result).toEqual({ comment: existing, created: false });
+    });
+
+    it('rethrows non-unique create failures', async () => {
+      mockSocialComment.create.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        repository.upsertCommentWithCreated(commentData)
+      ).rejects.toThrow('db down');
+      expect(mockSocialComment.upsert).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getKnownCommentIds', () => {
-    it('includes soft-deleted rows when taking the webhook novelty snapshot', async () => {
-      await repository.getKnownCommentIds('p1', 'org1');
+    it('matches the row unique key so a reply fetched by several posts is known, including soft-deleted rows', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        { platformCommentId: 'old-1' },
+      ]);
+
+      const result = await repository.getKnownCommentIds(
+        'integration-1',
+        ['old-1', 'new-1'],
+        'org1',
+      );
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
-        where: { postId: 'p1', post: { organizationId: 'org1', deletedAt: null } },
+        where: {
+          organizationId: 'org1',
+          integrationId: 'integration-1',
+          platformCommentId: { in: ['old-1', 'new-1'] },
+        },
         select: { platformCommentId: true },
       });
+      expect(result).toEqual([{ platformCommentId: 'old-1' }]);
     });
   });
 
   describe('getActiveCommentIds', () => {
-    it('returns id + platformCommentId for active comments of a post scoped to org', async () => {
+    it('returns id + platformCommentId + parent id for active comments of a post scoped to org', async () => {
       mockSocialComment.findMany.mockResolvedValue([
-        { id: 'db-1', platformCommentId: 'c1' },
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
       ]);
 
       const result = await repository.getActiveCommentIds('p1', 'org1');
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
         where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
-        select: { id: true, platformCommentId: true },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
       });
-      expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
+      expect(result).toEqual([
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
+      ]);
+    });
+
+    it('only returns comments written before the sync snapshot', async () => {
+      const snapshotAt = new Date('2026-12-12T10:00:00.000Z');
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getActiveCommentIds('p1', 'org1', snapshotAt);
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          postId: 'p1',
+          deletedAt: null,
+          post: { organizationId: 'org1', deletedAt: null },
+          updatedAt: { lte: snapshotAt },
+        },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
+      });
+    });
+  });
+
+  describe('getCommentQueueIntegrationIds', () => {
+    it('resolves unbound integrations sharing the platform env bot', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }, { id: 'i2' }]);
+
+      const result = await repository.getCommentQueueIntegrationIds('telegram', null);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          providerConfigId: null,
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual(['i1', 'i2']);
+    });
+
+    it('scopes a BYO bot to integrations bound to its provider config', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i3' }]);
+
+      const result = await repository.getCommentQueueIntegrationIds('telegram', 'cfg-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          providerConfigId: 'cfg-1',
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual(['i3']);
+    });
+
+    it('leaves the lookup unscoped when the bot identity is unknown', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }]);
+
+      await repository.getCommentQueueIntegrationIds('telegram', undefined);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+    });
+  });
+
+  describe('getPostsByCommentQueueTargets', () => {
+    it('scopes candidate posts to the drained bot integrations', async () => {
+      mockPost.findMany.mockResolvedValue([]);
+
+      await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+        ['i1', 'i2'],
+      );
+
+      expect(mockPost.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            integrationId: { in: ['i1', 'i2'] },
+          }),
+        }),
+      );
+    });
+
+    it('no-ops when the resolved candidate integration set is empty', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets(
+          'telegram',
+          ['-1001'],
+          ['42'],
+          [],
+        ),
+      ).toEqual([]);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
+    });
+
+    it('decrypts tokens in memory and keeps only posts in the drained chats', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'p3',
+          releaseId: '42',
+          integrationId: 'i3',
+          organizationId: 'org3',
+          integration: { token: AuthService.fixedEncryption('-3003') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001', '-2002'],
+        ['42'],
+      );
+
+      // `Integration.token` is v2:-encrypted with a random IV, so the query
+      // must not filter on it; matching happens after decryption.
+      expect(mockPost.findMany).toHaveBeenCalledWith({
+        where: {
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier: 'telegram',
+              deletedAt: null,
+            },
+          },
+          OR: expect.arrayContaining([
+            { releaseId: { in: ['42'] } },
+            { releaseId: { startsWith: '42,' } },
+            { releaseId: { endsWith: ',42' } },
+            { releaseId: { contains: ',42,' } },
+          ]),
+        },
+        select: {
+          id: true,
+          releaseId: true,
+          integrationId: true,
+          organizationId: true,
+          integration: { select: { token: true } },
+        },
+      });
+      expect(result).toEqual([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('returns album posts whose compound release id includes an incoming message id', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'album-1',
+          releaseId: '42,43',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'other-album',
+          releaseId: '142,44',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['43'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'album-1',
+          releaseId: '42,43',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+      const where = mockPost.findMany.mock.calls[0][0].where;
+      expect(where.OR).toEqual(
+        expect.arrayContaining([
+          { releaseId: { startsWith: '43,' } },
+          { releaseId: { endsWith: ',43' } },
+          { releaseId: { contains: ',43,' } },
+        ]),
+      );
+    });
+
+    it('skips rows whose token cannot be decrypted', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: 'not-encrypted' },
+        },
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('no-ops on an empty chat or release id list', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', [], ['42']),
+      ).toEqual([]);
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getCommentsByCommentQueueReplyTargets', () => {
+    it('scopes candidate comments to the drained bot integrations', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+        ['i1', 'i2'],
+      );
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            platformCommentId: { in: ['100'] },
+            integrationId: { in: ['i1', 'i2'] },
+          }),
+        }),
+      );
+    });
+
+    it('no-ops when the resolved candidate integration set is empty', async () => {
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets(
+          'telegram',
+          ['-1001'],
+          ['100'],
+          [],
+        ),
+      ).toEqual([]);
+
+      expect(mockSocialComment.findMany).not.toHaveBeenCalled();
+    });
+
+    it('matches a stored comment by its raw chat and ignores the same id in another chat', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        {
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+          raw: JSON.stringify({ chat: { id: -1001 } }),
+          post: { integration: { token: AuthService.fixedEncryption('-1001') } },
+        },
+        {
+          platformCommentId: '100',
+          postId: 'p2',
+          organizationId: 'org2',
+          integrationId: 'i2',
+          raw: JSON.stringify({ chat: { id: -2002 } }),
+          post: { integration: { token: AuthService.fixedEncryption('-2002') } },
+        },
+      ]);
+
+      const result = await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+      );
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          platformCommentId: { in: ['100'] },
+          post: {
+            deletedAt: null,
+            integration: {
+              is: {
+                providerIdentifier: 'telegram',
+                deletedAt: null,
+              },
+            },
+          },
+        },
+        select: {
+          platformCommentId: true,
+          postId: true,
+          organizationId: true,
+          integrationId: true,
+          raw: true,
+          post: {
+            select: {
+              integration: { select: { token: true } },
+            },
+          },
+        },
+      });
+      // Message ids repeat across chats, so the same id in `-2002` must not be
+      // attributed to a reply drained from `-1001`.
+      expect(result).toEqual([
+        {
+          chatPlatformId: '-1001',
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+        },
+      ]);
+    });
+
+    it('falls back to the connected chat for a legacy comment without raw', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        {
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+          raw: null,
+          post: { integration: { token: AuthService.fixedEncryption('-1001') } },
+        },
+        {
+          platformCommentId: '100',
+          postId: 'p2',
+          organizationId: 'org2',
+          integrationId: 'i2',
+          raw: 'not-json',
+          post: { integration: { token: 'not-encrypted' } },
+        },
+      ]);
+
+      const result = await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+      );
+
+      expect(result).toEqual([
+        {
+          chatPlatformId: '-1001',
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+        },
+      ]);
+    });
+
+    it('no-ops on an empty chat or comment id list', async () => {
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets('telegram', [], ['100']),
+      ).toEqual([]);
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
+
+      expect(mockSocialComment.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -770,6 +1399,26 @@ describe('SocialCommentsRepository', () => {
         data: { deletedAt: expect.any(Date) },
       });
       expect(result).toEqual({ count: 2 });
+    });
+
+    it('re-checks the sync snapshot in the delete so concurrent writes survive', async () => {
+      const snapshotAt = new Date('2026-12-12T10:00:00.000Z');
+      mockSocialComment.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.softDeleteCommentsByIds(
+        ['db-2', 'db-3'],
+        'org-1',
+        snapshotAt,
+      );
+
+      expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['db-2', 'db-3'] },
+          post: { organizationId: 'org-1', deletedAt: null },
+          updatedAt: { lte: snapshotAt },
+        },
+        data: { deletedAt: expect.any(Date) },
+      });
     });
   });
 
@@ -916,7 +1565,7 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getPublishedPostsForSync', () => {
-    it('excludes posts on disabled, deleted, or credential-blocked channels', async () => {
+    it('excludes posts on disabled, deleted, credential-blocked, or comment-paused channels', async () => {
       await repository.getPublishedPostsForSync('org1', new Date('2024-01-01'));
 
       expect(mockPost.findMany).toHaveBeenCalledWith(
@@ -929,6 +1578,7 @@ describe('SocialCommentsRepository', () => {
                 disabled: false,
                 deletedAt: null,
                 refreshNeeded: false,
+                commentsRefreshNeeded: false,
                 inBetweenSteps: false,
               },
             },
@@ -959,6 +1609,7 @@ describe('SocialCommentsRepository', () => {
           disabled: boolean;
           deletedAt: Date | null;
           refreshNeeded: boolean;
+          commentsRefreshNeeded: boolean;
           inBetweenSteps: boolean;
         }
       > = {};
@@ -969,6 +1620,7 @@ describe('SocialCommentsRepository', () => {
           disabled: false,
           deletedAt: null,
           refreshNeeded: false,
+          commentsRefreshNeeded: false,
           inBetweenSteps: false,
         };
         return {
@@ -1060,8 +1712,70 @@ describe('SocialCommentsRepository', () => {
         'x-thread',
       ]);
     });
-  });
 
+    it('returns decrypted integration access and refresh tokens', async () => {
+      const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+      const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'post-1',
+          integration: {
+            token: encryptedToken,
+            refreshToken: encryptedRefreshToken,
+          },
+        },
+      ]);
+
+      const posts = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01'),
+      );
+
+      expect(encryptedToken).toMatch(/^v2:/);
+      expect(encryptedRefreshToken).toMatch(/^v2:/);
+      expect(posts).toEqual([
+        {
+          id: 'post-1',
+          integration: {
+            token: 'decrypted-access-token',
+            refreshToken: 'decrypted-refresh-token',
+          },
+        },
+      ]);
+    });
+
+    it('keeps Facebook comment children in comment sync so replies are polled', async () => {
+      const posts = [
+        { id: 'facebook-root', parentPostId: null, integration: { providerIdentifier: 'facebook' } },
+        { id: 'facebook-comment', parentPostId: 'facebook-root', integration: { providerIdentifier: 'facebook' } },
+        { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+        { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+      ];
+      mockPost.findMany.mockImplementation(async ({ where }: any) =>
+        posts.filter((post) => {
+          if (!where.OR) return true;
+          return where.OR.some((clause: any) => {
+            if (clause.parentPostId === null) return post.parentPostId === null;
+            const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+            return post.parentPostId !== null && notIn &&
+              !notIn.includes(post.integration.providerIdentifier);
+          });
+        })
+      );
+
+      const result = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01')
+      );
+
+      expect(result.map((post) => post.id)).toEqual([
+        'facebook-root',
+        'facebook-comment',
+        'x-root',
+        'x-thread',
+      ]);
+    });
+  });
   describe('soft-deleted post isolation', () => {
   it('filters the inbox by Post.deletedAt even without a campaign filter', async () => {
     await repository.getInbox('org1', 'u1', { limit: 1 } as any);

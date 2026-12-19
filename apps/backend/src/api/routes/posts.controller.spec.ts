@@ -407,6 +407,55 @@ describe('PostsController', () => {
     });
   });
 
+  describe('generatePosts', () => {
+    it('passes the requesting user id so saved pictures can notify them', async () => {
+      const body = {
+        research: 'Write about AI trends',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'company',
+      } as any;
+      const stream = (async function* () {
+        yield { event: 'post-time', data: { output: { content: [] } } };
+      })();
+      const agentGraphService = {
+        start: vi.fn().mockResolvedValue(stream),
+      };
+      const localController = new PostsController(
+        postsService as unknown as PostsService,
+        postPauseService,
+        agentGraphService as unknown as AgentGraphService,
+        shortLinkService,
+        postDeletionService
+      );
+      const writes: string[] = [];
+      const req = { on: vi.fn() } as any;
+      const res = {
+        writableEnded: false,
+        destroyed: false,
+        setHeader: vi.fn(),
+        write: vi.fn((chunk: string) => writes.push(chunk)),
+        end: vi.fn(),
+      } as any;
+
+      await localController.generatePosts(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body,
+        req,
+        res
+      );
+
+      expect(agentGraphService.start).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'user-1'
+      );
+      expect(writes).toHaveLength(1);
+      expect(res.end).toHaveBeenCalled();
+    });
+  });
+
   describe('pause routes', () => {
     it('delegates status, pause, and resume with org and user scope', async () => {
       const org = { id: 'org-1' } as any;

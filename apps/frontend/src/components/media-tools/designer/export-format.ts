@@ -1,7 +1,8 @@
 import type { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { UPLOAD_LIMITS } from '@postmill-ai/helpers/upload-limits.client';
 import type { DesignerDoc, DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
-import { readErrorMessage } from './read-error-message';
+import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
+import { readErrorEnvelope } from './read-error-message';
 
 export const MAX_EXPORT_BYTES = UPLOAD_LIMITS.image.maxBytes;
 export const MAX_SIMPLE_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -111,8 +112,15 @@ export class DesignerExportError extends Error {
   readonly diagnostic: ExportDiagnostic;
   readonly reported: boolean;
   readonly serverReason?: string;
+  readonly serverCode?: string;
 
-  constructor(diagnostic: ExportDiagnostic, message?: string, reported = false, serverReason?: string) {
+  constructor(
+    diagnostic: ExportDiagnostic,
+    message?: string,
+    reported = false,
+    serverReason?: string,
+    serverCode?: string,
+  ) {
     super(message ?? serverReason ?? safeExportMessage(
       diagnostic.stage,
       diagnostic.kind,
@@ -122,13 +130,20 @@ export class DesignerExportError extends Error {
     this.diagnostic = diagnostic;
     this.reported = reported;
     this.serverReason = serverReason;
+    this.serverCode = serverCode;
   }
 }
 
 const reportExportFailure = (error: DesignerExportError) => {
   if (error.reported || error.diagnostic.kind === 'abort') return error;
   console.warn('[designer-export]', error.diagnostic);
-  return new DesignerExportError(error.diagnostic, error.message, true, error.serverReason);
+  return new DesignerExportError(
+    error.diagnostic,
+    error.message,
+    true,
+    error.serverReason,
+    error.serverCode,
+  );
 };
 
 const requestError = (
@@ -162,10 +177,17 @@ const fetchOnce = async <T>(
     const response = await fetchFn(path, { ...init, signal: controller?.signal });
     if (!response.ok) {
       const diagnostic = diagnosticFor(context, 'http', response.status);
-      const serverReason = response.status >= 400 && response.status < 500
-        ? await readErrorMessage(response, '')
-        : '';
-      throw new DesignerExportError(diagnostic, serverReason || undefined, false, serverReason || undefined);
+      const envelope = response.status >= 400 && response.status < 500
+        ? await readErrorEnvelope(response, '')
+        : null;
+      const serverReason = envelope?.message ?? '';
+      throw new DesignerExportError(
+        diagnostic,
+        serverReason || undefined,
+        false,
+        serverReason || undefined,
+        envelope?.code || undefined,
+      );
     }
     return await read(response);
   } catch (error) {
@@ -322,10 +344,19 @@ export const uploadExportBlob = async (
   context: Omit<ExportRequestContext, 'stage' | 'signal'>,
 ): Promise<{ id: string; path: string }> => {
   const requestContext: ExportRequestContext = { ...context, stage: 'upload' };
+  // The export batch decides when to leave the tab: an earlier output may
+  // already be uploaded (and in Files) when this one is refused with
+  // NO_WORKSPACE, so the batch settles first and routes with a notice. Without
+  // the marker the layout would unload the tab before the batch could report.
+  const init: DeferredNoWorkspaceRedirectInit = {
+    method: 'POST',
+    body: formData,
+    deferNoWorkspaceRedirect: true,
+  };
   try {
     return await fetchOnce(
       endpoint,
-      { method: 'POST', body: formData },
+      init,
       fetchFn,
       requestContext,
       async (response) => {
@@ -378,6 +409,7 @@ export interface StaticExportFailure {
   diagnostic: ExportDiagnostic;
   message: string;
   serverReason?: string;
+  serverCode?: string;
 }
 
 export interface StaticExportPendingUpload {
@@ -396,6 +428,19 @@ export const emptyStaticExportBatch = (): StaticExportBatchState => ({
   failures: [],
   pendingUploads: [],
 });
+
+/**
+ * A `403 NO_WORKSPACE` refusal means the tab's workspace membership changed:
+ * every later render and upload is refused the same way, so the batch stops and
+ * reports what already persisted instead of turning the rest into failures.
+ * The layout records the deferred redirect; the caller routes when it settles.
+ */
+export const isNoWorkspaceExportFailure = (
+  failure: Pick<StaticExportFailure, 'diagnostic' | 'serverReason' | 'serverCode'>,
+): boolean =>
+  failure.diagnostic.kind === 'http' &&
+  failure.diagnostic.status === 403 &&
+  (failure.serverCode === 'NO_WORKSPACE' || failure.serverReason === 'NO_WORKSPACE');
 
 const taskFailure = (
   error: unknown,
@@ -420,7 +465,17 @@ export const runStaticExportBatch = async (
     retryFailedOnly?: boolean;
     outputId?: string;
     signal?: AbortSignal;
-    onTaskSettled?: (task: StaticExportTask) => void;
+    /**
+     * Runs after every task settles. `completedCount` is how many outputs are
+     * in the Files library so far (including retried ones), so a caller can
+     * record progress before the whole batch returns.
+     */
+    onTaskSettled?: (task: StaticExportTask, completedCount: number) => void;
+    /**
+     * Stop the queue when a recorded failure means the rest cannot succeed
+     * either (e.g. `NO_WORKSPACE`: the workspace is gone for every request).
+     */
+    stopWhen?: (failure: StaticExportFailure) => boolean;
   } = {},
 ): Promise<StaticExportBatchState> => {
   const currentKeys = new Set(tasks.map((task) => task.key));
@@ -444,7 +499,7 @@ export const runStaticExportBatch = async (
         break;
       }
       const failure = taskFailure(error, task, 'render');
-      failures.set(task.key, {
+      const recorded: StaticExportFailure = {
         key: task.key,
         outputId: task.outputId,
         outputIndex: task.outputIndex,
@@ -453,8 +508,11 @@ export const runStaticExportBatch = async (
         diagnostic: failure.diagnostic,
         message: failure.message,
         serverReason: failure.serverReason,
-      });
-      options.onTaskSettled?.(task);
+        serverCode: failure.serverCode,
+      };
+      failures.set(task.key, recorded);
+      options.onTaskSettled?.(task, completed.size);
+      if (options.stopWhen?.(recorded)) break;
       continue;
     }
 
@@ -476,7 +534,7 @@ export const runStaticExportBatch = async (
     } catch (error) {
       const failure = taskFailure(error, task, 'upload');
       pendingUploads.set(task.key, { task, blob });
-      failures.set(task.key, {
+      const recorded: StaticExportFailure = {
         key: task.key,
         outputId: task.outputId,
         outputIndex: task.outputIndex,
@@ -485,9 +543,14 @@ export const runStaticExportBatch = async (
         diagnostic: failure.diagnostic,
         message: failure.message,
         serverReason: failure.serverReason,
-      });
+        serverCode: failure.serverCode,
+      };
+      failures.set(task.key, recorded);
+      options.onTaskSettled?.(task, completed.size);
+      if (options.stopWhen?.(recorded)) break;
+      continue;
     }
-    options.onTaskSettled?.(task);
+    options.onTaskSettled?.(task, completed.size);
   }
 
   return {

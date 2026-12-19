@@ -24,7 +24,7 @@ convention, contract, or invariant, update the matching `agents/` doc in the sam
 
 ## Version
 
-The current release version is tracked in [`version.txt`](./version.txt) (now `v1.7.0`). **Bump it on
+The current release version is tracked in [`version.txt`](./version.txt) (now `v2.0.0`). **Bump it on
 every release.** Root docs speak only of `v1.0.0` as the first public release; the inherited 3.x/4.x
 numbering was pre-release internal development. An app release is a `vX.Y.Z` tag: `build-containers.yml`
 refuses to publish a container image whose tag does not match `version.txt`, then creates the GitHub
@@ -60,7 +60,7 @@ package to the root manifest unless it is genuinely shared across multiple works
   — shared React components (imported as `@postmill-ai/react/*`).
 - `libraries/providers` — the unified provider framework (kernel + one package per provider).
 - `tools/` — repo-owned tooling, **not** a workspace. `tools/db` (migration/backfill helpers, incl.
-  the two CI schema gates), `tools/codegen` (generators whose output is committed), and `tools/stripe`
+  the CI schema/migration gates), `tools/codegen` (generators whose output is committed), and `tools/stripe`
   (operator reconciliation tools). Anything CI or a documented runbook invokes belongs here.
 - `docker/` — every Docker artifact except the three that must sit at the root: `Dockerfile` (the
   image CI publishes), `docker-compose.yaml` (the self-hoster quick-start, whose directory
@@ -178,6 +178,7 @@ The one-paragraph version of the conventions — details and recipes in the link
   repositories touch Prisma. Logic lives in `libraries/nestjs-libraries`, not `apps/backend`.
   Sanctioned exceptions (seeders; `// layering: sanctioned leaf-read` sites) — keep them, don't
   "fix" them. Recipes and the full exception list: [`agents/backend.md`](./agents/backend.md).
+- **Dependency overrides:** live only in `pnpm-workspace.yaml`. Do not add `pnpm.overrides` to root `package.json`: pnpm 10 applies it *instead of* the workspace overrides, silently disabling the security floors there.
 - **Frontend:** bespoke primitives first — `Button`/`Input` from `@postmill-ai/react/form/*`,
   `useModals()` for modals; Mantine only for Autocomplete/dates/hooks; no new UI kits; no
   `--color-custom*` tokens; SWR via `useFetch`, one hook per resource, never eslint-disable a hook.
@@ -230,11 +231,16 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   the backing session ID (`sid`). HTTP and collaboration auth resolution reject
   missing/revoked/expired/wrong-user sessions; sliding renewal preserves `sid` and
   extends active sessions. Legacy unbound tokens expire at their existing `exp`
-  without renewal; legacy exp-less session tokens are rejected. Invite cookies
-  require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected.
-  `POST /enterprise/create-user`, `/enterprise/url`, and `/enterprise/delete-channel` use only
-  a separate `ENTERPRISE_PROVISIONING_SECRET`, require
+  without renewal; legacy exp-less session tokens are rejected. Session auth rejects
+  purpose-scoped tokens and the pre-purpose reset (`{ id, expires }`) and
+  pending-activation (`activated: false`) shapes. Reset links carry
+  `purpose: 'password_reset'` with a 20-minute `exp` and are single-use (bound to the
+  current password hash). Invite cookies require string `orgId`/invite `id` claims and
+  a valid future `timeLimit`; non-invite purposes are rejected. Activation links carry
+  `purpose: 'activation'` and a 7-day `exp`; activation rejects reset/session tokens
+  before any user lookup.
+  `POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and
+  `POST /public/modify-subscription` use only a separate `ENTERPRISE_PROVISIONING_SECRET`, require
   `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.
   IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the

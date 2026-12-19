@@ -30,7 +30,7 @@ import {
 import { NO_CAMPAIGN_FILTER } from './calendar/model';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { CalendarTimezoneSelect } from '@postmill-ai/frontend/components/launches/calendar/timezone-select';
-import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
+import { HeldPostsHeaderAction, PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
@@ -826,6 +826,7 @@ export const Filters = () => {
           )}
         </div>
         <CalendarTimezoneSelect />
+        <HeldPostsHeaderAction />
         <PauseHeaderAction />
         <CalendarShareButton />
         {viewToggle}
@@ -908,7 +909,7 @@ export const Filters = () => {
           {appliedChips.map((chip) => (
             <div
               key={chip.key}
-              className="flex items-center gap-[6px] h-[30px] pl-[12px] pr-[6px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-[240px]"
+              className="flex items-center gap-[6px] h-[30px] ps-[12px] pe-[6px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-[240px]"
             >
               <span className="truncate">{chip.label}</span>
               <button
@@ -1148,7 +1149,7 @@ export const Filters = () => {
                   {sectionHeader(t('search', 'Search'), 'search')}
                   <div className="relative">
                     <svg
-                      className="absolute left-[12px] top-1/2 -translate-y-1/2 w-[16px] h-[16px] text-newTableText"
+                      className="absolute start-[12px] top-1/2 -translate-y-1/2 w-[16px] h-[16px] text-newTableText"
                       fill="none"
                       viewBox="0 0 24 24"
                       stroke="currentColor"
@@ -1165,7 +1166,7 @@ export const Filters = () => {
                       value={calendar.contentSearch}
                       onChange={(e) => calendar.setContentSearch(e.target.value)}
                       placeholder={t('search_post_content', 'Search post content...')}
-                      className="w-full h-[38px] pl-[38px] pr-[10px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[14px] text-textColor outline-hidden focus:border-btnPrimary"
+                      className="w-full h-[38px] ps-[38px] pe-[10px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[14px] text-textColor outline-hidden focus:border-btnPrimary"
                     />
                   </div>
                 </div>

@@ -57,6 +57,12 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
       value ? new Date(value).toISOString().slice(0, 10) : '',
   }),
 }));
+vi.mock('@postmill-ai/frontend/components/dashboard/dayjs-locale', () => ({
+  formatDateForLanguage: (
+    value: { format: () => string },
+    _format: string
+  ) => value.format(),
+}));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
     data: {

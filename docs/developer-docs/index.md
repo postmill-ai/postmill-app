@@ -102,4 +102,4 @@ openapi.yml          Generated from the controllers — never hand-edited
 Root `scripts/` is maintainer-local and gitignored; a fresh clone does not have it. Anything CI or a
 documented workflow needs lives in `tools/`.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

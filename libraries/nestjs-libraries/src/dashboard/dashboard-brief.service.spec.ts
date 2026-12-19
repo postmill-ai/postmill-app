@@ -121,7 +121,7 @@ describe('DashboardBriefService', () => {
       expect.objectContaining({ orgId: 'org-1', system: expect.any(String) })
     );
     expect(mockRedisService.set).toHaveBeenCalledWith(
-      expect.stringContaining('dashboard:brief:org-1:'),
+      expect.stringMatching(/^dashboard:brief:org-1:2026-01-31:UTC:[0-9a-f]{64}$/),
       expect.any(String),
       expect.any(Number)
     );
@@ -191,6 +191,336 @@ describe('DashboardBriefService', () => {
     expect(memberContext.topPosts).toEqual([]);
     expect(memberContext.next7d).toEqual({ days: [], gaps: [] });
     expect(memberPrompt).not.toContain('ADMIN_ONLY');
+  });
+
+  it('uses the configured timezone for the window, attention, and cache key', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 16:00 in UTC is already 2026-12-11 in Auckland.
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockRedisService.get.mockResolvedValue(null);
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+      mockAiModelProvider.generateText.mockResolvedValue('brief text');
+      mockRedisService.set.mockResolvedValue(undefined);
+
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Auckland'
+      );
+
+      expect(mockAnalyticsService.getOverview).toHaveBeenCalledWith(
+        mockOrg,
+        '2026-12-05',
+        '2026-12-11',
+        [],
+        false
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'Pacific/Auckland'
+      );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^dashboard:brief:org-1:2026-12-11:Pacific\/Auckland:[0-9a-f]{64}$/
+        ),
+        expect.any(String),
+        expect.any(Number)
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one cache key for different spellings of the same zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockRedisService.get.mockResolvedValue(null);
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+      mockAiModelProvider.generateText.mockResolvedValue('brief text');
+      mockRedisService.set.mockResolvedValue(undefined);
+
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Auckland'
+      );
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'PACIFIC/auckland'
+      );
+
+      const keys = new Set(mockRedisService.set.mock.calls.map((call) => call[0]));
+      expect(keys.size).toBe(1);
+      const [key] = [...keys];
+      expect(key).toMatch(
+        /^dashboard:brief:org-1:2026-12-11:Pacific\/Auckland:[0-9a-f]{64}$/
+      );
+
+      mockRedisService.set.mockClear();
+      await service.generateBrief(mockOrg, mockUser, fullAccess, undefined, 'US/Eastern');
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'America/New_York'
+      );
+
+      const aliasKeys = new Set(mockRedisService.set.mock.calls.map((call) => call[0]));
+      expect(aliasKeys.size).toBe(1);
+      const [aliasKey] = [...aliasKeys];
+      expect(aliasKey).toMatch(
+        /^dashboard:brief:org-1:2026-12-10:America\/New_York:[0-9a-f]{64}$/
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('isolates same-day briefs, schedule inputs, and cached values across timezones', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 12:00 UTC is the same local calendar day in London and New York.
+    vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
+    try {
+      const cache = new Map<string, string>();
+      mockRedisService.get.mockImplementation((key) => Promise.resolve(cache.get(key) || null));
+      mockRedisService.set.mockImplementation((key, value) => {
+        cache.set(key, value);
+        return Promise.resolve(undefined);
+      });
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockImplementation((_orgId, _days, tz) =>
+        Promise.resolve({ days: [{ date: `schedule-${tz}`, count: 1 }], gaps: [] })
+      );
+      mockAiModelProvider.generateText.mockImplementation((_scope, prompt) =>
+        Promise.resolve(
+          prompt.includes('schedule-Europe/London') ? 'London brief' : 'New York brief'
+        )
+      );
+
+      const london = await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Europe/London'
+      );
+      const newYork = await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'America/New_York'
+      );
+
+      expect(london.brief).toBe('London brief');
+      expect(newYork.brief).toBe('New York brief');
+      expect(mockAnalyticsService.getOverview).toHaveBeenCalledTimes(2);
+      expect(mockAnalyticsService.getOverview).toHaveBeenNthCalledWith(
+        1,
+        mockOrg,
+        '2026-12-04',
+        '2026-12-10',
+        [],
+        false
+      );
+      expect(mockAnalyticsService.getOverview).toHaveBeenNthCalledWith(
+        2,
+        mockOrg,
+        '2026-12-04',
+        '2026-12-10',
+        [],
+        false
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'Europe/London'
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'America/New_York'
+      );
+      expect(mockDashboardService.getSchedule).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        7,
+        'Europe/London'
+      );
+      expect(mockDashboardService.getSchedule).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        7,
+        'America/New_York'
+      );
+      expect(mockAiModelProvider.generateText).toHaveBeenCalledTimes(2);
+      expect(cache.size).toBe(2);
+      const keys = [...cache.keys()];
+      expect(
+        keys.some((key) => key.startsWith('dashboard:brief:org-1:2026-12-10:Europe/London:'))
+      ).toBe(true);
+      expect(
+        keys.some((key) => key.startsWith('dashboard:brief:org-1:2026-12-10:America/New_York:'))
+      ).toBe(true);
+
+      await expect(
+        service.getCachedBrief(mockOrg, mockUser, fullAccess, 'Europe/London')
+      ).resolves.toEqual(london);
+      await expect(
+        service.getCachedBrief(mockOrg, mockUser, fullAccess, 'America/New_York')
+      ).resolves.toEqual(newYork);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses distinct analytics bounds and schedule inputs for zones on different local days', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 16:00 UTC is 2026-12-11 in Auckland and 2026-12-10 in Honolulu.
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      const cache = new Map<string, string>();
+      mockRedisService.get.mockImplementation((key) => Promise.resolve(cache.get(key) || null));
+      mockRedisService.set.mockImplementation((key, value) => {
+        cache.set(key, value);
+        return Promise.resolve(undefined);
+      });
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockImplementation((_orgId, _days, tz) =>
+        Promise.resolve({ days: [{ date: `schedule-${tz}`, count: 1 }], gaps: [] })
+      );
+      mockAiModelProvider.generateText.mockImplementation((_scope, prompt) =>
+        Promise.resolve(
+          prompt.includes('schedule-Pacific/Auckland') ? 'Auckland brief' : 'Honolulu brief'
+        )
+      );
+
+      const auckland = await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Auckland'
+      );
+      const honolulu = await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Honolulu'
+      );
+
+      expect(auckland.brief).toBe('Auckland brief');
+      expect(honolulu.brief).toBe('Honolulu brief');
+      expect(mockAnalyticsService.getOverview).toHaveBeenNthCalledWith(
+        1,
+        mockOrg,
+        '2026-12-05',
+        '2026-12-11',
+        [],
+        false
+      );
+      expect(mockAnalyticsService.getOverview).toHaveBeenNthCalledWith(
+        2,
+        mockOrg,
+        '2026-12-04',
+        '2026-12-10',
+        [],
+        false
+      );
+      expect(mockDashboardService.getSchedule).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        7,
+        'Pacific/Auckland'
+      );
+      expect(mockDashboardService.getSchedule).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        7,
+        'Pacific/Honolulu'
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'Pacific/Auckland'
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'Pacific/Honolulu'
+      );
+      expect(cache.size).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an invalid configured timezone instead of throwing', async () => {
+    mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+    mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+    mockRedisService.get.mockResolvedValue(null);
+    mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+    mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+    mockPostsService.getTopPosts.mockResolvedValue([]);
+    mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+    mockAiModelProvider.generateText.mockResolvedValue('brief text');
+    mockRedisService.set.mockResolvedValue(undefined);
+
+    await expect(
+      service.generateBrief(mockOrg, mockUser, fullAccess, undefined, 'Not/AZone')
+    ).resolves.toMatchObject({ brief: 'brief text' });
+
+    expect(mockDashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'UTC'
+    );
   });
 
   it('single-flights concurrent generate requests so only one LLM call is made', async () => {

@@ -299,7 +299,14 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       );
     }
     if (status === 'canceled') {
-      return [{ type: 'subscription.canceled', customerRef: transaction.originalTransactionId, orgIdHint: input.orgId }];
+      return [
+        {
+          type: 'subscription.canceled',
+          customerRef: transaction.originalTransactionId,
+          providerSubscriptionRef: transaction.originalTransactionId,
+          orgIdHint: input.orgId,
+        },
+      ];
     }
     if (!currentJws) {
       throw new PaymentsWebhookVerificationError(
@@ -451,6 +458,9 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       ...(transaction.appAccountToken ? { orgIdHint: transaction.appAccountToken } : {}),
     };
     const byRef = { customerRef };
+    // A cancel carries the ref it tears down; a delayed one for a replaced
+    // subscription must not tear down the live row.
+    const cancelRefs = { customerRef, providerSubscriptionRef: customerRef };
     const status = this._toStatus(data.status);
     const state = this._toState(transaction, renewal, status === 'canceled' ? 'active' : status);
     const activated = (): NormalizedPaymentEvent[] =>
@@ -503,11 +513,11 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       case 'GRACE_PERIOD_EXPIRED':
       case 'EXPIRED':
       case 'REVOKE':
-        return [{ type: 'subscription.canceled', ...byRef }];
+        return [{ type: 'subscription.canceled', ...cancelRefs }];
       case 'REFUND':
         // A refunded renewal on a still-active subscription keeps the entitlement;
         // only a refund that ends it (status expired/revoked) tears down.
-        return status === 'canceled' ? [{ type: 'subscription.canceled', ...byRef }] : updated();
+        return status === 'canceled' ? [{ type: 'subscription.canceled', ...cancelRefs }] : updated();
       case 'REFUND_REVERSED':
         return activated();
       default:

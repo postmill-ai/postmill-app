@@ -14,6 +14,7 @@ import { parseSpreadsheetText } from '@postmill-ai/frontend/components/shared/cs
 import { Button } from '@postmill-ai/react/form/button';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { buildBulkTemplateCsv, inferBulkHeaderKind } from './bulk-create-template';
+import { readErrorMessage } from './read-error-message';
 
 type Store = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type Row = Record<string, string>;
@@ -257,8 +258,10 @@ export const BulkCreateDialog: FC<BulkCreateDialogProps> = ({ store, source, onC
         }),
       });
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.message || t('designer_bulk_start_failed', 'Could not start Bulk Create.'));
+        throw new Error(await readErrorMessage(
+          response,
+          t('designer_bulk_start_failed', 'Could not start Bulk Create.')
+        ));
       }
       const created = await response.json() as { id: string; status: string; batchId?: string };
       setJob({ id: created.id, status: created.status, batchId: created.batchId });

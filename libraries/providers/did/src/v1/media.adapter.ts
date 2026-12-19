@@ -41,6 +41,8 @@ export class DIDAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // The avatar's source frame fixes the output geometry.
+    videoOrientation: false,
   };
 
   private _headers(options?: MediaCredentialOptions): Record<string, string> {

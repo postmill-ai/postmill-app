@@ -115,7 +115,7 @@ export const DatePicker: FC<{
         ref={triggerRef}
         type="button"
         aria-expanded={open}
-        aria-controls={popoverId}
+        aria-controls={open ? popoverId : undefined}
         aria-haspopup="dialog"
         onClick={changeShow}
         className={clsx(

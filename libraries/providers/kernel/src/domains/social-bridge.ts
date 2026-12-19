@@ -64,6 +64,7 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   // would `TypeError` on `this._provider.method!(...)` mid-sync.
   reConnect?: SocialCapability['reConnect'];
   analytics?: SocialCapability['analytics'];
+  analyticsMaxWindowDays?: SocialCapability['analyticsMaxWindowDays'];
   postAnalytics?: SocialCapability['postAnalytics'];
   changeNickname?: SocialCapability['changeNickname'];
   changeProfilePicture?: SocialCapability['changeProfilePicture'];
@@ -72,6 +73,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   comment?: SocialCapability['comment'];
   deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
+  fetchCommentUpdates?: SocialCapability['fetchCommentUpdates'];
+  createComment?: SocialCapability['createComment'];
   replyToComment?: SocialCapability['replyToComment'];
   likeComment?: SocialCapability['likeComment'];
   externalUrl?: SocialCapability['externalUrl'];
@@ -88,13 +91,17 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         _provider.reConnect!(id, requiredId, accessToken);
     }
     if (_provider.analytics) {
-      this.analytics = (id, accessToken, date, clientInformation) =>
+      this.analytics = (id, accessToken, date, clientInformation, options) =>
         _provider.analytics!(
           id,
           accessToken,
           date,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          options
         );
+    }
+    if (_provider.analyticsMaxWindowDays) {
+      this.analyticsMaxWindowDays = _provider.analyticsMaxWindowDays;
     }
     if (_provider.postAnalytics) {
       this.postAnalytics = (
@@ -113,8 +120,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         );
     }
     if (_provider.changeNickname) {
-      this.changeNickname = (id, accessToken, name, integration) =>
-        _provider.changeNickname!(id, accessToken, name, integration);
+      this.changeNickname = (id, accessToken, name, integration, clientInformation) =>
+        _provider.changeNickname!(
+          id,
+          accessToken,
+          name,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.changeProfilePicture) {
       this.changeProfilePicture = (id, accessToken, url) =>
@@ -184,13 +197,49 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         postId,
         cursor,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.fetchComments!(
           id,
           accessToken,
           postId,
           cursor,
+          integration,
+          this._creds(clientInformation),
+          postSettings
+        );
+    }
+    if (_provider.fetchCommentUpdates) {
+      this.fetchCommentUpdates = (
+        id,
+        accessToken,
+        integration,
+        cursor,
+        clientInformation
+      ) =>
+        _provider.fetchCommentUpdates!(
+          id,
+          accessToken,
+          integration,
+          cursor,
+          this._creds(clientInformation)
+        );
+    }
+    if (_provider.createComment) {
+      this.createComment = (
+        id,
+        accessToken,
+        postId,
+        message,
+        integration,
+        clientInformation
+      ) =>
+        _provider.createComment!(
+          id,
+          accessToken,
+          postId,
+          message,
           integration,
           this._creds(clientInformation)
         );
@@ -203,7 +252,9 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         parentCommentId,
         message,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings,
+        replyContext
       ) =>
         _provider.replyToComment!(
           id,
@@ -212,7 +263,9 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           parentCommentId,
           message,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings,
+          replyContext
         );
     }
     if (_provider.likeComment) {
@@ -239,8 +292,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
       this.externalUrl = (url) => _provider.externalUrl!(url);
     }
     if (_provider.mention) {
-      this.mention = (token, data, id, integration) =>
-        _provider.mention!(token, data, id, integration);
+      this.mention = (token, data, id, integration, clientInformation) =>
+        _provider.mention!(
+          token,
+          data,
+          id,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.mentionFormat) {
       this.mentionFormat = (idOrHandle, name) =>
@@ -324,7 +383,12 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   }
 
   get commentsCapabilities():
-    | { read: boolean; reply: boolean; like: boolean }
+    | {
+        read: boolean;
+        reply: boolean;
+        like: boolean;
+        reconcileDeletions?: boolean;
+      }
     | undefined {
     return this._provider.commentsCapabilities;
   }

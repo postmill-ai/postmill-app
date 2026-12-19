@@ -843,6 +843,21 @@ describe('DesignController', () => {
     });
   });
 
+  describe('POST /media/designs/render-video', () => {
+    it('records the authenticated initiator on the render job', async () => {
+      const videoRenderService = {
+        enqueueRender: vi.fn().mockResolvedValue({ id: 'job-1', status: 'pending' }),
+      };
+      (controller as any)._videoRenderService = videoRenderService;
+      const body = { composition: { durationMs: 1000, tracks: [] } };
+
+      const result = await controller.renderVideo(org, user, body as any);
+
+      expect(videoRenderService.enqueueRender).toHaveBeenCalledWith('org-1', body, 'user-1');
+      expect(result).toEqual({ id: 'job-1', status: 'pending' });
+    });
+  });
+
   describe('GET /media/designs/render-video/:jobId (0.1 org-scope)', () => {
     it('404s when the video-render job is not visible to the org (getJob → null)', async () => {
       const videoRenderService = { getJob: vi.fn().mockResolvedValue(null) };
@@ -1043,6 +1058,33 @@ describe('DesignController', () => {
         organizationId: 'org-1',
         ...body,
       });
+    });
+
+    it('hands the saved revision to the animated preview render', async () => {
+      const videoRenderService = {
+        enqueueTemplatePreview: vi.fn().mockResolvedValue({ id: 'job-1' }),
+      };
+      const videoController = new DesignTemplateController(
+        designService as any,
+        videoRenderService as any,
+        designExportService as any,
+      );
+      const composition = { id: 'out-1', durationMs: 3000, tracks: [] };
+      const doc = { mode: 'video', outputs: [composition] };
+      designService.createTemplate.mockResolvedValue({
+        id: 't1',
+        doc,
+        previewRevision: 5,
+      });
+
+      await videoController.create(org, { name: 'Reel', category: 'video', doc });
+
+      expect(videoRenderService.enqueueTemplatePreview).toHaveBeenCalledWith(
+        'org-1',
+        't1',
+        composition,
+        5,
+      );
     });
   });
 

@@ -65,6 +65,27 @@ The second constructor argument is optional and defaults to `https://api.postmil
 - `notifications(page?: number)` — Get paginated notifications
 - `triggerIntegrationTool(id: string, body: TriggerIntegrationToolDto)` — Trigger a tool on an integration
 
+## Error handling
+
+Every method except `deletePost` rejects with a `PostmillApiError` when the API returns a non-2xx status. The error exposes the HTTP status, the parsed response body, and a message built from the API's error envelope. Before 3.0.0, these methods resolved with the error body instead of rejecting.
+
+```typescript
+import Postmill, { PostmillApiError } from '@postmill-ai/postmill-sdk';
+
+const postmill = new Postmill('your api key');
+
+try {
+  await postmill.post({ /* ... */ });
+} catch (error) {
+  if (error instanceof PostmillApiError) {
+    console.error(error.status); // 401
+    console.error(error.body);   // { msg: 'Invalid API key' }
+  }
+}
+```
+
+`deletePost` returns the raw `Response` so you can inspect it directly; check `response.ok` before treating the deletion as successful. `generateVideoAndWait` rejects on HTTP errors while starting or polling a job, and only returns a `VideoJobResponse` for a real job response.
+
 ## Async video generation example
 
 ```typescript

@@ -42,6 +42,16 @@ describe('BoundedProviderCache (4.11)', () => {
     for (let i = 0; i < 10_000; i++) cache.set(`key-${i}`, i);
     expect(cache.size).toBe(256);
   });
+
+  it('clears every entry on demand so rotated credentials are released', () => {
+    const cache = new BoundedProviderCache<number>(4);
+    cache.set('old-key', 1);
+    cache.set('new-key', 2);
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.get('old-key')).toBeUndefined();
+    expect(cache.get('new-key')).toBeUndefined();
+  });
 });
 
 describe('OpenAICompatibleAdapter', () => {
@@ -199,6 +209,16 @@ describe('OpenAICompatibleAdapter', () => {
       const modelB = adapter.createLanguageModel(creds, 'model-b');
       expect(modelA).toBeDefined();
       expect(modelB).toBeDefined();
+    });
+
+    // KAN-1234: the bounded cache alone leaves a rotated key reachable until
+    // 256 newer entries evict it; the module lifecycle hook must clear it.
+    it('drops cached clients on invalidate so a rotated key is not retained', () => {
+      adapter.createLanguageModel({ apiKey: 'sk-old' }, 'm');
+      expect((adapter as any)._providerCache.size).toBe(1);
+
+      adapter.invalidate();
+      expect((adapter as any)._providerCache.size).toBe(0);
     });
   });
 

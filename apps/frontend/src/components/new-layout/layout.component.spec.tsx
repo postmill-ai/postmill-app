@@ -250,6 +250,12 @@ vi.mock('../layout/use-permissions', () => ({
 }));
 
 import { LayoutComponent } from './layout.component';
+import {
+  readNoWorkspacePendingMedia,
+  readNoWorkspaceSavedMedia,
+  stashNoWorkspacePendingMedia,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 describe('LayoutComponent header', () => {
   beforeEach(() => {
@@ -268,6 +274,20 @@ describe('LayoutComponent header', () => {
       hasPermission: () => true,
       refresh: vi.fn(),
     };
+  });
+
+  it('retires a no-workspace media handoff once an active workspace renders', () => {
+    stashNoWorkspaceSavedMedia({ count: 2, names: ['a.png'] });
+    stashNoWorkspacePendingMedia(1);
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(readNoWorkspacePendingMedia()).toBeNull();
   });
 
   it('renders header icons without SettingsComponent gear', () => {

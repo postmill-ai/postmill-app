@@ -9,15 +9,18 @@ import { defaultDesignName } from './design-name';
  * Focal detection is an async vision call; the store only consumes its
  * promise. Default to a never-resolving promise (jsdom's Image never fires
  * onload, so this mirrors the unmocked behavior) — focal tests set
- * `focalMock.result` per case. A plain factory function (not vi.fn) so
+ * `focalMock.result` per case, or `focalMock.pending` to hold the promise open
+ * across a format/page switch. A plain factory function (not vi.fn) so
  * restoreAllMocks in other describes can't neuter the default.
  */
 const focalMock = vi.hoisted(() => ({
   result: null as { x: number; y: number } | null,
+  pending: null as Promise<{ x: number; y: number }> | null,
 }));
 vi.mock('./reflow', () => ({
   detectFocalPoint: (src: string) => {
     void src;
+    if (focalMock.pending) return focalMock.pending;
     return focalMock.result
       ? Promise.resolve(focalMock.result)
       : new Promise<{ x: number; y: number }>(() => {});
@@ -441,6 +444,96 @@ describe('createDesignerStore', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('refuses a write for a missing target without mutating or reporting success', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+  });
+
+  it('refuses content and geometry writes on locked paths, including inherited locks', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'locked-group', type: 'group', x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'inherited', parentId: 'locked-group', type: 'path', x: 10, y: 20,
+      width: 80, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false,
+      nodes: [{ x: 0, y: 0 }, { x: 40, y: 20 }], stroke: '#000000', strokeWidth: 2,
+    } as never);
+    store.getState().addElement({
+      id: 'own', type: 'path', x: 10, y: 20, width: 80, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+      nodes: [{ x: 0, y: 0 }, { x: 40, y: 20 }], stroke: '#000000', strokeWidth: 2,
+    } as never);
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().updateElement('own', { x: 40 })).toBe(false);
+    expect(store.getState().updateElement('own', {
+      nodes: [{ x: 0, y: 0 }, { x: 60, y: 20 }],
+    } as never)).toBe(false);
+    expect(store.getState().updateElement('inherited', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
+
+    // The lock and visibility toggles stay available so the layer can be
+    // recovered; once unlocked, ordinary writes work again.
+    expect(store.getState().updateElement('own', { locked: false })).toBe(true);
+    expect(store.getState().updateElement('own', { x: 40 })).toBe(true);
+    expect(store.getState().updateElement('inherited', { hidden: true })).toBe(true);
+  });
+
+  it('refuses targeted silent writes to locked layers and accepts unlocked peers', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'locked', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'open', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().markSaved();
+    const before = store.getState().doc;
+    const scope = { outputIndex: 0, pageIndex: 0 };
+
+    expect(store.getState().updateElementsSilent(['locked'], { width: 100 }, scope)).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().isDirty).toBe(false);
+
+    expect(store.getState().updateElementsSilent(['locked', 'open'], { width: 100 }, scope)).toBe(true);
+    const children = store.getState().doc.outputs[0].children;
+    expect(children.find((element) => element.id === 'locked')).toMatchObject({ width: 40 });
+    expect(children.find((element) => element.id === 'open')).toMatchObject({ width: 100 });
+  });
+
+  it('refuses updates for an unknown element without touching the document', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
   it('lets internal replace-in-place calls bypass lock protection', () => {
     const store = createDesignerStore();
     for (const element of [
@@ -663,6 +756,36 @@ describe('video canvas backgrounds', () => {
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyDepth);
   });
+
+  it('writes a scoped background edit to the requested output after the active format changes', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    expect(store.getState().currentOutput).toBe(1);
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(true);
+    expect(store.getState().doc.outputs[0].bg).toEqual({ type: 'color', color: '#123456' });
+    expect((store.getState().doc.outputs[1] as any).bg).toBeUndefined();
+  });
+
+  it('rejects a scoped background edit when the target output is frozen', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    store.getState().setCurrentOutput(0);
+    store.getState().setOutputFrozen(0, true);
+    store.getState().setCurrentOutput(1);
+    const before = store.getState().doc;
+    const historyDepth = store.getState().history.length;
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyDepth);
+  });
 });
 
 describe('migrateDoc', () => {
@@ -826,6 +949,7 @@ describe('rich-text output reflow', () => {
 describe('format-local element insertion', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   const makeElement = (type: 'text' | 'image' | 'shape', id: string) => ({
@@ -1327,6 +1451,30 @@ describe('format-local element insertion', () => {
     expect(outputs[1].children).toHaveLength(1);
     expect(outputs[2].children).toHaveLength(2);
     expect(outputs[2].children[1].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it('keeps a late focal point on the insertion output after a format switch', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = storeWithLinkedAndIndependentOutputs();
+    store.getState().setCurrentOutput(0);
+
+    store.getState().addElement(makeElement('image', 'switched-image'));
+    // The insert seeded a linked copy on output 1. Switch to the independent
+    // output before detection resolves.
+    store.getState().setCurrentOutput(2);
+    resolveFocal({ x: 0.2, y: 0.8 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const outputs = store.getState().doc.outputs;
+    expect(outputs[0].children).toHaveLength(2);
+    expect(outputs[0].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    expect(outputs[1].children).toHaveLength(2);
+    expect(outputs[1].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    // The format the user switched to is untouched.
+    expect(outputs[2].children).toHaveLength(1);
   });
 });
 
@@ -2760,18 +2908,133 @@ describe('multi-page outputs (doc v8)', () => {
     expect(store.getState().currentPage).toBe(1);
   });
 
-  it('reorderPage moves page 1 into the extras', () => {
+  it('reorderPage moves page 1 into the extras and tracks the viewed page', () => {
     const store = createDesignerStore();
     addTextEl(store, 'First');
     store.getState().addPage('Second');
 
     store.getState().reorderPage(0, 1);
     const out = store.getState().doc.outputs[0] as any;
+    // Page 1 ("First") travelled into the extras; the empty page 2 now holds
+    // the base slot.
     expect(out.children).toHaveLength(0);
+    expect(out.pages).toHaveLength(1);
     expect(out.pages[0].children[0].text).toBe('First');
-    // The page pointer is index-stable: it followed nothing (page 2 was
-    // viewed, and only the MOVED page would have been followed).
+    // Page 2 was viewed; moving page 1 past it shifts its index down to 0, so
+    // the same page — now the base slot — stays selected.
+    expect(store.getState().currentPage).toBe(0);
+  });
+
+  // Three pages: page 1 "Base", page 2 "B", page 3 "C". Returns a reader that
+  // resolves a page index to its text so tests assert on the page, not an index.
+  const threePages = () => {
+    const store = createDesignerStore();
+    addTextEl(store, 'Base');
+    store.getState().addPage('B');
+    addTextEl(store, 'B');
+    store.getState().addPage('C');
+    addTextEl(store, 'C');
+    const textAt = (pageNumber: number) => {
+      const out = store.getState().doc.outputs[0] as any;
+      const children =
+        pageNumber === 0 ? out.children : out.pages?.[pageNumber - 1]?.children;
+      return children?.[0]?.text;
+    };
+    return { store, textAt };
+  };
+
+  it('reorderPage keeps the edited page selected when a neighbour moves past it', () => {
+    // Move C earlier past B while B is edited: B (index 1) shifts to 2 and
+    // stays selected — the edit target must not slide onto C.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(1);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(2);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('B');
+
+    // Move B later past C while C is edited: C (index 2) shifts to 1 and
+    // stays selected.
+    const later = threePages();
+    later.store.getState().setCurrentPage(2);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(1);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('C');
+  });
+
+  it('reorderPage follows the edited page when it is the page being moved', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1);
+
+    // Move B itself to the end — the selection follows it.
+    store.getState().reorderPage(1, 2);
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('reorderPage leaves the edited page alone when the move does not cross it', () => {
+    // Move B later while page 1 ("Base") is edited: the move never crosses it.
+    const later = threePages();
+    later.store.getState().setCurrentPage(0);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(0);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('Base');
+
+    // Move B earlier while page 1 is edited: the move starts after it.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(0);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(0);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('Base');
+  });
+
+  it('keeps the edited page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1); // editing B
+
+    store.getState().reorderPage(1, 2); // B moves to the end
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().undo();
     expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('keeps the edited page selected through undo and redo when a neighbour crosses it', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(2); // editing C
+
+    store.getState().reorderPage(1, 2); // B moves past C
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+  });
+
+  it('keeps the edited base page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(0); // editing the base page
+
+    store.getState().reorderPage(0, 2); // base moves to the end
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(0);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
   });
 
   it('renamePage only touches extras; page 1 keeps the output name', () => {
@@ -2783,6 +3046,20 @@ describe('multi-page outputs (doc v8)', () => {
     expect((store.getState().doc.outputs[0] as any).name).not.toBe('Nope');
     store.getState().renamePage(1, `  ${'a'.repeat(250)}  `);
     expect((store.getState().doc.outputs[0] as any).pages[0].name).toHaveLength(200);
+  });
+
+  it('renamePage ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = createDesignerStore();
+    store.getState().addPage('Cover variant');
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renamePage(1, '  Cover variant  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('clamps currentPage when outputs change under it', () => {
@@ -2843,6 +3120,7 @@ describe('multi-page outputs (doc v8)', () => {
 describe('multi-page resize, variants, and focal detection', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   // Bottom-right anchored shape: reflow pins it to the new canvas corner, so
@@ -2940,6 +3218,34 @@ describe('multi-page resize, variants, and focal detection', () => {
     expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
   });
 
+  it('image inserted on page 2 keeps its focal point after switching formats', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'x-post', name: 'Wide', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    store.getState().addPage(); // currentPage = 1 on output 0
+
+    store.getState().addElement({
+      id: '', type: 'image', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: 'https://example.com/page-two-switched.png',
+    });
+    // Switch formats before detection resolves — the write must still land on
+    // page 2 of the output the element was inserted on.
+    store.getState().setCurrentOutput(1);
+    resolveFocal({ x: 0.25, y: 0.75 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const out = store.getState().doc.outputs[0] as any;
+    expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+    const variant = store.getState().doc.outputs[1] as any;
+    expect(variant.children).toHaveLength(0);
+    expect(variant.pages).toBeUndefined();
+  });
+
   it('page-1 image insert still propagates the focal point to linked copies on other outputs', async () => {
     focalMock.result = { x: 0.4, y: 0.6 };
     const store = createDesignerStore(1080, 1080);
@@ -2957,6 +3263,94 @@ describe('multi-page resize, variants, and focal detection', () => {
     const outs = store.getState().doc.outputs as any[];
     expect(outs[0].children[0].focalPoint).toEqual({ x: 0.4, y: 0.6 });
     expect(outs[1].children[0].focalPoint).toEqual({ x: 0.4, y: 0.6 });
+  });
+});
+
+describe('late focal detection on locked layers', () => {
+  afterEach(() => {
+    focalMock.result = null;
+  });
+
+  const imageElement = (id: string) => ({
+    id,
+    type: 'image' as const,
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    rotation: 0,
+    opacity: 1,
+    locked: false,
+    hidden: false,
+    src: 'https://example.com/locked-focal.png',
+    focalPoint: { x: 0.5, y: 0.5 },
+  });
+
+  it('leaves a directly locked image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addElement(imageElement('locked-image'));
+    store.getState().updateElement('locked-image', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'locked-image')!;
+    expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a group-inherited locked image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addElement(imageElement('grouped-image'));
+    store.getState().groupSelection(['grouped-image']);
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'grouped-image')!;
+    expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a locked page-2 image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement(imageElement('page-two-locked'));
+    store.getState().updateElement('page-two-locked', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const out = store.getState().doc.outputs[0] as any;
+    expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('still applies the focal point to an unlocked linked copy when the source is locked', async () => {
+    focalMock.result = { x: 0.4, y: 0.6 };
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addOutput({ formatId: 'custom-tall', name: 'Tall', width: 1080, height: 1920 });
+    store.getState().setCurrentOutput(0);
+    store.getState().addElement(imageElement('linked-focal-image'));
+    store.getState().setEditFormatOnly(true);
+    store.getState().updateElement('linked-focal-image', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const outs = store.getState().doc.outputs as any[];
+    expect(outs[0].children[0].focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(outs[1].children[0].focalPoint).toEqual({ x: 0.4, y: 0.6 });
+    expect(store.getState().isDirty).toBe(true);
   });
 });
 
@@ -3611,6 +4005,7 @@ describe('preset preview isolation', () => {
       expect(photo.mask).toBeUndefined();
     } finally {
       focalMock.result = null;
+      focalMock.pending = null;
     }
   });
 
@@ -3849,6 +4244,36 @@ describe('freeze review regressions', () => {
     expect(store.getState().history).toHaveLength(unfrozenHistoryLength + 1);
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as import('./designer.store').VideoOutput).tracks).toHaveLength(1);
+  });
+
+  it('commits a video output replacement with its new selection in one guarded edit', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as import('./designer.store').VideoOutput;
+    const trackId = output.tracks[0].id;
+    const updated = {
+      ...output,
+      tracks: [{
+        ...output.tracks[0],
+        clips: [{ id: 'kept', startMs: 0, endMs: 1000 }],
+      }],
+    } as import('./designer.store').VideoOutput;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(true);
+    expect(store.getState().selectedClip).toEqual({ outputIndex: 0, trackId, clipId: 'kept' });
+    expect(store.getState().selectedClips).toEqual([{ trackId, clipId: 'kept' }]);
+    expect(store.getState().selectedIds).toEqual([]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+
+    store.getState().setSelectedClips([]);
+    store.getState().setOutputFrozen(0, true);
+    const frozenBefore = store.getState().doc;
+    const frozenHistoryLength = store.getState().history.length;
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(false);
+    expect(store.getState().doc).toBe(frozenBefore);
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().history).toHaveLength(frozenHistoryLength);
   });
 
   it('rejects symbol-master edits referenced by a frozen output', () => {
@@ -4627,6 +5052,82 @@ describe('motion path versioning and trim contract', () => {
 });
 
 describe('duplication review regressions', () => {
+  it('copies a selected group subtree once when select-all includes its members', () => {
+    const store = createDesignerStore();
+    for (const id of ['grouped-one', 'grouped-two']) {
+      store.getState().addElement({
+        id, type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      });
+    }
+    store.getState().groupSelection(['grouped-one', 'grouped-two']);
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const originalIds = new Set(children.map((child) => child.id));
+    expect(children.filter((child) => child.type === 'shape')).toHaveLength(2);
+
+    store.getState().duplicateElements(children.map((child) => child.id));
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(children.length * 2);
+    const copies = after.filter((child) => !originalIds.has(child.id));
+    const copiedGroup = copies.find((child) => child.type === 'group')!;
+    const copiedShapes = copies.filter((child) => child.type === 'shape');
+    expect(copiedGroup).toBeTruthy();
+    expect(copiedShapes).toHaveLength(2);
+    for (const copy of copiedShapes) expect(copy.parentId).toBe(copiedGroup.id);
+  });
+
+  it('copies a self-parented group instead of skipping it as its own descendant', () => {
+    const store = createDesignerStore();
+    const group = (id: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addElement({ ...group('g'), parentId: 'g' } as any);
+    store.getState().addElement({
+      id: 's', type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId: 'g',
+    });
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['g']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when only one group is selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when both groups are selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a', 'b']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
   it.each(['image', 'video'] as const)('inserts a %s duplicate immediately after a non-last source', (mode) => {
     const store = createDesignerStore();
     if (mode === 'video') store.getState().setMode('video');

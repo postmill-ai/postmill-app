@@ -6,6 +6,7 @@ import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-
 const fetchMock = vi.fn();
 const mutateMock = vi.fn();
 const toasterShow = vi.fn();
+let translationKeys: string[] = [];
 let brands: Brand[] = [];
 let brandError: (Error & { messageKey?: string; status?: number }) | undefined;
 let brandKitLimit = 1;
@@ -16,8 +17,10 @@ let selectLogo: ((item: { fileId: string }) => void) | undefined;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toasterShow }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, any>) =>
-    Object.entries(params || {}).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback),
+  useT: () => (key: string, fallback: string, params?: Record<string, any>) => {
+    translationKeys.push(key);
+    return Object.entries(params || {}).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback);
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
@@ -66,6 +69,7 @@ const renderStep = () => {
 describe('StepBrand', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    translationKeys = [];
     brands = [];
     brandError = undefined;
     brandKitLimit = 1;
@@ -115,6 +119,33 @@ describe('StepBrand', () => {
     renderStep();
     await act(async () => expect(await beforeContinue!()).toBe(true));
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a non-JSON body', () => Promise.reject(new Error('not json'))],
+    ['an empty body', () => Promise.resolve({})],
+    ['a message that is not a string', () => Promise.resolve({ message: 42 })],
+  ])('uses the save fallback when an update returns %s', async (_label, body) => {
+    brands = [existing];
+    renderStep();
+    fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'Renamed brand' } });
+    fetchMock.mockResolvedValueOnce({ ok: false, json: vi.fn(body) });
+
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(toasterShow).toHaveBeenCalledWith('Failed to save', 'warning');
+    expect(translationKeys).toContain('save_failed');
+    expect(translationKeys).not.toContain('brand_create_failed');
+  });
+
+  it('keeps the brand-specific create fallback when a new brand request fails without a message', async () => {
+    renderStep();
+    fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'New brand' } });
+    fetchMock.mockResolvedValueOnce({ ok: false, json: vi.fn().mockRejectedValue(new Error('not json')) });
+
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(toasterShow).toHaveBeenCalledWith('Failed to create brand', 'warning');
+    expect(translationKeys).toContain('brand_create_failed');
+    expect(translationKeys).not.toContain('create_failed');
   });
 
   it('blocks Continue when validation or saving fails', async () => {

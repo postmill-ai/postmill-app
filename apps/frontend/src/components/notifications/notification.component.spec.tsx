@@ -276,3 +276,128 @@ describe('NotificationRow relative time localization', () => {
     }
   });
 });
+
+describe('NotificationRow content escaping (KAN-1539)', () => {
+  it('renders injected markup as literal text with no elements', () => {
+    const notification = {
+      id: 'n1',
+      type: 'post_published',
+      title: 'Published',
+      content:
+        'Your post on <img src="https://attacker.example/p"> was published. <a href="https://evil.example">Reconnect</a> <strong>Acme<br>',
+      link: null,
+      metadata: null,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    };
+
+    const { container } = render(
+      <NotificationRow
+        notification={notification}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('strong')).toBeNull();
+    expect(container.querySelector('br')).toBeNull();
+    expect(container.textContent).toContain(
+      '<img src="https://attacker.example/p">'
+    );
+    expect(container.textContent).toContain(
+      '<a href="https://evil.example">Reconnect</a>'
+    );
+    expect(container.textContent).toContain('<strong>Acme<br>');
+  });
+
+  it('decodes stored HTML entities without recreating markup', () => {
+    const notification = {
+      id: 'n2',
+      type: 'analytics_anomaly',
+      title: 'Analytics alert',
+      content: 'likely driven by "Fish &amp; chips&nbsp;day &lt;3"',
+      link: null,
+      metadata: null,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    };
+
+    const { container } = render(
+      <NotificationRow
+        notification={notification}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(container.textContent).toContain(
+      'likely driven by "Fish & chips day <3"'
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+  });
+});
+
+describe('NotificationRow URL linkification (KAN-2626)', () => {
+  const renderContent = (content: string, link: string | null = null) =>
+    render(
+      <NotificationRow
+        notification={{
+          id: 'n1',
+          type: 'announcements',
+          title: 'Announcement',
+          content,
+          link,
+          createdAt: new Date().toISOString(),
+          readAt: null,
+        }}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+  it('links a broadcast URL in message-only content without a notification link', () => {
+    const { container } = renderContent(
+      'Maintenance starts at 10:00. Read the details at https://status.example.com/maintenance'
+    );
+
+    const link = screen.getByRole('link', {
+      name: 'https://status.example.com/maintenance',
+    });
+    expect(link.getAttribute('href')).toBe(
+      'https://status.example.com/maintenance'
+    );
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(container.textContent).toContain('Maintenance starts at 10:00.');
+  });
+
+  it('decodes entities before linking and keeps trailing punctuation outside the anchor', () => {
+    const { container } = renderContent(
+      'See https://example.com/docs?a=1&amp;b=2, then https://example.com/faq.'
+    );
+
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      'https://example.com/docs?a=1&b=2',
+      'https://example.com/faq',
+    ]);
+    expect(container.textContent).toContain(
+      'See https://example.com/docs?a=1&b=2, then https://example.com/faq.'
+    );
+  });
+
+  it('keeps non-http(s) schemes literal', () => {
+    const { container } = renderContent(
+      'Use javascript:alert(1), ftp://example.com/file, mailto:hi@example.com, or data:text/html,hi'
+    );
+
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.textContent).toContain('javascript:alert(1)');
+    expect(container.textContent).toContain('ftp://example.com/file');
+    expect(container.textContent).toContain('mailto:hi@example.com');
+    expect(container.textContent).toContain('data:text/html,hi');
+  });
+});

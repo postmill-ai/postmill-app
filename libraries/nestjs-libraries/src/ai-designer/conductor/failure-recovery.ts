@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { ProviderUpstreamError, redactError } from '@postmill-ai/provider-kernel';
 import {
   BudgetExceeded,
@@ -23,6 +23,7 @@ export type AiDesignerFailureKind =
   | 'guardrail'
   | 'budget'
   | 'quota'
+  | 'storage_quota'
   | 'auth'
   | 'rate_limit'
   | 'circuit_breaker'
@@ -37,6 +38,16 @@ const isCircuitBreaker = (err: unknown): boolean =>
   /circuit(?:\s+breaker)?\s+open/i.test(errorMessage(err)) ||
   (err instanceof ProviderUpstreamError &&
     /circuit(?:\s+breaker)?\s+open/i.test(err.detail));
+
+/**
+ * Hosted storage is a workspace billing limit, not an AI-provider failure.
+ * StorageService.assertWithinQuota throws HttpException(402) with this
+ * message when a delivery would cross the org's plan cap.
+ */
+const isHostedStorageLimit = (err: unknown): boolean =>
+  err instanceof HttpException &&
+  err.getStatus() === 402 &&
+  /hosted storage limit/i.test(errorMessage(err));
 
 export const aiDesignerFailureKind = (
   err: unknown
@@ -60,6 +71,8 @@ export const aiDesignerFailureKind = (
         return 'unknown';
     }
   }
+
+  if (isHostedStorageLimit(err)) return 'storage_quota';
 
   const message = errorMessage(err);
   if (/budget/i.test(message)) return 'budget';
@@ -110,6 +123,8 @@ export const aiDesignerFailureText = (err: unknown): string => {
       return 'The AI budget for this workspace is exhausted — an admin can raise it under Settings → AI.';
     case 'quota':
       return "The configured AI provider's quota or billing limit was reached. Update that provider account or select another provider in Settings, then try again.";
+    case 'storage_quota':
+      return "This workspace's hosted storage limit was reached. Buy a storage add-on or upgrade your plan, then try again.";
     case 'auth':
       return 'The configured AI provider rejected its credentials. An admin can update them in Settings, then you can try again.';
     case 'rate_limit':

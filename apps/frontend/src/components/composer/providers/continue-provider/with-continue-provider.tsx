@@ -93,7 +93,19 @@ export function withContinueProvider<TItem, TSelection>(
       );
     }
 
-    if (!loading && !resolvedData?.length) {
+    if (!loading && !filteredData.length) {
+      if (resolvedData?.length) {
+        return (
+          <div className="text-center flex flex-col justify-center items-center text-[18px] leading-[26px] h-[300px]">
+            <span>
+              {t(
+                'all_provider_accounts_already_connected',
+                'All available accounts are already connected.'
+              )}
+            </span>
+          </div>
+        );
+      }
       return (
         <div className="text-center flex flex-col justify-center items-center text-[18px] leading-[26px] h-[300px]">
           {emptyStateMessages.map((msg, index) => (

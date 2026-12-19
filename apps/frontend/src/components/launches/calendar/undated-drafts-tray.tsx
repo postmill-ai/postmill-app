@@ -48,11 +48,46 @@ const UndatedDraftChip: React.FC<{ post: CalendarPost }> = ({ post }) => {
 
 export const UndatedDraftsTray = () => {
   const t = useT();
-  const { undatedPosts, undatedLoading, undatedLimitReached } = useCalendar();
+  const {
+    undatedPosts,
+    undatedLoading,
+    undatedLimitReached,
+    undatedError,
+    reloadUndatedDrafts,
+  } = useCalendar();
 
   if (undatedLoading) {
     return (
       <div className="h-[76px] shrink-0 animate-pulse rounded-[12px] border border-newTableBorder bg-newBgColorInner" />
+    );
+  }
+  if (undatedError) {
+    return (
+      <section
+        role="alert"
+        aria-label={t('drafts_without_date_label', 'Drafts without a date')}
+        className="shrink-0 rounded-[12px] border border-dangerText/30 bg-dangerText/5 p-[12px]"
+      >
+        <div className="flex flex-col gap-[10px] sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-[2px]">
+            <h2 className="text-[14px] font-semibold text-dangerText">
+              {t(
+                'could_not_load_undated_drafts',
+                "Couldn't load undated drafts"
+              )}
+            </h2>
+            <p className="text-[12px] text-newTableText">
+              {t(
+                'retry_or_check_connection',
+                'Check your connection and retry'
+              )}
+            </p>
+          </div>
+          <Button secondary onClick={() => reloadUndatedDrafts()}>
+            {t('retry', 'Retry')}
+          </Button>
+        </div>
+      </section>
     );
   }
   if (!undatedPosts.length) return null;

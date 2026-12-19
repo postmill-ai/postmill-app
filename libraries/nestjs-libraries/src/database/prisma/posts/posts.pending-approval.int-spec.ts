@@ -10,6 +10,7 @@ describe('PostsRepository pending approval queries (integration)', () => {
   const orgId = 'pending-approval-org';
   const otherOrgId = 'pending-approval-other-org';
   const campaignId = 'pending-approval-campaign';
+  const deletedCampaignId = 'pending-approval-deleted-campaign';
   const liveIntegrationId = 'pending-approval-live-integration';
   const deletedIntegrationId = 'pending-approval-deleted-integration';
 
@@ -57,8 +58,16 @@ describe('PostsRepository pending approval queries (integration)', () => {
           { id: otherOrgId, name: 'Other org' },
         ],
       });
-      await prisma.campaign.create({
-        data: { id: campaignId, organizationId: orgId, name: 'Launch' },
+      await prisma.campaign.createMany({
+        data: [
+          { id: campaignId, organizationId: orgId, name: 'Launch' },
+          {
+            id: deletedCampaignId,
+            organizationId: orgId,
+            name: 'Deleted campaign',
+            deletedAt: new Date(),
+          },
+        ],
       });
       await prisma.integration.createMany({
         data: [
@@ -124,6 +133,16 @@ describe('PostsRepository pending approval queries (integration)', () => {
             approvalStatus: null,
             createdAt: new Date('2026-01-04T00:00:00.000Z'),
           },
+          // Excluded: detaching a campaign draft leaves a stale pending status;
+          // a non-campaign draft still has no approval flow.
+          {
+            ...base,
+            id: 'stale-pending-plain-draft',
+            campaignId: null,
+            integrationId: liveIntegrationId,
+            approvalStatus: 'pending',
+            createdAt: new Date('2026-01-04T01:00:00.000Z'),
+          },
           // Excluded: already decided.
           {
             ...base,
@@ -146,6 +165,24 @@ describe('PostsRepository pending approval queries (integration)', () => {
             integrationId: deletedIntegrationId,
             approvalStatus: 'pending',
             createdAt: new Date('2026-01-07T00:00:00.000Z'),
+          },
+          // Excluded: its campaign was soft-deleted, so /campaigns cannot
+          // list or action it.
+          {
+            ...base,
+            id: 'deleted-campaign-pending-draft',
+            campaignId: deletedCampaignId,
+            integrationId: liveIntegrationId,
+            approvalStatus: 'pending',
+            createdAt: new Date('2026-01-07T01:00:00.000Z'),
+          },
+          {
+            ...base,
+            id: 'deleted-campaign-unset-draft',
+            campaignId: deletedCampaignId,
+            integrationId: liveIntegrationId,
+            approvalStatus: null,
+            createdAt: new Date('2026-01-07T02:00:00.000Z'),
           },
         ],
       });

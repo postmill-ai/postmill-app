@@ -17,10 +17,12 @@ import {
   ProviderVersionRetiredError,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
   redactError,
 } from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
-import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
+import { BadBodyError, RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 
 // Where the org fixes a provider's key / plan, by kernel domain.
 const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
@@ -48,8 +50,58 @@ function sanitizeRefreshTokenMessage(message: string): string {
   return redactError(cleaned, 500);
 }
 
+// A provider's rejection is user-caused (bad content, missing permission on the
+// connected account), so it must never reach Sentry as an unhandled error. The
+// provider message is already the human-readable one selected by
+// `handleErrors`; never echo `BadBodyError.json` (raw upstream response) or
+// `body` (the outbound request) into the response.
+const BAD_BODY_FALLBACK_MESSAGE =
+  "The connected channel rejected the request. Check the content and the channel's permissions, then try again.";
+
+function sanitizeBadBodyMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return BAD_BODY_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
+const AMBIGUOUS_COMMENT_FALLBACK_MESSAGE =
+  'The channel may have posted the reply, but the response could not be confirmed. Check the channel before trying again.';
+
+function sanitizeAmbiguousCommentMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return AMBIGUOUS_COMMENT_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
+const RATE_LIMIT_FALLBACK_MESSAGE =
+  'The connected channel is rate-limiting requests. Wait a moment, then try again.';
+
+function sanitizeRateLimitMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return RATE_LIMIT_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
 @Catch(
+  BadBodyError,
   RefreshTokenError,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
   ProviderUpstreamError,
   ProviderVersionRetiredError,
   ProviderVersionDeprecatedForWriteError,
@@ -76,6 +128,21 @@ export class ProviderExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof RefreshTokenError) {
       this._refreshToken(exception, response);
+      return;
+    }
+
+    if (exception instanceof SocialCommentAmbiguousError) {
+      this._ambiguousComment(exception, response);
+      return;
+    }
+
+    if (exception instanceof BadBodyError) {
+      this._badBody(exception, response);
+      return;
+    }
+
+    if (exception instanceof SocialRateLimitError) {
+      this._rateLimit(exception, response);
       return;
     }
 
@@ -120,6 +187,44 @@ export class ProviderExceptionFilter implements ExceptionFilter {
       statusCode: HttpStatus.BAD_REQUEST,
       error: 'RefreshTokenError',
       message: sanitizeRefreshTokenMessage(exception.message),
+    });
+  }
+
+  // A provider rejected the request body (4xx from the platform: content
+  // invalid, permission missing on the connected account). 422 is a 4xx the
+  // frontend leaves alone, and it keeps this out of the Sentry backstop —
+  // these are user errors, not app bugs.
+  private _badBody(exception: BadBodyError, response: Response) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'BadBodyError',
+      message: sanitizeBadBodyMessage(exception.message),
+    });
+  }
+
+  // The comment write may have reached the provider but its outcome is
+  // unknown. 422 with check-before-retrying guidance keeps this a user-facing
+  // refusal (not a 500/Sentry app error) and matches the message the
+  // comment-reply idempotency layer replays for same-key retries.
+  private _ambiguousComment(
+    exception: SocialCommentAmbiguousError,
+    response: Response
+  ) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'SocialCommentAmbiguousError',
+      message: sanitizeAmbiguousCommentMessage(exception.message),
+    });
+  }
+
+  // A provider kept throttling after transport retries. 422 (not 429) keeps
+  // the frontend from misattributing it to Postmill's own request throttler,
+  // and matching it here keeps the deliberate provider refusal out of Sentry.
+  private _rateLimit(exception: SocialRateLimitError, response: Response) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'SocialRateLimitError',
+      message: sanitizeRateLimitMessage(exception.message),
     });
   }
 

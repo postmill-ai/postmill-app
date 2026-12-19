@@ -83,7 +83,7 @@ describe('AddProviderComponent Web3 initialization', () => {
     });
 
     renderComponent();
-    fireEvent.click(screen.getByText('Telegram'));
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }));
 
     await waitFor(() => expect(mock.openModal).toHaveBeenCalled());
     expect(openModalNonce()).toBe('state-123');
@@ -104,7 +104,7 @@ describe('AddProviderComponent Web3 initialization', () => {
     });
 
     renderComponent();
-    fireEvent.click(screen.getByText('Telegram'));
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }));
 
     await waitFor(() => expect(mock.toasterShow).toHaveBeenCalled());
     expect(mock.toasterShow).toHaveBeenCalledWith(expect.any(String), 'warning');

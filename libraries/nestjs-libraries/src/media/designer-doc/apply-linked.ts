@@ -423,6 +423,9 @@ export const VIDEO_CLIP_LOCAL_KEYS = new Set([
   // Same rule as keyframes: reveal state is timing-anchored animation, not
   // content — a variant keeps its own.
   'textReveal',
+  // A split continuation's elapsed caption time is timing-anchored too: copying
+  // it to a linked variant would shift that variant's captions.
+  'wordsOffsetMs',
   'beats',
 ]);
 

@@ -108,8 +108,12 @@ testing create a business and a personal sandbox account under **Sandbox → Acc
 `PAYPAL_ENV=sandbox`.
 
 What differs from Stripe: refund amounts are not reported per transaction by PayPal's subscription API, so the invoice list marks refunded transactions without an amount. PayPal has no customer portal (the buyer manages the agreement at
-paypal.com), no proration preview (PayPal prorates plan revisions itself), no coupons, and no
-add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
+paypal.com), no proration preview (PayPal does not prorate plan revisions; an approved revision
+takes effect at the next billing cycle, and Postmill keeps the paid tier and billing period until
+that renewal payment succeeds, then applies the approved tier and period together). Until the
+customer approves a revision in PayPal, Postmill stores the requested target only as an
+approval-pending marker: abandoning the approval page leaves the current plan and billing period
+unchanged. No coupons and no add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
 the paid-through date and a daily job (`payments-expire-canceled`) downgrades it after that; a
 cancelled PayPal subscription cannot be resumed — the customer subscribes again. PayPal webhooks
 can lag the approval redirect by a minute or two; the post-checkout page reconciles from the
@@ -242,6 +246,10 @@ Operational notes:
   admin-granted (manual) subscription, or with no subscription at all cannot purchase add-ons (the
   UI hides the section and the backend rejects the purchase) — they have no base Stripe
   subscription for add-on items to ride on, and no local row to hold the add-on capacity.
+- **Scheduled cancellation:** while `Subscription.cancelAt` is set the UI also hides the add-on
+  section and `POST /billing/addons` answers **409** — buying or changing an add-on clears the
+  scheduled cancellation on that Stripe item, so it would keep billing past the end date. Resume
+  the subscription to change add-ons again.
 
 ### Manual overrides
 
@@ -325,8 +333,9 @@ unpaid.
 ### Terminal cancellation
 
 `customer.subscription.deleted` downgrades the org to `STARTER` and prunes excess channels/team
-members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:70-76`, via
-`deleteMany`); the `deletedAt` column exists but is not used for cancellation.
+members. The `Subscription` row is **hard-deleted** (`deleteSubscriptionByCustomerId` in
+`subscription.repository.ts`, via `deleteMany`); the `deletedAt` column exists but is not used for
+cancellation.
 
 ### Plan changes
 
@@ -336,17 +345,53 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
   uses the lower amount, and apply the new limits at the next billing period (triggered by
   `invoice.payment_succeeded`).
 
+## Operator plan grants
+
+`POST /billing/add-subscription` is a super-admin/operator action that applies a plan without a
+vendor purchase. If the organization is still bound to a payment provider, the backend first
+cancels that live vendor subscription immediately, with no proration and no refund, then rebinds the
+organization to the manual plan. Any refund the customer is owed has to go through
+`POST /billing/refund-charges` **before** the grant: afterwards the org is bound to `manual`, so
+there is no customer ref and refunds answer `400 No payment customer found for this organization`.
+
+If the vendor cannot cancel — a provider that is no longer configured, or a failed vendor call —
+the grant is refused with an error asking the operator to cancel first. An App Store or Google Play
+subscription is billed by the store, so only the customer can cancel it in their store settings;
+the grant succeeds once it has expired. Auto-renew off still counts as live until then.
+
+If the vendor reports the subscription as already cancelled or absent — for example because a
+`customer.subscription.deleted` webhook was missed — the grant proceeds and overwrites the stale
+local row in place. No Starter teardown runs, so the grant does not prune channels or team members
+before reapplying the new tier. Vendor authentication and network failures are real errors, so they
+still refuse the grant. Organizations with no vendor binding are granted without any vendor call.
+A grant to an organization on a lifetime plan is refused with a 400: a lifetime plan cannot be replaced.
+
 ## Lifetime codes
 
-Operators can mint encrypted lifetime codes. `POST /billing/lifetime` accepts a code encrypted with
-`AuthService.fixedEncryption` (a `v2:` AES-256-GCM value, not a JWT), decrypts it with
-`AuthService.fixedDecryption`, and applies the `AGENCY` plan permanently (`isLifetime: true`). Mint
-codes out-of-band: encrypt a unique plaintext with `AuthService.fixedEncryption` in a script that runs
-with the backend's `ENCRYPTION_KEY` (or `JWT_SECRET` when `ENCRYPTION_KEY` is unset). A code encrypted
-under any other key is rejected. `CodesService.generateCodes(encryptedSeed)` mints a batch, but no
-route or CLI command calls it: it decrypts the seed and emits
-`AuthService.fixedEncryption('<seed>:<index>')` for indexes 0–9,999, one per line. A code can only be
-used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse.
+Operators can mint lifetime codes through the super-admin API. A code is an AES-256-GCM
+(`v2:`) value encrypted with the deployment key (`ENCRYPTION_KEY`, or a key derived from
+`JWT_SECRET`) — **not** a JWT — so the operator never handles the key directly.
+
+```
+POST /admin/lifetime-codes
+```
+
+The separate admin app authenticates as a super-admin and sends the JWT in the custom `auth`
+header. Body `{ "count": 1 }` is optional (`1`–`10000`, default `1`); the response is
+`{ "codes": ["v2:…"], "count": 1 }`. The route carries `SuperAdminGuard` and an explicit
+`isSuperAdmin` check, so a tenant org owner gets `403` and no code is minted. Treat the returned
+codes as bearer entitlements: they are not logged or stored at mint time.
+
+Redeem a code with `POST /billing/lifetime` and body `{ "code": "v2:…" }`. The handler decrypts it
+with `AuthService.fixedDecryption`, applies the `AGENCY` plan permanently (`isLifetime: true`), and
+records the decrypted plaintext in `UsedCodes` so the same code cannot be reused and in
+`RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
+the redeeming org (or its owner user) cannot free the code for a second redemption. `UsedCodes` is
+kept as a detached legacy-visible receipt (`orgId` becomes `NULL`) so v1.7.0 replicas still reject
+the code during a rolling upgrade, and an insert trigger mirrors legacy-written receipts into
+`RedeemedLifetimeCode` before detached rows can be cleaned up. Redemption is
+tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
+is operator-only.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
@@ -378,4 +423,4 @@ Every billing mutation requires the `billing:manage` RBAC permission. Billing-st
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.7.0
+> Verified against v2.0.0

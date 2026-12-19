@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { createReadStream } from 'fs';
-import { PrismaService } from '../prisma.service';
+import { unzipSync } from 'fflate';
+import { HttpException } from '@nestjs/common';
+import { PrismaRepository, PrismaService, PrismaTransaction } from '../prisma.service';
+import { FileRepository } from '../file/file.repository';
+import { StorageService } from '../storage/storage.service';
 import { createTestDatabase, getTestPrisma } from '../../../testing/test-db';
 import { EncryptionService } from '../../../encryption/encryption.service';
 import { OrgPortabilityRepository } from './org-portability.repository';
@@ -162,6 +166,18 @@ describe('organization portability across two deployments', () => {
           integrations: { connect: { id: integration.id } },
         },
       });
+      await source.templateStorePairing.create({
+        data: {
+          organizationId: sourceOrg.id,
+          storeOrigin: 'https://templates.example.test',
+          storeAccountId: 'store-account-1',
+          storeAccountName: 'Source Store Account',
+          scopes: 'profile:read templates:publish',
+          accessTokenEnc: encryption.encrypt('source-store-access-token'),
+          refreshTokenEnc: encryption.encrypt('source-store-refresh-token'),
+          accessTokenExpiresAt: new Date('2027-01-01T00:00:00.000Z'),
+        },
+      });
       const folder = await source.fileFolder.create({
         data: { organizationId: sourceOrg.id, name: 'Assets' },
       });
@@ -253,6 +269,57 @@ describe('organization portability across two deployments', () => {
           },
         },
       });
+      const sourceCampaign = await source.campaign.create({
+        data: { organizationId: sourceOrg.id, name: 'Portable campaign', createdById: sourceOwner.id },
+      });
+      const sourceNote = await source.campaignNote.create({
+        data: {
+          campaignId: sourceCampaign.id,
+          organizationId: sourceOrg.id,
+          createdById: sourceOwner.id,
+          content: '<p>Portable note</p>',
+        },
+      });
+      await source.campaignNoteReaction.createMany({
+        data: [
+          { noteId: sourceNote.id, userId: sourceOwner.id, emoji: '🎉' },
+          { noteId: sourceNote.id, userId: sourceMember.id, emoji: '🎉' },
+          { noteId: sourceNote.id, userId: sourceMember.id, emoji: '👍' },
+        ],
+      });
+      const sourceCommsConfig = await source.commsProviderConfig.create({
+        data: {
+          organizationId: sourceOrg.id,
+          identifier: 'slack',
+          webhookToken: 'source-comms-webhook-token',
+        },
+      });
+      await source.commsUserLink.createMany({
+        data: [
+          {
+            organizationId: sourceOrg.id,
+            configId: sourceCommsConfig.id,
+            userId: sourceOwner.id,
+            status: 'linked',
+            externalUserId: 'owner-chat-id',
+            categories: {},
+          },
+          {
+            organizationId: sourceOrg.id,
+            configId: sourceCommsConfig.id,
+            userId: sourceMember.id,
+            status: 'linked',
+            externalUserId: 'member-chat-id',
+            categories: {},
+          },
+        ],
+      });
+      await source.designerRecentOpen.createMany({
+        data: [
+          { organizationId: sourceOrg.id, userId: sourceOwner.id, designId: sourceDesign.id },
+          { organizationId: sourceOrg.id, userId: sourceMember.id, designId: sourceDesign.id },
+        ],
+      });
       const sourceShare = await source.designShare.create({
         data: {
           organizationId: sourceOrg.id,
@@ -326,6 +393,7 @@ describe('organization portability across two deployments', () => {
         sourceRepository,
         {
           resolveAdapterForFolder: async () => sourceAdapter,
+          resolveAdapterForFile: async () => ({ adapter: sourceAdapter, configId: null }),
           getLocalAdapterForOrg: async () => sourceAdapter,
         } as any,
         encryption,
@@ -346,16 +414,49 @@ describe('organization portability across two deployments', () => {
       expect(archive.toString('utf8')).not.toContain('access-token');
       expect(archive.toString('utf8')).not.toContain('client-secret');
       expect(readOrgArchiveManifest(completedExport.spoolPath).domains.TemplateStoreSubmission).toBeUndefined();
+      expect(Object.keys(unzipSync(archive))).not.toContain('domains/TemplateStorePairing.ndjson');
 
       process.env.ENCRYPTION_KEY = 'destination-encryption-key-with-32-bytes';
       process.env.JWT_SECRET = 'destination-jwt-secret';
       const destinationRepository = new OrgImportRepository(destination as unknown as PrismaService);
       const portabilityRepository = new OrgPortabilityRepository(destination as unknown as PrismaService);
       const destinationAdapter = localAdapter(destinationStorage);
+      let destinationAssetWrites = 0;
+      const countingDestinationAdapter = {
+        ...destinationAdapter,
+        writeFileStream: async (sourcePath: string, mime: string) => {
+          destinationAssetWrites++;
+          return destinationAdapter.writeFileStream(sourcePath, mime);
+        },
+      };
+      const quotaFileRepository = new FileRepository(
+        new PrismaRepository(destination as unknown as PrismaService),
+        new PrismaRepository(destination as unknown as PrismaService),
+        new PrismaTransaction(destination as unknown as PrismaService),
+      );
+      const quotaService = new StorageService(
+        { findMountedByOrg: async () => [] } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          getSubscriptionByOrganizationId: (organizationId: string) =>
+            destination.subscription.findFirst({ where: { organizationId, deletedAt: null } }),
+        } as any,
+        quotaFileRepository,
+      );
+      const destinationStorageService = {
+        withHostedStorageQuota: quotaService.withHostedStorageQuota.bind(quotaService),
+        lockHostedStorageQuotaInTransaction:
+          quotaService.lockHostedStorageQuotaInTransaction.bind(quotaService),
+        assertHostedStorageQuotaInTransaction:
+          quotaService.assertHostedStorageQuotaInTransaction.bind(quotaService),
+        getLocalAdapterForOrg: async () => countingDestinationAdapter,
+      };
       const importer = new OrgImportService(
         portabilityRepository,
         destinationRepository,
-        { getLocalAdapterForOrg: async () => destinationAdapter } as any,
+        destinationStorageService as any,
         encryption,
         designerDoc as any,
         organizations as any,
@@ -426,6 +527,7 @@ describe('organization portability across two deployments', () => {
       expect(encryption.decrypt(importedIntegration.token)).toBe('access-token');
       expect(encryption.decrypt(importedIntegration.refreshToken)).toBe('refresh-token');
       expect(encryption.decrypt(importedIntegration.customInstanceDetails)).toBe('{"instance":"private"}');
+      expect(await destination.templateStorePairing.count({ where: { organizationId: destinationOrg.id } })).toBe(0);
       const importedProvider = await destination.orgProviderConfiguration.findFirst({ where: { organizationId: destinationOrg.id } });
       expect(importedProvider.enabled).toBe(false);
       expect(encryption.decrypt(importedProvider.clientId)).toBe('client-id');
@@ -491,6 +593,20 @@ describe('organization portability across two deployments', () => {
       expect(importedCalendarShare.approvalsEnabled).toBe(true);
       expect(await destination.calendarShare.findUnique({ where: { id: existingCalendarShare.id } }))
         .toMatchObject({ token: sourceCalendarShare.token, enabled: true });
+      expect(await destination.campaignNoteReaction.count({
+        where: { note: { organizationId: destinationOrg.id } },
+      })).toBe(2);
+      const importedRecentOpens = await destination.designerRecentOpen.findMany({
+        where: { organizationId: destinationOrg.id },
+      });
+      expect(importedRecentOpens).toHaveLength(1);
+      expect(importedRecentOpens[0]).toMatchObject({
+        userId: destinationOwner.id,
+        designId: importedDesign.id,
+      });
+      expect(await destination.commsUserLink.count({
+        where: { organizationId: destinationOrg.id },
+      })).toBe(0);
       const importedJob = await destinationRepository.getJob(upload.id);
       expect(importedJob.status).toBe('completed');
       expect(importedJob.archiveKeyCiphertext).toBeNull();
@@ -507,6 +623,18 @@ describe('organization portability across two deployments', () => {
         targetUserIds: [destinationOwner.id],
         channels: { email: false, push: false, inApp: true },
         metadata: { orgImportJobId: upload.id, outcome: 'completed' },
+      }));
+      expect(importedJob.progress.collapsedRows).toEqual({
+        CampaignNoteReaction: 1,
+        DesignerRecentOpen: 1,
+      });
+      expect(importedJob.progress.skippedRows).toEqual({ CommsUserLink: 2 });
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'org.import.completed',
+        metadata: expect.objectContaining({
+          collapsedRows: { CampaignNoteReaction: 1, DesignerRecentOpen: 1 },
+          skippedRows: { CommsUserLink: 2 },
+        }),
       }));
 
       await importer.processImport(upload.id);
@@ -679,6 +807,128 @@ describe('organization portability across two deployments', () => {
       expect(membership.roleId).toBe(memberRole.id);
       expect((await destination.organization.findUnique({ where: { id: membershipOrg.id } })).setupCompletedAt).toBeNull();
       expect(await destination.integration.count({ where: { organizationId: membershipOrg.id } })).toBe(0);
+
+      // Hosted storage quota: an import within the STARTER cap succeeds.
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const quotaOkOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota OK',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaOkOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      const quotaOkUpload = await importer.createUpload(quotaOkOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, passphrase);
+      await importer.processImport(quotaOkUpload.id);
+      const writesBeforeOk = destinationAssetWrites;
+      await importer.commitImport(quotaOkOrg.id, destinationOwner.id, quotaOkUpload.id, passphrase);
+      await importer.processImport(quotaOkUpload.id);
+      expect((await destinationRepository.getJob(quotaOkUpload.id)).status).toBe('completed');
+      expect(await destination.file.count({ where: { organizationId: quotaOkOrg.id } })).toBe(1);
+      expect(destinationAssetWrites).toBeGreaterThan(writesBeforeOk);
+
+      // Hosted storage quota: an over-cap import fails with 402 before staging.
+      const quotaOverOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota Over',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaOverOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      await destination.subscription.create({
+        data: {
+          organizationId: quotaOverOrg.id,
+          subscriptionTier: 'STARTER',
+          totalChannels: 1,
+          limitOverrides: { storage_gb: 0 },
+        },
+      });
+      const quotaOverUpload = await importer.createUpload(quotaOverOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, passphrase);
+      await importer.processImport(quotaOverUpload.id);
+      const writesBeforeOver = destinationAssetWrites;
+      let quotaError: unknown;
+      try {
+        await importer.commitImport(quotaOverOrg.id, destinationOwner.id, quotaOverUpload.id, passphrase);
+      } catch (error) {
+        quotaError = error;
+      }
+      expect(quotaError).toBeInstanceOf(HttpException);
+      expect((quotaError as HttpException).getStatus()).toBe(402);
+      expect(destinationAssetWrites).toBe(writesBeforeOver);
+      const quotaOverJob = await destinationRepository.getJob(quotaOverUpload.id);
+      expect(quotaOverJob.status).toBe('ready');
+      expect(quotaOverJob.error).toBeNull();
+      expect(await destination.file.count({ where: { organizationId: quotaOverOrg.id } })).toBe(0);
+
+      // Hosted storage quota: a cap change while assets are staged is caught by
+      // the authoritative check inside the row-insert transaction, the import
+      // rolls back, and the staged files are removed.
+      const quotaCommitOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota Commit Recheck',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaCommitOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      await destination.subscription.create({
+        data: {
+          organizationId: quotaCommitOrg.id,
+          subscriptionTier: 'STARTER',
+          totalChannels: 1,
+          limitOverrides: { storage_gb: 1 },
+        },
+      });
+      const quotaCommitUpload = await importer.createUpload(quotaCommitOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, passphrase);
+      await importer.processImport(quotaCommitUpload.id);
+      await importer.commitImport(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, passphrase);
+      const originalStageForQuota = (importer as any)._stageAssets;
+      let stagedQuotaPaths: string[] = [];
+      const stageQuotaChange = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        const result = await originalStageForQuota.apply(this, args);
+        stagedQuotaPaths = Object.values(result).map((stage: any) => stage.path);
+        await destination.subscription.updateMany({
+          where: { organizationId: quotaCommitOrg.id },
+          data: { limitOverrides: { storage_gb: 0 } },
+        });
+        return result;
+      });
+      await importer.processImport(quotaCommitUpload.id);
+      stageQuotaChange.mockRestore();
+
+      const quotaCommitJob = await destinationRepository.getJob(quotaCommitUpload.id);
+      expect(quotaCommitJob.status).toBe('failed');
+      expect(quotaCommitJob.error).toContain('exceeds the hosted storage limit');
+      expect(await destination.file.count({ where: { organizationId: quotaCommitOrg.id } })).toBe(0);
+      expect(stagedQuotaPaths.length).toBeGreaterThan(0);
+      for (const stagedPath of stagedQuotaPaths) expect(existsSync(stagedPath)).toBe(false);
+      if (previous.STRIPE_PUBLISHABLE_KEY === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+      else process.env.STRIPE_PUBLISHABLE_KEY = previous.STRIPE_PUBLISHABLE_KEY;
     } finally {
       process.env = previous;
       await source.$disconnect();

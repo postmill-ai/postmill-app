@@ -1,8 +1,28 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import i18next from 'i18next';
 import { dayjsForLanguage } from '../../dashboard/dayjs-locale';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const i18next = (await import('i18next')).default;
+  const de = (
+    await import(
+      '../../../../../../libraries/react-shared-libraries/src/translation/locales/de/translation.json'
+    )
+  ).default as Record<string, string>;
+  return {
+    useT:
+      () =>
+      (k: string, d: string, vars?: Record<string, unknown>) => {
+        const template =
+          i18next.resolvedLanguage === 'de' && de[k] ? de[k] : d;
+        return vars
+          ? template.replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars[key]))
+          : template;
+      },
+  };
+});
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -85,7 +105,7 @@ describe('LineChart', () => {
     const [comparison, main] = config.data.datasets;
     expect(comparison.label).toBe('Previous period');
     expect(comparison.data).toEqual([1, 2, 3, null]);
-    expect(main.label).toBe('Current period');
+    expect(main.label).toBe('This period');
     expect(main.data).toEqual([null, 20, null, 40]);
     // Chart.js default (spanGaps unset = false) breaks lines at nulls instead
     // of drawing misleading bridges.
@@ -112,6 +132,40 @@ describe('LineChart', () => {
         parsed: { y: 20 },
       })
     ).toBe('Rival Co: 20');
+  });
+
+  it('uses caller-provided account labels for comparison table headers', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+        seriesLabel="You"
+        comparisonLabel="Rival Co"
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'You' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Rival Co' })).toBeTruthy();
+  });
+
+  it('localizes default comparison labels in datasets and table headers', () => {
+    i18next.resolvedLanguage = 'de';
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+      />
+    );
+
+    const config = lastConfig();
+    expect(config.data.datasets[0].label).toBe('Vorheriger Zeitraum');
+    expect(config.data.datasets[1].label).toBe('Aktueller Zeitraum');
+    expect(
+      screen.getByRole('columnheader', { name: 'Aktueller Zeitraum' })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('columnheader', { name: 'Vorheriger Zeitraum' })
+    ).toBeTruthy();
   });
 
   it('renders the watched line when the own series is empty (watchlist case)', () => {
@@ -232,19 +286,21 @@ describe('LineChart', () => {
     );
   });
 
-  it('refreshes default tick labels when the UI language changes', () => {
+  it('updates the preserved chart and default tick labels when the UI language changes', () => {
     const series = [{ date: '2026-06-01', value: 1 }];
     render(<LineChart series={series} />);
+    const chart = instances[0];
 
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
 
     act(() => {
       i18next.resolvedLanguage = 'ru';
       i18next.emit('languageChanged', 'ru');
     });
 
-    expect(instances).toHaveLength(2);
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
+    expect(instances).toHaveLength(1);
+    expect(chart.update).toHaveBeenCalledTimes(1);
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
   });
 
   it('forces integer ticks for count metrics', () => {
@@ -286,5 +342,116 @@ describe('LineChart', () => {
     expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
       'Dec 9, 2026'
     );
+  });
+
+  it('exposes the plotted values in an accessible table', () => {
+    const { container } = render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+      />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Line chart with 2 data points');
+    expect(screen.getByRole('table', { name: 'Line chart data by date' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 1, 2026' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 2, 2026' })).toBeTruthy();
+  });
+
+  it('overlays the opened table inside the plot area instead of growing the box', () => {
+    const { container } = render(
+      <LineChart series={[{ date: '2026-06-01', value: 1 }]} />
+    );
+
+    const plot = container.querySelector('canvas')?.parentElement as HTMLElement;
+    const panel = screen.getByRole('table', { name: 'Line chart data by date' })
+      .parentElement as HTMLElement;
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+
+    expect(panel.className).toContain('sr-only');
+    expect(plot.contains(toggle)).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(panel.className).toContain('absolute inset-0');
+    expect(plot.contains(panel)).toBe(true);
+  });
+
+  it('labels table rows with the tooltip formatter when one is given', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={(date, compact) => `${compact ? 'compact' : 'wide'}:${date}`}
+        formatTooltipDate={(date) => `tooltip:${date}`}
+      />
+    );
+
+    expect(screen.getByRole('rowheader', { name: 'tooltip:2026-12-09' })).toBeTruthy();
+  });
+
+  it('tabulates both periods when a comparison series is present', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 2 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 1 }]}
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'This period' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Previous period' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
+  });
+
+  it('keeps the disclosure before the table actions in DOM order', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 1 }]}
+        onPointClick={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(
+      toggle.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(action.tabIndex).toBe(0);
+  });
+
+  it('opens the data table and drills into a point from its row action', () => {
+    const onPointClick = vi.fn();
+    render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+        onPointClick={onPointClick}
+      />
+    );
+
+    // The action is in the accessibility tree but is not an invisible tab stop
+    // while the table is visually hidden.
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(action.tabIndex).toBe(-1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View data table' }));
+    expect(action.tabIndex).toBe(0);
+
+    // Enter/Space on a native button dispatches a click; jsdom does not
+    // synthesise that default action, so dispatch the click it represents.
+    action.focus();
+    fireEvent.click(action);
+    expect(onPointClick).toHaveBeenCalledWith('2026-06-01');
   });
 });

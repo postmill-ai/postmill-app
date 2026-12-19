@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
@@ -80,9 +80,29 @@ vi.mock('@postmill-ai/nestjs-libraries/feature-flags', () => ({
   },
 }));
 
+const mockGetEffectivePermissions = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service', () => ({
+  RolesService: class {
+    getEffectivePermissions = mockGetEffectivePermissions;
+  },
+}));
+
 vi.mock('@ag-ui/mastra', () => ({
   MastraAgent: {
     getLocalAgents: vi.fn().mockReturnValue({}),
+  },
+}));
+
+const mockClaimUiPending = vi.fn();
+const mockCompleteUiPending = vi.fn();
+const mockFailUiPending = vi.fn();
+const mockExecuteConfirmed = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate', () => ({
+  CommsConfirmationGate: class {
+    claimUiPending = mockClaimUiPending;
+    completeUiPending = mockCompleteUiPending;
+    failUiPending = mockFailUiPending;
+    executeConfirmed = mockExecuteConfirmed;
   },
 }));
 
@@ -94,7 +114,12 @@ vi.mock('@mastra/core/di', () => ({
   },
 }));
 
-import { CopilotController } from './copilot.controller';
+import {
+  CONFIRMATION_EXECUTING_CODE,
+  CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+  CONFIRMATION_OUTCOME_FAILED_CODE,
+  CopilotController,
+} from './copilot.controller';
 import {
   copilotRuntimeNodeHttpEndpoint,
   copilotRuntimeNestEndpoint,
@@ -102,6 +127,8 @@ import {
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
 import { RequestContext } from '@mastra/core/di';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
@@ -114,12 +141,24 @@ describe('CopilotController', () => {
     vi.clearAllMocks();
     mockResolveConfigForScope.mockResolvedValue(null);
     mockGovernedLanguageModel.mockResolvedValue(mockLanguageModel);
+    mockGetEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
+    });
 
     mastraService = new (MastraService as any)();
     aiModelProvider = new (AIModelProvider as any)();
 
     const featureFlagsService = new (FeatureFlagsService as any)();
-    controller = new CopilotController(mastraService, aiModelProvider, featureFlagsService);
+    const rolesService = new (RolesService as any)();
+    const confirmationGate = new (CommsConfirmationGate as any)();
+    controller = new CopilotController(
+      mastraService,
+      aiModelProvider,
+      featureFlagsService,
+      rolesService,
+      confirmationGate,
+    );
   });
 
   describe('/chat endpoint', () => {
@@ -268,8 +307,15 @@ describe('CopilotController', () => {
 
       const orgCall = setSpy.mock.calls.find((c) => c[0] === 'organization');
       const userCall = setSpy.mock.calls.find((c) => c[0] === 'user');
+      const accessCall = setSpy.mock.calls.find((c) => c[0] === 'access');
       expect(orgCall?.[1]).toBe(JSON.stringify(org));
       expect(userCall?.[1]).toBe(JSON.stringify({ id: user.id }));
+      expect(JSON.parse(accessCall?.[1] as string)).toEqual({
+        mode: 'user',
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
+      });
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith(org.id, user.id);
       setSpy.mockRestore();
     });
 
@@ -301,6 +347,354 @@ describe('CopilotController', () => {
       const keys = setSpy.mock.calls.map((c) => c[0]).sort();
       expect(keys).toEqual(['access', 'organization', 'ui', 'user']);
       setSpy.mockRestore();
+    });
+
+    it('rejects a non-member before building the agent with no resolved role', async () => {
+      mockResolveConfigForScope.mockResolvedValue({
+        adapter: mockOpenaiAdapter,
+        modelId: 'gpt-5.2',
+        creds: { apiKey: 'sk-agent-test' },
+        providerId: 'openai',
+      });
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      const req = { body: {}, headers: {} } as any;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+
+      await expect(
+        controller.agent(req, res, { id: 'org-no-member' } as any, { id: 'user-no-member' } as any),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      expect(copilotRuntimeNestEndpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets a platform super-admin through without an org role, like OrgRbacGuard', async () => {
+      mockResolveConfigForScope.mockResolvedValue({
+        adapter: mockOpenaiAdapter,
+        modelId: 'gpt-5.2',
+        creds: { apiKey: 'sk-agent-test' },
+        providerId: 'openai',
+      });
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      const req = { body: {}, headers: {} } as any;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+      const setSpy = vi.spyOn(RequestContext.prototype, 'set');
+
+      await controller.agent(
+        req,
+        res,
+        { id: 'org-super' } as any,
+        { id: 'user-super', isSuperAdmin: true } as any,
+      );
+
+      const access = setSpy.mock.calls.find((c) => c[0] === 'access');
+      expect(JSON.parse(access?.[1] as string)).toMatchObject({
+        mode: 'user',
+        role: 'super-admin',
+        superAdmin: true,
+        permissions: [],
+      });
+      expect(mockGetEffectivePermissions).not.toHaveBeenCalled();
+      setSpy.mockRestore();
+    });
+  });
+
+  describe('/confirmations/:id endpoint', () => {
+    const org = { id: 'org-1' } as any;
+    const user = { id: 'user-1' } as any;
+    const pending = {
+      confirmationId: 'abcdef123456',
+      toolId: 'deletePost',
+      args: { group: 'g-1' },
+      orgId: 'org-1',
+      userId: 'user-1',
+      summary: 'Delete post group g-1',
+      expiresAt: Date.now() + 60_000,
+    };
+
+    const claimedNew = () => ({ state: 'new' as const, pending });
+
+    beforeEach(() => {
+      mockClaimUiPending.mockReset();
+      mockCompleteUiPending.mockReset();
+      mockFailUiPending.mockReset();
+      mockExecuteConfirmed.mockReset();
+    });
+
+    it('claims the parked action and re-runs it with ui=false under the user identity', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      let captured: any;
+      mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
+        captured = rc;
+        return { success: true, group: 'g-1' };
+      });
+
+      const result = await controller.confirmAgentAction(
+        org,
+        user,
+        pending.confirmationId,
+        'idem-key-1',
+      );
+
+      expect(result).toEqual({ success: true, group: 'g-1' });
+      expect(mockClaimUiPending).toHaveBeenCalledWith(
+        pending.confirmationId,
+        'org-1',
+        'user-1',
+        'idem-key-1',
+      );
+      expect(mockCompleteUiPending).toHaveBeenCalledWith(
+        pending,
+        { success: true, group: 'g-1' },
+        'idem-key-1',
+      );
+      expect(captured.get('ui')).toBe('false');
+      // KAN-1159 (#1617) requires the re-run to carry the current effective
+      // RBAC snapshot, not just `mode: user`, or every approval is denied.
+      expect(JSON.parse(captured.get('access'))).toEqual({
+        mode: 'user',
+        confirmed: pending.confirmationId,
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
+      });
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(JSON.parse(captured.get('user'))).toEqual({ id: 'user-1' });
+    });
+
+    it('replays a completed outcome without executing the tool again', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'completed',
+        result: { designId: 'design-1', fileId: 'file-1' },
+      });
+
+      await expect(
+        controller.confirmAgentAction(
+          org,
+          user,
+          pending.confirmationId,
+          'idem-key-1',
+        ),
+      ).resolves.toEqual({ designId: 'design-1', fileId: 'file-1' });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
+    });
+
+    it('replays a persisted failure with the same status and message', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 400, message: 'Monthly post limit reached' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'Monthly post limit reached',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Monthly post limit reached',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('replays a persisted 502 tool failure with confirmation_outcome_failed', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 502, message: 'Could not download the file' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Could not download the file',
+        response: {
+          statusCode: 502,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Could not download the file',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('replays a persisted 409 tool failure with confirmation_outcome_failed', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 409, message: 'Content pack is busy' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        message: 'Content pack is busy',
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Content pack is busy',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('409s with confirmation_executing while another approval of the same confirmation is executing', async () => {
+      mockClaimUiPending.mockResolvedValue({ state: 'executing' });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_EXECUTING_CODE,
+          message: 'This action is already being processed. Please try again.',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('409s with a stable machine code when the confirmation was used with a different idempotency key', async () => {
+      mockClaimUiPending.mockResolvedValue({ state: 'conflict' });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+          message: 'Confirmation was already used with a different idempotency key',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('forbids a member who no longer resolves effective permissions without claiming the record', async () => {
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      expect(mockClaimUiPending).not.toHaveBeenCalled();
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('gives a super-admin the bypass snapshot', async () => {
+      const superAdmin = { id: 'user-1', isSuperAdmin: true } as any;
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      let captured: any;
+      mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
+        captured = rc;
+        return { success: true };
+      });
+
+      await controller.confirmAgentAction(org, superAdmin, pending.confirmationId);
+
+      expect(mockGetEffectivePermissions).not.toHaveBeenCalled();
+      expect(JSON.parse(captured.get('access'))).toMatchObject({
+        mode: 'user',
+        role: 'super-admin',
+        permissions: [],
+        superAdmin: true,
+      });
+    });
+
+    it('404s when the confirmation is unknown, expired, or owned by someone else', async () => {
+      mockClaimUiPending.mockResolvedValue({ state: 'missing' });
+      await expect(
+        controller.confirmAgentAction(org, user, 'abcdef123456'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed confirmation id without touching Redis', async () => {
+      await expect(
+        controller.confirmAgentAction(org, user, '../nope'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(mockClaimUiPending).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a model-facing tool error as a 400 and persists it for replay', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      mockExecuteConfirmed.mockResolvedValue({
+        errors: 'Monthly post limit reached for this plan',
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'Monthly post limit reached for this plan',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Monthly post limit reached for this plan',
+        },
+      });
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        {
+          statusCode: HttpStatus.BAD_REQUEST,
+          message: 'Monthly post limit reached for this plan',
+        },
+        undefined,
+      );
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
+    });
+
+    it('maps an unexpected tool failure to a 400, persists it, and not a bare 500', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      mockExecuteConfirmed.mockRejectedValue(new Error('channel disconnected'));
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'channel disconnected',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'channel disconnected',
+        },
+      });
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        { statusCode: HttpStatus.BAD_REQUEST, message: 'channel disconnected' },
+        undefined,
+      );
+    });
+
+    it('persists and returns confirmation_outcome_failed for a tool HttpException 502', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      mockExecuteConfirmed.mockRejectedValue(
+        new HttpException('Could not download the file', 502),
+      );
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Could not download the file',
+        response: {
+          statusCode: 502,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Could not download the file',
+        },
+      });
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        { statusCode: 502, message: 'Could not download the file' },
+        undefined,
+      );
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
+    });
+
+    it('keeps the 502 status and message when replaying a failed 502 outcome', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 502, message: 'Could not download the file' },
+      });
+      const err: any = await controller
+        .confirmAgentAction(org, user, pending.confirmationId)
+        .catch((e) => e);
+      expect(err.getStatus()).toBe(502);
+      expect(err.message).toBe('Could not download the file');
+      expect(err.getResponse()).toEqual({
+        statusCode: 502,
+        code: CONFIRMATION_OUTCOME_FAILED_CODE,
+        message: 'Could not download the file',
+      });
     });
   });
 

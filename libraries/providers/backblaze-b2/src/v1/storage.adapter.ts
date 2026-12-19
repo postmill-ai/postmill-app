@@ -14,8 +14,6 @@ export const backblazeb2StorageModule = makeS3StorageModule({
     accessKeyId: 'keyId',
     secretAccessKey: 'applicationKey',
   },
-  resolveEndpoint: (region, endpoint) =>
-    endpoint || `https://s3.${region}.backblazeb2.com`,
 });
 
 backblazeb2StorageModule.metadata = providerMetadata;

@@ -3,11 +3,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EmailAdapterRegistry } from '@postmill-ai/nestjs-libraries/emails/email-adapter.registry';
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import type { EmailSendResult } from '@postmill-ai/nestjs-libraries/emails/email-adapter.interface';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { timer } from '@postmill-ai/helpers/utils/timer';
+
+export type EmailEnqueueResult =
+  | { status: 'queued' }
+  | { status: 'skipped'; reason: string };
 
 @Injectable()
 export class EmailService {
@@ -18,9 +23,32 @@ export class EmailService {
     private _emailLogService: EmailLogService,
   ) {}
 
+  /**
+   * True only when the complete delivery path is available: a configured
+   * adapter, a sender identity, and the Inngest queue. Callers use this to
+   * decide whether email-dependent flows (notably LOCAL account activation)
+   * can rely on mail actually being sent. Unset/unknown EMAIL_PROVIDER,
+   * missing EMAIL_FROM_* or a disabled Inngest queue all mean "email is off".
+   */
   hasProvider() {
+    return this._deliveryUnavailableReason() === null;
+  }
+
+  private _deliveryUnavailableReason(): string | null {
     const adapter = this._registry.getActiveAdapter();
-    return adapter.name !== 'empty' && adapter.isConfigured();
+    if (adapter.name === 'empty' || !adapter.isConfigured()) {
+      return 'email provider is not configured';
+    }
+
+    if (!process.env.EMAIL_FROM_ADDRESS || !process.env.EMAIL_FROM_NAME) {
+      return 'EMAIL_FROM_ADDRESS / EMAIL_FROM_NAME are not set';
+    }
+
+    if (!isInngestEnabled()) {
+      return 'Inngest is disabled';
+    }
+
+    return null;
   }
 
   async sendEmail(
@@ -29,10 +57,14 @@ export class EmailService {
     html: string,
     addTo: 'top' | 'bottom',
     replyTo?: string,
-  ) {
-    if (!isInngestEnabled()) {
-      this._logger.debug('Skipping email/send event — Inngest is disabled');
-      return undefined;
+    // Callers that own a durable batch can pass a stable id so retries are
+    // deduplicated even after the default minute bucket changes.
+    eventId?: string,
+  ): Promise<EmailEnqueueResult> {
+    const unavailableReason = this._deliveryUnavailableReason();
+    if (unavailableReason) {
+      this._logger.debug(`Skipping email/send event — ${unavailableReason}`);
+      return { status: 'skipped', reason: unavailableReason };
     }
 
     // D3: deterministic id so a retried enqueue is deduplicated at the event
@@ -47,11 +79,13 @@ export class EmailService {
       .digest('hex')
       .slice(0, 32);
 
-    return inngest.send({
-      id: `email_${digest}_${bucket}`,
+    await inngest.send({
+      id: eventId ?? `email_${digest}_${bucket}`,
       name: 'email/send',
       data: { to, subject, html, replyTo, addTo },
     });
+
+    return { status: 'queued' };
   }
 
   async sendEmailSync(
@@ -109,7 +143,7 @@ export class EmailService {
                 margin-bottom: 1.5rem;
                 text-align: left;
                 color: #1f2937;
-            ">${subject}</h1>
+            ">${escapeHtml(subject)}</h1>
             
             <div style="
                 margin-bottom: 2rem;
@@ -219,30 +253,36 @@ export class EmailService {
     // markSent would otherwise re-deliver an email the provider already
     // accepted. Keep the write retryable and record the provider id so a
     // permanently failed update can still be reconciled.
-    await this._markSentWithRetry(
+    // A missing provider message id is stored as NULL rather than a synthetic
+    // sentinel so separate deliveries to the same recipient cannot collide on
+    // the unique delivery identity.
+    const marked = await this._markSentWithRetry(
       log.id,
-      result?.providerMessageId ?? 'no-id',
+      result?.providerMessageId ?? null,
       log.organizationId ?? null,
     );
-    return { status: 'sent', logId: log.id };
+    return { status: 'sent', logId: marked?.id ?? log.id };
   }
 
   private async _markSentWithRetry(
     logId: string,
-    providerMessageId: string,
+    providerMessageId: string | null,
     organizationId: string | null,
-  ): Promise<void> {
+  ): Promise<{ id: string } | undefined> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await this._emailLogService.markSent(logId, providerMessageId, organizationId);
-        return;
+        return await this._emailLogService.markSent(
+          logId,
+          providerMessageId,
+          organizationId,
+        );
       } catch (err) {
         const errorMsg = (err as Error)?.message || 'Unknown error';
         if (attempt === 2) {
           this._logger.error(
-            `Email ${providerMessageId} was accepted by the provider, but delivery log ${logId} could not be updated after 3 attempts: ${errorMsg}. Do not re-send; reconcile the log from the provider message id.`,
+            `Email ${providerMessageId ?? '(no provider id)'} was accepted by the provider, but delivery log ${logId} could not be updated after 3 attempts: ${errorMsg}. Do not re-send; reconcile the log from the provider message id.`,
           );
-          return;
+          return undefined;
         }
         this._logger.warn(
           `Delivery log ${logId} update failed (attempt ${attempt + 1}/3): ${errorMsg}`,

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { AiDesignerConductorService } from './ai-designer-conductor.service';
 import {
@@ -31,6 +32,19 @@ describe('AI Designer sanitized failure recovery', () => {
     expect(aiDesignerFailureText(error)).toContain(text);
     expect(aiDesignerFailureText(error)).not.toContain('sk-live-secret');
     expect(aiDesignerFailureText(error)).not.toContain('secret upstream response');
+  });
+
+  it('classifies the hosted storage 402 as a workspace storage limit, not an AI quota', () => {
+    const error = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402
+    );
+
+    expect(aiDesignerFailureKind(error)).toBe('storage_quota');
+    expect(aiDesignerFailureText(error)).toContain('hosted storage limit');
+    expect(aiDesignerFailureText(error)).toContain('storage add-on');
+    expect(aiDesignerFailureText(error)).not.toContain('AI provider');
+    expect(aiDesignerFailureLog(error)).toContain('kind=storage_quota');
   });
 
   it('recognizes the typed circuit-breaker detail as a temporary pause', () => {

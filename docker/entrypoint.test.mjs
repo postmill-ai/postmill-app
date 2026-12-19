@@ -11,7 +11,7 @@ const entrypoint = readFileSync(
   'utf8',
 );
 const substitution = entrypoint
-  .split('\nmkdir -p /tmp/nginx')[0]
+  .split('\n# --- Apply committed migrations')[0]
   .replace('NEXT_DIR=/app/apps/frontend/.next', 'NEXT_DIR="$TEST_NEXT_DIR"');
 const placeholderUrl = 'https://backend-url-not-set.postmill.invalid/api';
 const placeholderOrigin = 'https://backend-url-not-set.postmill.invalid';

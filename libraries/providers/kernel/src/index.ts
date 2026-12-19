@@ -1,3 +1,4 @@
+export * from './redact';
 export * from './identity';
 export * from './manifest';
 export * from './verification';
@@ -24,6 +25,7 @@ export * from './domains/social-base';
 export * from './domains/social-provider';
 export * from './domains/social-capabilities';
 export * from './domains/social-delete';
+export * from './domains/social-legacy-comments';
 export * from './domains/social-make-id';
 export * from './domains/social-tool-decorator';
 export * from './domains/social-rules-decorator';

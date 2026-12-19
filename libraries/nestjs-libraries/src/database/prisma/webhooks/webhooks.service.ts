@@ -3,6 +3,7 @@ import { WebhooksRepository } from '@postmill-ai/nestjs-libraries/database/prism
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { WebhooksDto } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { redactSecrets, redactSecretsDeep } from '@postmill-ai/provider-kernel';
 import {
   SUPPORTED_WEBHOOK_EVENTS,
   WebhookEventType,
@@ -59,16 +60,24 @@ export class WebhooksService {
 
     if (!webhooks.length) return;
 
+    // Redact before serializing so an embedded provider error (e.g. a timeout
+    // message containing an access token) never leaves the instance.
+    const safePayload = redactSecretsDeep(payload);
+
     await Promise.allSettled(
       webhooks.map(async (webhook) => {
         try {
           await safeFetch(webhook.url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ event: eventType, ...payload }),
+            body: JSON.stringify({ event: eventType, ...safePayload }),
           });
         } catch (err) {
-          this._logger.warn(`Webhook dispatch failed for ${webhook.url}: ${(err as Error)?.message}`);
+          this._logger.warn(
+            `Webhook dispatch failed for ${redactSecrets(webhook.url)}: ${redactSecrets(
+              (err as Error)?.message || ''
+            )}`
+          );
         }
       })
     );

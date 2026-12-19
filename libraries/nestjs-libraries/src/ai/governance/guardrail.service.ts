@@ -263,7 +263,11 @@ export class GuardrailService {
   /**
    * All guardrails are regex-pattern-based checks — they do not invoke LLM calls,
    * so no budget pre-flight (cost cap) is applied. The budget config passed to
-   * ChainBuilder only controls pressure-skipping and latency limits.
+   * ChainBuilder only controls pressure-skipping and latency limits. Since
+   * @reaatech/guardrail-chain 0.1.1 the chain charges measured wall-clock
+   * latency per guardrail (and across input/output phases of `execute()`) and
+   * honours `skipSlowGuardrailsUnderPressure: false`; the default 500ms budget
+   * keeps these sub-millisecond regex checks scheduled.
    */
   private _cachedSettingsKey: string | null = null;
   private _cachedInputChain: any = null;

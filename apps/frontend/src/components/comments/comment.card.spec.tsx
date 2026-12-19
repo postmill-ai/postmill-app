@@ -63,6 +63,7 @@ describe('CommentCard', () => {
     isOwn: false,
     likeCount: 0,
     likedByMe: false,
+    canLike: true,
     assigneeId: null,
     post: {
       id: 'p1',
@@ -134,6 +135,24 @@ describe('CommentCard', () => {
     expect(screen.queryByText(/negative/i)).toBeNull();
     expect(screen.queryByText(/high/i)).toBeNull();
     expect(screen.queryByText(/low/i)).toBeNull();
+  });
+
+  it('uses the translated teammate fallback instead of handler email', () => {
+    const comment: InboxComment = {
+      ...baseComment,
+      status: 'handled',
+      handledAt: new Date().toISOString(),
+      handledBy: {
+        id: 'u2',
+        email: 'private@example.com',
+        profile: { name: null },
+      },
+    };
+
+    render(<CommentCard comment={comment} onChanged={vi.fn()} />);
+
+    expect(screen.getByText(/Handled by a teammate/)).toBeTruthy();
+    expect(screen.queryByText(/private@example.com/)).toBeNull();
   });
 
   it('reverts the like and shows the like_failed toast when the request fails', async () => {
@@ -235,6 +254,277 @@ describe('CommentCard', () => {
 
     expect(screen.queryByLabelText('Like')).toBeNull();
   });
+
+  it('hides the like button when the provider capability is absent', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canLike: undefined }}
+        onChanged={vi.fn()}
+        enableLike
+      />
+    );
+
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
+  it('shows the refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
+        'warning'
+      )
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        "Couldn't update like — please try again",
+        'warning'
+      )
+    );
+    expect(mocks.toast).not.toHaveBeenCalledWith(
+      "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
+      'warning'
+    );
+  });
+
+  it('hides Reply and explains the reconnect when comment sync is paused', () => {
+    const comment: InboxComment = {
+      ...baseComment,
+      post: {
+        ...baseComment.post!,
+        integration: {
+          ...baseComment.post!.integration!,
+          commentsRefreshNeeded: true,
+        },
+      },
+    };
+
+    render(<CommentCard comment={comment} onChanged={vi.fn()} enableReply />);
+
+    expect(screen.queryByText('Reply')).toBeNull();
+    expect(
+      screen.getByText(/Reconnect this channel to resume comment sync and replies/i)
+    ).toBeTruthy();
+  });
+
+  describe('moderation mutation failures', () => {
+    const teamMembers = [
+      {
+        roleId: 'role-member',
+        user: {
+          id: 'u1',
+          email: 'bob@example.com',
+          profile: { name: 'Bob' },
+        },
+      },
+    ];
+    const refused = (status: number, message: string) => ({
+      ok: false,
+      status,
+      json: async () => ({ message }),
+    });
+    const httpFailures: [number, string][] = [
+      [403, 'Forbidden'],
+      [500, 'Internal server error'],
+    ];
+    const markHandledButton = () =>
+      screen.getByRole('button', { name: 'Mark handled' }) as HTMLButtonElement;
+    const statusButton = () =>
+      screen.getByTitle('needs reply') as HTMLButtonElement;
+    const openAssignSelect = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+      return screen.getByRole('combobox') as HTMLSelectElement;
+    };
+
+    it.each(httpFailures)('warns and does not revalidate when marking handled returns %i', async (status, message) => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockResolvedValueOnce(refused(status, message));
+
+      render(<CommentCard comment={baseComment} onChanged={onChanged} />);
+      fireEvent.click(markHandledButton());
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't mark this comment as handled — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(mocks.toast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(onChanged).not.toHaveBeenCalled();
+      expect(markHandledButton().disabled).toBe(false);
+    });
+
+    it('warns and clears busy state when marking handled rejects', async () => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      render(<CommentCard comment={baseComment} onChanged={onChanged} />);
+      fireEvent.click(markHandledButton());
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't mark this comment as handled — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(onChanged).not.toHaveBeenCalled();
+      expect(markHandledButton().disabled).toBe(false);
+    });
+
+    it('revalidates without warning when marking handled succeeds', async () => {
+      const onChanged = vi.fn();
+
+      render(<CommentCard comment={baseComment} onChanged={onChanged} />);
+      fireEvent.click(markHandledButton());
+
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(markHandledButton().disabled).toBe(false);
+    });
+
+    it.each(httpFailures)('warns and does not revalidate when status update returns %i', async (status, message) => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockResolvedValueOnce(refused(status, message));
+
+      render(
+        <CommentCard comment={baseComment} onChanged={onChanged} enableStatusCycle />
+      );
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(mocks.toast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(onChanged).not.toHaveBeenCalled();
+      expect(statusButton().disabled).toBe(false);
+    });
+
+    it('warns and clears busy state when a status update rejects', async () => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      render(
+        <CommentCard comment={baseComment} onChanged={onChanged} enableStatusCycle />
+      );
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(onChanged).not.toHaveBeenCalled();
+      expect(statusButton().disabled).toBe(false);
+    });
+
+    it('revalidates without warning when a status update succeeds', async () => {
+      const onChanged = vi.fn();
+
+      render(
+        <CommentCard comment={baseComment} onChanged={onChanged} enableStatusCycle />
+      );
+      fireEvent.click(statusButton());
+
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(statusButton().disabled).toBe(false);
+    });
+
+    it.each(httpFailures)('keeps assignment open and warns when assignment returns %i', async (status, message) => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockResolvedValueOnce(refused(status, message));
+
+      render(
+        <CommentCard
+          comment={baseComment}
+          onChanged={onChanged}
+          teamMembers={teamMembers}
+        />
+      );
+      const select = openAssignSelect();
+      fireEvent.change(select, { target: { value: 'u1' } });
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(mocks.toast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(onChanged).not.toHaveBeenCalled();
+      expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false);
+    });
+
+    it('keeps assignment open and clears busy state when assignment rejects', async () => {
+      const onChanged = vi.fn();
+      mocks.fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      render(
+        <CommentCard
+          comment={baseComment}
+          onChanged={onChanged}
+          teamMembers={teamMembers}
+        />
+      );
+      const select = openAssignSelect();
+      fireEvent.change(select, { target: { value: 'u1' } });
+
+      await waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(onChanged).not.toHaveBeenCalled();
+      expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false);
+    });
+
+    it('closes assignment and revalidates without warning when assignment succeeds', async () => {
+      const onChanged = vi.fn();
+
+      render(
+        <CommentCard
+          comment={baseComment}
+          onChanged={onChanged}
+          teamMembers={teamMembers}
+        />
+      );
+      const select = openAssignSelect();
+      fireEvent.change(select, { target: { value: 'u1' } });
+
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('combobox')).toBeNull();
+      expect(mocks.toast).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('CommentCard relative time localization', () => {
@@ -323,4 +613,5 @@ describe('CommentCard relative time localization', () => {
       vi.useRealTimers();
     }
   });
+
 });

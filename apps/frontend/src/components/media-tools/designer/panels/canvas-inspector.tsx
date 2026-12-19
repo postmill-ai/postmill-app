@@ -8,6 +8,8 @@ import { useMediaPicker } from '../../use-media-picker';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useContentPackImport } from '../use-content-pack-import';
+import { isContentPackSource } from '../../content-pack-sources';
+import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import type { DesignerBackground, DesignerGradient, DesignerOutput, DesignerTexture, VideoOutput } from '../designer.store';
 import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -166,6 +168,18 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
     kinds: ['image'],
     onSelect: async (item) => {
       if (item.type !== 'image') return false;
+      const initial = store.getState();
+      const targetOutput = initial.doc.outputs[initial.currentOutput];
+      if (!targetOutput || isOutputFrozen(targetOutput)) {
+        toaster.show(
+          t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
+          'warning'
+        );
+        return false;
+      }
+      // Pin the format the user picked from: the import is async, and switching
+      // formats must not move the imported background onto the newly active one.
+      const targetOutputId = targetOutput.id;
       let resolved = item;
       try {
         resolved = await importContentPack(item);
@@ -173,13 +187,35 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
         toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
         return false;
       }
-      store.getState().setOutputBackground({
+      const state = store.getState();
+      const targetIndex = state.doc.outputs.findIndex(
+        (output: DesignerOutput | VideoOutput) => output.id === targetOutputId
+      );
+      const accepted = targetIndex >= 0 && state.setOutputBackgroundAt(targetIndex, {
         type: 'image',
         src: resolved.url,
         fileId: resolved.fileId,
         naturalWidth: resolved.width || undefined,
         naturalHeight: resolved.height || undefined,
       });
+      if (!accepted) {
+        const message = t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.');
+        const importedFileId = item.source === 'stock' && isContentPackSource(item.stockSource)
+          ? resolved.fileId
+          : undefined;
+        if (importedFileId) {
+          toaster.show(
+            `${message} ${t('saved_to_files', 'Saved to Files')}`,
+            'warning',
+            `/files?highlight=${encodeURIComponent(importedFileId)}`,
+            t('open_files', 'Open Files'),
+            true
+          );
+        } else {
+          toaster.show(message, 'warning');
+        }
+        return false;
+      }
       return resolved.fileId ? [resolved.fileId] : true;
     },
   });

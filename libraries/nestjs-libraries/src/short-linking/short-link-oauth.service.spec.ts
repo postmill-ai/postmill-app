@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
 
 const redisStore = new Map<string, string>();
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -22,6 +23,7 @@ vi.mock('@postmill-ai/nestjs-libraries/security/return-url.validator', () => ({
 }));
 
 import { ShortLinkOAuthService } from './short-link-oauth.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.repository';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
@@ -66,7 +68,7 @@ function storedConfig(overrides?: Record<string, unknown>) {
     name: 'Bitly',
     credentials: `encrypted:${JSON.stringify({ accessToken: 'old-token' })}`,
     customDomain: 'go.acme.com',
-    extraConfig: null,
+    extraConfig: `encrypted:${JSON.stringify({ clientId: 'cid', clientSecret: 'cs' })}`,
     enabled: true,
     isActive: true,
     version: 'v1',
@@ -166,14 +168,19 @@ describe('ShortLinkOAuthService', () => {
     expect(oauthFingerprint).toBe(manualFingerprint);
   });
 
-  it('sets the fingerprint on a first-ever OAuth connect', async () => {
+  it('sets the fingerprint on a first connect after saving client settings', async () => {
+    const savedOnly = storedConfig({ credentials: null, customDomain: null });
+    repository.getActiveByIdentifier.mockResolvedValue(savedOnly);
+    repository.getByIdentifier.mockResolvedValue(savedOnly);
+    repository.getById.mockResolvedValue(savedOnly);
     const state = stageState();
 
     await oauth.oauthCallback(ORG, IDENTIFIER, 'code', state, REDIRECT_URI, 'v1');
 
-    expect(repository.upsert).toHaveBeenCalledWith(
+    expect(repository.upsert).not.toHaveBeenCalled();
+    expect(repository.updateById).toHaveBeenCalledWith(
       ORG,
-      IDENTIFIER,
+      'cfg-1',
       expect.objectContaining({
         enabled: true,
         credentials: expect.stringContaining('encrypted:'),
@@ -181,5 +188,114 @@ describe('ShortLinkOAuthService', () => {
         version: 'v1',
       }),
     );
+  });
+
+  const redirectUri = 'https://app.example.com/settings?tab=shortlinks';
+
+  function setup() {
+    const adapter = {
+      oauth: {
+        authorizeUrl: vi.fn(
+          () => 'https://bitly.com/oauth/authorize?client_id=saved-client-id',
+        ),
+        exchangeCode: vi.fn().mockResolvedValue({ accessToken: 'token' }),
+      },
+    };
+    const org = {
+      requireAdapter: vi.fn(() => adapter),
+      getPinnedVersion: vi.fn().mockResolvedValue('v1'),
+      getConfigForProvider: vi.fn(),
+      getExistingConfigId: vi.fn().mockResolvedValue(null),
+      updateById: vi.fn(),
+      upsert: vi.fn().mockResolvedValue({}),
+      computeAccountFingerprint: vi.fn().mockReturnValue('fingerprint'),
+    };
+    const service = new ShortLinkOAuthService(
+      org as unknown as OrgShortLinkSettingsService,
+    );
+    return { service, adapter, org };
+  }
+
+  describe('getOAuthUrl', () => {
+    it('rejects a provider that has no saved OAuth client settings', async () => {
+      const { service, adapter, org } = setup();
+      org.getConfigForProvider.mockResolvedValue({
+        credentials: {},
+        extraConfig: {},
+      });
+
+      await expect(service.getOAuthUrl('org-1', 'bitly', redirectUri)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(adapter.oauth.authorizeUrl).not.toHaveBeenCalled();
+      // No transient OAuth state should be minted for a URL we refuse to build.
+      expect(ioRedis.set).not.toHaveBeenCalled();
+    });
+
+    it('rejects when the saved client secret is missing', async () => {
+      const { service, org } = setup();
+      org.getConfigForProvider.mockResolvedValue({
+        credentials: {},
+        extraConfig: { clientId: 'saved-client-id' },
+      });
+
+      await expect(service.getOAuthUrl('org-1', 'bitly', redirectUri)).rejects.toThrow(
+        /client secret/i,
+      );
+    });
+
+    it('builds the authorize URL from the saved client settings', async () => {
+      const { service, adapter, org } = setup();
+      org.getConfigForProvider.mockResolvedValue({
+        credentials: {},
+        extraConfig: { clientId: 'saved-client-id', clientSecret: 'saved-secret' },
+      });
+
+      const result = await service.getOAuthUrl('org-1', 'bitly', redirectUri);
+
+      expect(result.url).toContain('client_id=saved-client-id');
+      expect(adapter.oauth.authorizeUrl).toHaveBeenCalledWith(
+        {
+          orgId: 'org-1',
+          credentials: {},
+          extraConfig: {
+            clientId: 'saved-client-id',
+            clientSecret: 'saved-secret',
+          },
+        },
+        expect.any(String),
+        redirectUri,
+        expect.any(String),
+      );
+      expect(ioRedis.set).toHaveBeenCalledWith(
+        expect.stringContaining('shortlink:oauth:org-1:'),
+        expect.any(String),
+        'EX',
+        600,
+      );
+    });
+  });
+
+  describe('oauthCallback', () => {
+    it('refuses to exchange a code when the saved client settings are gone', async () => {
+      const { service, adapter, org } = setup();
+      redisStore.set(
+        'shortlink:oauth:org-1:state',
+        JSON.stringify({
+          codeVerifier: 'verifier',
+          redirectUri,
+          identifier: 'bitly',
+        }),
+      );
+      org.getConfigForProvider.mockResolvedValue({
+        credentials: {},
+        extraConfig: {},
+      });
+
+      await expect(
+        service.oauthCallback('org-1', 'bitly', 'code', 'state', redirectUri),
+      ).rejects.toThrow(BadRequestException);
+      expect(adapter.oauth.exchangeCode).not.toHaveBeenCalled();
+    });
   });
 });

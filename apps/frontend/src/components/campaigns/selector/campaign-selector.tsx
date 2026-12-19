@@ -30,6 +30,11 @@ export const CampaignSelector: FC<{
   const { data: allCampaigns } = useCampaigns();
   const { data: tagged } = useCampaignsForEntity(entityType, entityId);
 
+  // Stable fallback so the visible label always names the input, even when a
+  // caller does not supply an id.
+  const generatedId = React.useId();
+  const inputId = id ?? generatedId;
+
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,6 +99,12 @@ export const CampaignSelector: FC<{
       const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
         method: 'DELETE',
       });
+      // 404 means the tag is already gone; refresh to drop the stale chip.
+      if (r.status === 404) {
+        await swrMutate(forKey);
+        toaster.show(t('campaign_untag_failed', 'Failed to remove from campaign'), 'warning');
+        return;
+      }
       if (!r.ok) throw new Error();
       await swrMutate(forKey);
     } catch {
@@ -195,7 +206,7 @@ export const CampaignSelector: FC<{
     <div className="flex flex-col gap-[6px]">
       {!compact && (
         canUpdate ? (
-          <label htmlFor={id} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
+          <label htmlFor={inputId} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
         ) : (
           <span className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</span>
         )
@@ -239,7 +250,7 @@ export const CampaignSelector: FC<{
             >
               <input
                 ref={inputRef}
-                id={id}
+                id={inputId}
                 type="text"
                 role="combobox"
                 aria-autocomplete="list"
@@ -288,7 +299,7 @@ export const CampaignSelector: FC<{
                       onFocus={() => setActiveIndex(index)}
                       onBlur={handleBlur}
                       onKeyDown={handleOptionKeyDown}
-                      className={`flex items-center gap-[8px] w-full text-left px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
+                      className={`flex items-center gap-[8px] w-full text-start px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
                         index === activeIndex ? 'bg-boxHover' : 'hover:bg-boxHover'
                       }`}
                     >

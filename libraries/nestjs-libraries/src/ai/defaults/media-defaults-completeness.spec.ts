@@ -14,7 +14,7 @@ import type { ProviderMetadata } from '@postmill-ai/provider-kernel';
  *      category an action provider declares is sourced via that provider-level option.
  *      This subsumes the avatar/caption action providers (D-ID/Hedra/Tavus →
  *      video-avatar, Deepgram → video-caption) AND single-endpoint generators that take
- *      no model param (Ideogram → text/image-to-image, Reel.Farm → text/image-to-video).
+ *      no model param (Ideogram → text-to-image, Reel.Farm → text/image-to-video).
  *      (HeyGen used to be in this set; its avatars are now a live model list, source 4.)
  *      Every model-BEARING provider is `kind: 'direct'` or `'hub'`, so this exemption can
  *      never hide a provider that ought to declare `mediaModels`. OR

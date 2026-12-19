@@ -3,6 +3,7 @@ import {
   ProviderUpstreamError,
   classifyUpstream,
   extractUpstreamDetail,
+  isCallerCancellation,
   mediaUpstreamFromPoll,
   upstreamErrorFromBody,
   upstreamErrorFromResponse,
@@ -217,11 +218,28 @@ describe('upstreamErrorFromUnknown', () => {
     expect(out.kind).toBe('rate_limit');
   });
 
-  it('maps aborts to timeout and fetch network failures to unavailable', () => {
+  it('leaves a caller abort unconverted and maps fetch network failures to unavailable', () => {
     const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
-    expect(upstreamErrorFromUnknown(aiCtx, abort)!.kind).toBe('timeout');
+    expect(isCallerCancellation(abort)).toBe(true);
+    // A caller cancel is not an upstream failure at all — it must not be
+    // classified as a provider timeout (KAN-1920).
+    expect(upstreamErrorFromUnknown(aiCtx, abort)).toBeNull();
     const net = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
     expect(upstreamErrorFromUnknown(aiCtx, net)!.kind).toBe('unavailable');
+  });
+
+  it('recognizes safeFetch caller aborts and ABORT_ERR codes', () => {
+    const safeFetchAbort = new Error('safeFetch request aborted by the caller');
+    expect(isCallerCancellation(safeFetchAbort)).toBe(true);
+    expect(upstreamErrorFromUnknown(aiCtx, safeFetchAbort)).toBeNull();
+    const domAbort = Object.assign(new Error('aborted'), { code: 'ABORT_ERR' });
+    expect(isCallerCancellation(domAbort)).toBe(true);
+  });
+
+  it('keeps an SDK/transport TimeoutError as an upstream timeout', () => {
+    const timeout = Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+    expect(isCallerCancellation(timeout)).toBe(false);
+    expect(upstreamErrorFromUnknown(aiCtx, timeout)!.kind).toBe('timeout');
   });
 
   it('maps a safeFetch plain-Error timeout message to timeout', () => {

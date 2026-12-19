@@ -38,6 +38,7 @@ const makeArchive = async (options: {
   /** Legacy pre-exclusion export still carries a `domains/TemplateStoreSubmission.ndjson` entry. */
   legacySubmissions?: number;
   tamperLegacyHash?: boolean;
+  legacyPairingDomain?: boolean;
 } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'org-import-validation-'));
   dirs.push(dir);
@@ -55,6 +56,8 @@ const makeArchive = async (options: {
   );
   const legacyHash = createHash('sha256').update(legacyBody).digest('hex');
   const manifestLegacyHash = options.tamperLegacyHash ? legacyHash.replace(/^./, '0') : legacyHash;
+  const pairingBody = Buffer.from('{"id":"pairing-1","organizationId":"org-1"}\n');
+  const pairingHash = createHash('sha256').update(pairingBody).digest('hex');
   const core: Omit<OrgPortabilityManifest, 'integrity'> = {
     schema: (options.schema || ORG_EXPORT_SCHEMA) as typeof ORG_EXPORT_SCHEMA,
     appVersion: 'v1.4.0',
@@ -62,6 +65,7 @@ const makeArchive = async (options: {
     source: { organizationId: 'org-1', name: 'Example' },
     counts: {
       organization: options.domainCount ?? 1,
+      ...(options.legacyPairingDomain ? { TemplateStorePairing: 1 } : {}),
       assets: options.missingAsset ? 0 : 1,
       ...(options.missingAsset ? { missingAssets: 1 } : {}),
       ...(legacyDomain ? { TemplateStoreSubmission: legacyRows } : {}),
@@ -69,6 +73,7 @@ const makeArchive = async (options: {
     domains: {
       organization: options.tamperDomainHash ? domainHash.replace(/^./, '0') : domainHash,
       ...(legacyDomain ? { TemplateStoreSubmission: manifestLegacyHash } : {}),
+      ...(options.legacyPairingDomain ? { TemplateStorePairing: pairingHash } : {}),
     },
     assets: {
       'file-1': options.missingAsset ? {
@@ -91,6 +96,11 @@ const makeArchive = async (options: {
   if (legacyDomain) {
     await writer.addNdjson('domains/TemplateStoreSubmission.ndjson', (async function* () {
       for (let index = 0; index < legacyRows; index++) yield { id: `submission-${index}` };
+    })());
+  }
+  if (options.legacyPairingDomain) {
+    await writer.addNdjson('domains/TemplateStorePairing.ndjson', (async function* () {
+      yield { id: 'pairing-1', organizationId: 'org-1' };
     })());
   }
   if (!options.missingAsset) {
@@ -149,6 +159,13 @@ describe('validateOrgArchive', () => {
   it('still verifies the legacy Template Store submission domain against the manifest', async () => {
     expect(await validateOrgArchive(await makeArchive({ legacySubmissions: 1, tamperLegacyHash: true }), passphrase)
       .catch((error) => error.message)).toContain('domain TemplateStoreSubmission hash');
+  });
+
+  it('accepts pre-exclusion archives that still contain a Template Store pairing without importing it', async () => {
+    const file = await makeArchive({ legacyPairingDomain: true });
+    const result = await validateOrgArchive(file, passphrase);
+    expect(result.domainCounts).toMatchObject({ organization: 1, TemplateStorePairing: 1 });
+    expect(orgPortabilityDomainNames()).not.toContain('TemplateStorePairing');
   });
 
   it('rejects a wrong passphrase, asset tampering and domain tampering', async () => {

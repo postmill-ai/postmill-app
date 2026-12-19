@@ -71,9 +71,13 @@ if [ "$PREV_URL" != "$NEXT_PUBLIC_BACKEND_URL" ] && [ -n "$PREV_ORIGIN" ] && gre
   # there would leak the new API path into connect-src. Give the manifest the
   # origin only, and do not sweep the chunks again — the new URL can start
   # with the previous origin, which would append the new suffix twice.
-  grep -rlF --exclude=routes-manifest.json -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_URL")|$url_esc|g"
+  grep -rlF --exclude=routes-manifest.json -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | while IFS= read -r file; do
+    sed "s|$(esc_search "$PREV_URL")|$url_esc|g" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+  done
   if [ -n "$BACKEND_ORIGIN" ]; then
-    grep -rlF --include=routes-manifest.json -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g"
+    grep -rlF --include=routes-manifest.json -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | while IFS= read -r file; do
+      sed "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+    done
   fi
 fi
 

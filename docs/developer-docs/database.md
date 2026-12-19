@@ -109,7 +109,7 @@ pnpm run prisma-migrate-deploy
 
 `.github/workflows/test.yml` enforces two gates on every PR:
 
-1. **Migration drift check** — applies the committed migrations to an empty CI Postgres with `prisma-migrate-deploy`, then runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel [schema] --exit-code`. It exits 0 only when the deployed migrations fully represent the schema; a schema edit committed **without** a matching migration makes it exit 2 and fails the job.
+1. **Migration drift check** — runs `tools/db/migration-timestamp-guard.mjs` to reject duplicate 14-digit migration timestamp prefixes (apart from the two intentional release/v1.7.0 name pairs), applies the committed migrations to an empty CI Postgres with `prisma-migrate-deploy`, then runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel [schema] --exit-code`. It exits 0 only when the deployed migrations fully represent the schema; a schema edit committed **without** a matching migration makes it exit 2 and fails the job.
 2. **Destructive schema guard** — runs the guard's own unit tests (`node --test tools/db/schema-destructive-guard.test.mjs`), then diffs the PR schema against `origin/main`'s schema and runs `schema-destructive-guard.mjs --file` on the result, so a destructive change cannot merge without the `ALLOW_DESTRUCTIVE_SCHEMA` override.
 
 > **Destructive pushes are exceptional** — they require the expand-contract procedure plus a DB snapshot taken immediately before the push.
@@ -247,4 +247,4 @@ total_connections ≈ (backend_replicas + inngest_workers) × DATABASE_CONNECTIO
 
 A reasonable start for a small/medium deployment: `DATABASE_CONNECTION_LIMIT=10`, `DATABASE_POOL_TIMEOUT=20`. Raise the limit only after confirming Postgres `max_connections` (or the pgBouncer pool) has room across **all** backend replicas plus the Inngest worker. When fronted by pgBouncer in transaction mode, set a low per-process limit and let the bouncer pool.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -393,6 +393,185 @@ describe('analyzeDesignerPreflight', () => {
     ]);
   });
 
+  it('flags caption words that overflow instead of trusting generic token wrapping', () => {
+    const word = 'supercalifragilistic';
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+          x: 100, y: 100, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('accepts caption words that fit the authored box', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'one two',
+          words: [{ word: 'one', startMs: 0, endMs: 500 }, { word: 'two', startMs: 500, endMs: 1000 }],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('skips an empty caption clip that paints nothing', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '', words: [],
+          x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(0);
+  });
+
+  it('marks a caption without word timings unassessed instead of generically wrapping it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'a very long caption without word timings',
+          x: 500, y: 400, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual([]);
+    expect(result.unassessed.text).toBe(1);
+  });
+
+  it('measures a caption word at the size its active frame paints it', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: '123456789',
+          words: [{ word: '123456789', startMs: 0, endMs: 1000 }],
+          captionStyle: { preset: 'word-pop' as const },
+          x: 500, y: 400, width: 50, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow' }),
+    ]));
+  });
+
+  it('flags a word-pop word painted above the authored caption box', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'hello',
+          words: [{ word: 'hello', startMs: 0, endMs: 1000 }],
+          captionStyle: { preset: 'word-pop' as const },
+          x: 500, y: 400, width: 300, height: 100, fontSize: 100, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
+  it('uses caption stroke ink when checking text overlap', () => {
+    const word = 'abcdefghijklmnopqrst';
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'text-track', type: 'text', clips: [{
+            id: 'text-clip', text: 'B', x: 103, y: 100, width: 50, height: 50,
+            fontSize: 10, fill: '#ffffff', opacity: 1,
+          }] },
+          { id: 'caption-track', type: 'caption', clips: [{
+            id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+            x: 0, y: 100, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+            textStroke: { color: '#000000', width: 8 },
+          }] },
+        ],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
+  it('assesses a word that becomes active after an overlapping word ends', () => {
+    // Bold Highlight widens the active word, and this transcript overlaps, so
+    // the second word is only active once the first one's window ends.
+    measureForElement.mockImplementation((element: { fontWeight?: number }) =>
+      (value: string, size: number) =>
+        value.length * size * ((element.fontWeight || 700) >= 900 ? 1 : 0.5)
+    );
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'a bbbbbbbbbb',
+          words: [
+            { word: 'a', startMs: 0, endMs: 1000 },
+            { word: 'bbbbbbbbbb', startMs: 500, endMs: 1500 },
+          ],
+          captionStyle: { preset: 'bold-highlight' as const },
+          x: 100, y: 100, width: 500, height: 400, fontSize: 100, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,

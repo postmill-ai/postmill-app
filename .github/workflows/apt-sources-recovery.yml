@@ -85,21 +85,33 @@ jobs:
       - name: Give the runner an Ubuntu source without universe
         run: |
           set -euo pipefail
+          . /etc/os-release
+          codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
           sources=/etc/apt/sources.list.d/ubuntu.sources
           # Some runner images ship no Ubuntu source at all (the KAN-903 case),
           # so create the state this job tests rather than depend on the image.
           if [ ! -s "$sources" ]; then
-            . /etc/os-release
             printf '%s\n' \
               'Types: deb' \
               'URIs: http://archive.ubuntu.com/ubuntu/' \
-              "Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security" \
+              "Suites: $codename $codename-updates $codename-security" \
               'Components: main restricted' \
               'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
               | sudo tee "$sources" >/dev/null
           fi
           sudo sed -i -E '/^Components:/{s/[[:space:]]+universe([[:space:]]|$)/ /g;s/[[:space:]]+$//;}' "$sources"
           ! grep -Eq '^Components:.*[[:space:]]universe([[:space:]]|$)' "$sources"
+
+          # Also cover legacy one-line sources (some images keep them in
+          # /etc/apt/sources.list): strip universe and add a main-only entry.
+          legacy=/etc/apt/sources.list
+          sudo touch "$legacy"
+          sudo sed -i -E '/^deb[[:space:]]/{s/[[:space:]]+universe([[:space:]]|$)/ /g;s/[[:space:]]+$//;}' "$legacy"
+          printf '%s\n' "deb http://archive.ubuntu.com/ubuntu/ $codename main restricted" | sudo tee -a "$legacy" >/dev/null
+          if grep -Eq '^deb[[:space:]].*[[:space:]]universe([[:space:]]|$)' "$legacy"; then
+            echo "::error::legacy apt source still contains universe in the test setup"
+            exit 1
+          fi
 
       - name: Install ffmpeg through the shared action
         uses: ./.github/actions/install-apt-packages
@@ -109,7 +121,10 @@ jobs:
       - name: Assert universe was re-enabled and ffmpeg installed
         run: |
           set -euo pipefail
+          . /etc/os-release
+          codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
           grep -Eq '^Components:.*[[:space:]]universe([[:space:]]|$)' /etc/apt/sources.list.d/ubuntu.sources
+          grep -Eq "^deb[[:space:]]+http://archive\.ubuntu\.com/ubuntu/?[[:space:]]+${codename}[[:space:]]+main restricted universe$" /etc/apt/sources.list
           status="$(dpkg-query -W -f='${Status}' ffmpeg 2>/dev/null || true)"
           if [ "$status" != "install ok installed" ]; then
             echo "::error::ffmpeg is not installed after the universe repair"

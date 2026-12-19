@@ -288,6 +288,18 @@ describe('x deep', () => {
   });
 
   it('mention finds users', async () => {
+    // Mention resolves the handle through SocialAbstract.fetch now, so stub the
+    // shared transport with the v2 users/by/username payload.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({
+        data: {
+          username: 'testuser',
+          name: 'Test',
+          profile_image_url: 'https://ex.com/pic.jpg',
+        },
+      })
+    );
+
     const result = await provider.mention('at:as', { query: 'testuser' });
     expect(result).toHaveLength(1);
     expect(result![0].id).toBe('testuser');
@@ -295,8 +307,12 @@ describe('x deep', () => {
   });
 
   it('mention returns empty when user not found', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({ errors: [{ title: 'Not Found' }] })
+    );
+
     const result = await provider.mention('at:as', { query: 'nonexistent' });
-    expect(result).toBeInstanceOf(Array);
+    expect(result).toEqual([]);
   });
 
   it('mentionFormat formats correctly', () => {
@@ -411,6 +427,41 @@ describe('facebook deep', () => {
     const result = await provider.post('page-123', 'tok', [{ id: 'p1', message: 'Story', settings: { post_type: 'story' }, media: [{ type: 'image', path: 'https://ex.com/story.jpg' }] }]);
     expect(result[0].postId).toBe('story-123');
     expect(result[0].releaseURL).toContain('facebook.com/stories/');
+  });
+
+  it('retains every story id and link for a multi-media story', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-1' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-1' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-2' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-2' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-3' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-3' })));
+    const result = await provider.post('page-123', 'tok', [{
+      id: 'p1',
+      message: 'Multi story',
+      settings: { post_type: 'story' },
+      media: [
+        { type: 'image', path: 'https://ex.com/story-1.jpg' },
+        { type: 'image', path: 'https://ex.com/story-2.jpg' },
+        { type: 'image', path: 'https://ex.com/story-3.jpg' },
+      ],
+    }]);
+
+    expect(result[0]).toMatchObject({
+      postId: 'story-3',
+      releaseURL: 'https://www.facebook.com/stories/story-3',
+      additionalReleases: [
+        {
+          postId: 'story-1',
+          releaseURL: 'https://www.facebook.com/stories/story-1',
+        },
+        {
+          postId: 'story-2',
+          releaseURL: 'https://www.facebook.com/stories/story-2',
+        },
+      ],
+    });
   });
 
   it('post story with video', async () => {
@@ -642,6 +693,13 @@ describe('instagram deep', () => {
       .mockImplementationOnce(() => Promise.resolve(resp({ permalink: 'https://ig.com/stories/2' })));
     const result = await provider.post('ig-123', 'tok___userTok', [{ id: 'p1', message: 'Multi story', settings: { post_type: 'story' }, media: [{ type: 'image', path: 'https://ex.com/s1.jpg' }, { type: 'image', path: 'https://ex.com/s2.jpg' }] }], {} as any);
     expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      postId: 'story-pub-2',
+      releaseURL: 'https://ig.com/stories/2',
+      additionalReleases: [
+        { postId: 'story-pub-1', releaseURL: 'https://ig.com/stories/1' },
+      ],
+    });
   });
 
   it('comment adds reply', async () => {
@@ -653,9 +711,13 @@ describe('instagram deep', () => {
   });
 
   it('analytics fetches insights', async () => {
-    globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }, { name: 'reach', values: [{ value: 500, end_time: '2024-01-02T00:00:00+0000' }] }] })))
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'likes', total_value: { value: 50 } }, { name: 'views', total_value: { value: 200 } }] })));
+    globalThis.fetch = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('metric=follower_count,reach')
+          ? resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }, { name: 'reach', values: [{ value: 500, end_time: '2024-01-02T00:00:00+0000' }] }] })
+          : resp({ data: [{ name: 'likes', total_value: { value: 50 } }, { name: 'views', total_value: { value: 200 } }] })
+      )
+    );
     const r = await provider.analytics('ig-123', 'tok___userTok', 7);
     expect(r.length).toBeGreaterThan(0);
   });
@@ -788,9 +850,13 @@ describe('instagram-standalone deep', () => {
   });
 
   it('analytics delegates to instagram provider', async () => {
-    globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }] })))
-      .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ name: 'likes', total_value: { value: 50 } }] })));
+    globalThis.fetch = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('metric=follower_count,reach')
+          ? resp({ data: [{ name: 'follower_count', values: [{ value: 100, end_time: '2024-01-02T00:00:00+0000' }] }] })
+          : resp({ data: [{ name: 'likes', total_value: { value: 50 } }] })
+      )
+    );
     const r = await provider.analytics('ig-123', 'tok', 7);
     expect(r.length).toBeGreaterThan(0);
   });
@@ -1100,9 +1166,10 @@ describe('tiktok deep', () => {
   });
 
   it('analytics fetches user stats and video metrics', async () => {
+    const createdAt = String(Math.floor(Date.now() / 1000) - 3600);
     const userStatsResponse = { data: { user: { follower_count: 100, following_count: 50, likes_count: 500, video_count: 20 } } };
-    const videoListResponse = { data: { videos: [{ id: 'v1' }, { id: 'v2' }] } };
-    const videoQueryResponse = { data: { videos: [{ id: 'v1', like_count: 10, comment_count: 5, share_count: 2, view_count: 100 }, { id: 'v2', like_count: 20, comment_count: 3, share_count: 1, view_count: 200 }] } };
+    const videoListResponse = { data: { videos: [{ id: 'v1', create_time: createdAt }, { id: 'v2', create_time: createdAt }] } };
+    const videoQueryResponse = { data: { videos: [{ id: 'v1', create_time: createdAt, like_count: 10, comment_count: 5, share_count: 2, view_count: 100 }, { id: 'v2', create_time: createdAt, like_count: 20, comment_count: 3, share_count: 1, view_count: 200 }] } };
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp(userStatsResponse)))
       .mockImplementationOnce(() => Promise.resolve(resp(videoListResponse)))
@@ -1113,20 +1180,26 @@ describe('tiktok deep', () => {
     expect(r.some(m => m.label === 'Views')).toBe(true);
   });
 
-  it('analytics returns user stats without video metrics when no videos', async () => {
+  it('analytics returns user stats and zero-valued video metrics when no videos', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { user: { follower_count: 100, following_count: 50, likes_count: 500, video_count: 20 } } })))
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { videos: [] } })));
     const r = await provider.analytics('user123', 'tok', 7);
-    expect(r).toHaveLength(4);
+    expect(r).toHaveLength(8);
+    const views = r.find(m => m.label === 'Views');
+    expect(views!.data).toHaveLength(8);
+    expect(views!.data.every(point => point.total === '0')).toBe(true);
   });
 
-  it('analytics returns user stats without video metrics when videos is null', async () => {
+  it('analytics returns user stats and zero-valued video metrics when videos is null', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { user: { follower_count: 100 } } })))
       .mockImplementationOnce(() => Promise.resolve(resp({ data: {} })));
     const r = await provider.analytics('user123', 'tok', 7);
-    expect(r).toHaveLength(1);
+    expect(r).toHaveLength(5);
+    const views = r.find(m => m.label === 'Views');
+    expect(views!.data).toHaveLength(8);
+    expect(views!.data.every(point => point.total === '0')).toBe(true);
   });
 
   it('postAnalytics fetches video stats', async () => {

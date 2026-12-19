@@ -93,6 +93,11 @@ Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SC
 Runs against a service container `postgres:17-alpine` (`postmill-local`/`postmill-local-pwd`, db `postmill-db-local`).
 
 1. **Migration drift check** (step `Migration drift check`):
+   - `node tools/db/migration-timestamp-guard.mjs` fails if two migration directories share the same
+     14-digit timestamp prefix; the only allowed pairs are the intentional `20261208120001_*` and
+     `20261208120002_*` release/v1.7.0 names restored by KAN-2351. Unit tests:
+     `node --test tools/db/migration-timestamp-guard.test.mjs` (wired into the Database tooling unit
+     tests step).
    - `pnpm run prisma-migrate-deploy-safe` applies committed migrations (`0_init` + later) to the empty CI DB.
    - `pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel libraries/.../schema.prisma --exit-code` must exit `0`; exit `2` (divergence) fails the job. A schema edit without a matching migration is caught here.
    - Runtime-only `mastra_*` tables live outside the Prisma schema and cannot appear as drift (app never boots in CI).
@@ -110,8 +115,24 @@ Cross-table data moves that need application code (JSON slice → columns, re-en
 not in `tools/db`. `BackfillService` runs at every boot; register a one-time step with
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
-throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
+throw on missing targets (`updateMany`, not `update`). A step that can run past 5 s (per-row
+FS/network or crypto work, or per-org seeding such as `backfillDefaultModels`) must use
+`_runOneTimeStepOutsideTransaction(label, fn)` instead: Prisma's
+interactive transaction has a 5 s default timeout and would abort it (P2028) on every boot. Precedents:
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. A one-time step that only emits events
+uses `_runOneTimeSideEffect(label, fn)` instead: it uses the same `backfill:<label>` ledger key,
+runs outside a transaction, and writes the marker only after `fn` resolves. Reconciliation steps
+(the default) also repair rows an older binary still running during a rolling deploy can produce in
+an old shape: for example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool
+cookie rows (or flags them `refreshNeeded`, keeping the stored value, when they cannot be verified).
+Register that step **after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not
+a signed JWT and must be rewritten by the legacy step first. Keep `legacy secret re-encryption` the
+last one-time step. The `notification deliveries` reconciliation
+(`backfillNotificationDeliveries`) follows the same loop: old replicas during a rolling deploy
+insert `Notifications` rows with `recipientScoped = false` and no `NotificationDelivery` rows,
+head reads keep those rows visible/unread through legacy compatibility, and each boot
+materializes deliveries for those legacy rows only and flips the flag without duplicating rows
+(scoped rows are never re-expanded, and deleted target users are skipped). `tools/db` is for
 operator-invoked one-shots that a runbook names.
 
 ## Rollback
@@ -149,7 +170,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 | Brands | `AIBrandProfile`, `BrandHashtagSet`, `AIContentIndex` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
 | Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
-| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |
+| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue`, `NotificationDigestDelivery` |
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |
 
@@ -166,6 +187,11 @@ unfinished pause and latest post-commit transition until every resume dispatch s
 cycles preserve that intent; an already-unpaused Resume retries it, and completion clears it only when
 both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
 serializes retries, with a five-minute stale-claim recovery window.
+
+`AuditLog.organizationId` is nullable so the `organization.delete` tombstone can be written after
+the organization row is gone; the deleted id stays in `entityId`/`details`. `DeletionService`
+still erases ordinary org-scoped audit rows and writes the tombstone inside the deletion
+transaction, so a successful erasure can never be missing its audit event.
 
 ## Checklist
 
