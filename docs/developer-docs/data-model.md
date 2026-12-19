@@ -238,7 +238,7 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 | Model | Purpose | Key Relationships |
 |---|---|---|
 | `AuditLog` | DB-backed audit log for credential, storage, and organization-lifecycle mutations. Organization deletion writes an `organization.delete` tombstone inside the deletion transaction after the org row is gone; the nullable `organizationId` is null on that row and the erased org id is retained in `entityId`/`details` | Nullable FK → `Organization` (cascade) |
-| `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)`; indexed on `(provider, providerMessageId)`, `sentAt`, `status`, `(campaignId, status)` |
+| `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)` and `(provider, providerMessageId, toAddress)`; indexed on `sentAt`, `status`, `(campaignId, status)` |
 | `MigrationLedger` | Internal migration bookkeeping | Unique on `key` |
 | `InngestFunctionRun` | Latest run timing/status per Inngest cron function for `/health` | Unique on `functionId` |
 | `OrgPortabilityJob` | Owner/admin organization export/import job (`kind` = `export`/`import`, export owner-only) — status (`uploading`/`validating`/`ready`/`pending`/`processing`/`completed`/`failed`/`expired`), JSON `progress`, private `spoolPath`, `archiveSha256`, deployment-encrypted temporary `archiveKeyCiphertext`, `expiresAt`. Processed by the `org-portability-export` / `org-portability-import` Inngest functions; `org-portability-expiry` purges expired archives and sweeps unreferenced spool files. Organization and owner deletion also remove their spooled archives | FK → `Organization`, `User` (`ownerId`), both cascade; unique on `(organizationId, archiveSha256)`; indexed on `(status, expiresAt)` |
@@ -272,7 +272,9 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-eight since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (ninety-five since v1.6.0) are backward-compatible; see
+`docs/operations-guide/upgrading.md` § v2.0.0 for the row-deleting data repairs and concurrent-index
+recovery steps. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
@@ -284,8 +286,11 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
 (`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
 (`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
-(`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`
-(`20261217130000_notification_deliveries`). The others add nullable or defaulted columns
+(`20261212120002_add_ai_budget_reservations`), `NotificationDelivery`
+(`20261217130000_notification_deliveries`), `SubscriptionGrantIntent`
+(`20261218170000_subscription_grant_intent`), `PaymentEventEffect`
+(`20261218230000_add_payment_event_effect`) and `OrganizationDeletionIntent`
+(`20261219120000_organization_deletion_intent`). The others add nullable or defaulted columns
 (`Subscription` schedule/expiry stamps, `File` usage, storage provenance
 (`storageProviderId`, `storageIdentityKeys`), save-media reconciliation (`saveAttemptKey`) and purge
 claim (`purgeClaimedAt`), `Design.folderId` / `isUserNamed`, `Post`
@@ -298,8 +303,22 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `Subscription.pendingPeriod` / `pendingApprovalTier` /
 `pendingApprovalPeriod`, `DesignTemplate.previewRevision`, `StripeEvent.leaseUntil`,
+`StripeEvent.appliedAt`, `PaymentEventEffect.completedAt`, `OrgPortabilityJob.claimToken`,
 `InstanceIdentity.singletonKey`, `User.emailVerified`, `Notifications.recipientScoped`,
-`Credits.jobId` / `AIMediaJob.creditDueAt` and `AIMediaJob` timeline/extra-artifact fields).
+`Credits.jobId` / `AIMediaJob.creditDueAt`, `AIMediaJob.postCompletionState` and `AIMediaJob`
+timeline/extra-artifact fields). The `EmailLog` delivery-identity data migration
+`20261218140000_email_log_delivery_identity` deduplicates rows before
+`20261218150000_email_log_delivery_identity_unique_idx` builds the concurrent unique
+`(provider, providerMessageId, toAddress)` index, and
+`20261218234000_email_log_provider_message_idx_drop` drops the superseded lookup index;
+`20261219000000_file_save_attempt_key_concurrent_idx` builds the unique
+`File (organizationId, saveAttemptKey)` index concurrently,
+`20261219100000_file_ready_notice_pending_idx` adds the concurrent partial ready-notice sweep index
+on `File`, and `20261218234500_drop_unused_file_storage_identity_keys_empty_idx` retires the
+superseded empty-array storage-identity index.
+`20261219120000_user_provider_identity_partial_unique` normalizes blank `User.providerId` values to
+`NULL`, unlinks duplicate provider identities, and replaces the full unique
+`(providerName, providerId)` index with a partial one that ignores blank subjects.
 `20261207210000_add_imported_posts` adds the
 `IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops
 `NOT NULL` from `Post.publishDate` and `Post.integrationId`;
@@ -310,9 +329,10 @@ materialized for legacy notifications by `BackfillService` on boot;
 `20261217140200_social_comment_platform_comment_id_idx` adds a concurrent index on
 `SocialComment.platformCommentId`. Partial
 unique indexes enforce one active provider config per org, one canonical system role key, and one
-user per provider identity; `UsedCodes.code` becomes unique after deduplication.
+user per non-blank provider identity (after `20261219120000_user_provider_identity_partial_unique`);
+`UsedCodes.code` becomes unique after deduplication.
 See `docs/operations-guide/upgrading.md` § v2.0.0 for the data repairs and indexes on the large
-`File`, `Design`, `Post` and `SocialComment` tables that are built `CONCURRENTLY` in single-statement
-migrations.
+`File`, `Design`, `Post`, `SocialComment` and `EmailLog` tables that are built `CONCURRENTLY` in
+single-statement migrations.
 
 > Verified against v2.0.0
