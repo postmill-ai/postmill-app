@@ -67,7 +67,7 @@ function splitTopLevelSpans(sql, delimiter) {
     const next = sql[i + 1];
 
     if (inLineComment) {
-      if (char === '\n') inLineComment = false;
+      if (char === '\n' || char === '\r') inLineComment = false;
       continue;
     }
     if (inBlockComment) {
@@ -178,7 +178,7 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
     const next = sql[i + 1];
 
     if (inLineComment) {
-      if (char === '\n') inLineComment = false;
+      if (char === '\n' || char === '\r') inLineComment = false;
       else chars[i] = ' ';
       continue;
     }
@@ -505,6 +505,14 @@ function decodeEString(text) {
   return value;
 }
 
+// The offset of the first CR or LF at or after `index` (or `limit`), matching
+// PostgreSQL's `--` line-comment terminator (`\n` or `\r`).
+function lineCommentEnd(sql, index, limit = sql.length) {
+  let i = index;
+  while (i < limit && sql[i] !== '\n' && sql[i] !== '\r') i++;
+  return i;
+}
+
 // Skip whitespace and comments from `start`, reporting whether the skipped
 // whitespace contained a newline (PostgreSQL concatenates adjacent string
 // constants only when they are separated by a newline).
@@ -711,8 +719,7 @@ function tokenAt(sql, index) {
   for (;;) {
     while (i < sql.length && /\s/.test(sql[i])) i++;
     if (sql.startsWith('--', i)) {
-      const newline = sql.indexOf('\n', i);
-      i = newline === -1 ? sql.length : newline;
+      i = lineCommentEnd(sql, i);
     } else if (sql.startsWith('/*', i)) {
       let depth = 1;
       i += 2;
@@ -1325,8 +1332,7 @@ function skipQuotedOrComment(sql, index) {
   const char = sql[index];
   const next = sql[index + 1];
   if (char === '-' && next === '-') {
-    const newline = sql.indexOf('\n', index);
-    return newline === -1 ? sql.length : newline;
+    return lineCommentEnd(sql, index);
   }
   if (char === '/' && next === '*') {
     let nest = 1;
@@ -1944,8 +1950,7 @@ function readExecuteExpression(
 
     if (char === '-' && next === '-') {
       flush();
-      const newline = sql.indexOf('\n', i);
-      i = newline === -1 || newline > limit ? limit : newline;
+      i = lineCommentEnd(sql, i, limit);
       continue;
     }
     if (char === '/' && next === '*') {
@@ -2481,7 +2486,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
     }
 
     if (char === '-' && next === '-') {
-      while (i < sql.length && sql[i] !== '\n') {
+      while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') {
         chars[i] = ' ';
         i++;
       }
