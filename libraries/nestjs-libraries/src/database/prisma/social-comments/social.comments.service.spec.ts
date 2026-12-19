@@ -3038,7 +3038,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         },
       });
 
-      it('scopes the drain to unbound integrations sharing the platform env bot', async () => {
+      it('passes the drained bot token so candidate resolution includes every config sharing it', async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
           nextCursor: '11',
@@ -3050,7 +3050,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          null,
+          'bot-token',
         );
         expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
           'telegram',
@@ -3060,30 +3060,48 @@ describe('SocialCommentsService — controller-moved logic', () => {
         );
       });
 
-      it('scopes a BYO-bot drain to integrations bound to its provider config', async () => {
+      it('uses the env token when the drained client info has no client id', async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
           nextCursor: '11',
         });
-        syncRepository.getCommentQueueIntegrationIds.mockResolvedValue(['integration-byo']);
+        syncRepository.getCommentQueueIntegrationIds.mockResolvedValue([
+          'integration-env',
+        ]);
         syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([]);
-        const byoPost = {
-          ...telegramPost,
-          integration: { ...telegramPost.integration, providerConfigId: 'cfg-bot' },
+        const integrationManager = {
+          getSocialIntegrationUnchecked: vi
+            .fn()
+            .mockReturnValue(makeQueuedProvider(fetchCommentUpdates)),
+          requireClientInformation: vi
+            .fn()
+            .mockResolvedValue({ client_id: '', token: 'env-bot' }),
         };
-        const queuedService = makeQueuedService(fetchCommentUpdates);
+        const queuedService = new SocialCommentsService(
+          syncRepository,
+          syncPostsService,
+          integrationManager as any,
+          { refresh: vi.fn() },
+          integrationService,
+          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          {},
+          guardrails as any,
+          { getBrand: vi.fn() } as any,
+          undefined,
+          undefined,
+        );
 
-        await queuedService.syncComments('org-1', byoPost as any);
+        await queuedService.syncComments('org-1', telegramPost);
 
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          'cfg-bot',
+          'env-bot',
         );
         expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
           'telegram',
           ['-1001'],
           ['42'],
-          ['integration-byo'],
+          ['integration-env'],
         );
       });
 
@@ -3575,7 +3593,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect(syncPostsService.updateCommentCount).toHaveBeenCalled();
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          null,
+          'bot-token',
         );
         expect(mockRedisSet).toHaveBeenCalledWith(
           expect.stringContaining('comments:update-cursor:telegram:'),

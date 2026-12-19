@@ -1,5 +1,9 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import {
+  decryptIntegrationTokens,
+  decryptStoredSecret,
+} from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
@@ -396,21 +400,75 @@ export class SocialCommentsRepository {
     });
   }
 
-  // Candidate integrations that share the bot credential a comment queue drain
-  // read. The platform env bot is shared by every unbound integration
-  // (`providerConfigId: null`), while a BYO bot config is only used by
-  // integrations bound to that config id. Callers pass `undefined` when the
-  // bot identity is unknown so the lookup stays unscoped rather than dropping
-  // legitimate targets.
+  // Candidate integrations whose resolved bot token is the one a comment queue
+  // drain read. One bot token can be saved in several config rows (two orgs, or
+  // two named configs in one org) and can also match the platform env app
+  // (`TELEGRAM_TOKEN`), which powers every unbound integration
+  // (`providerConfigId: null`). A scoped-by-config-id lookup misses the other
+  // configs/env rows sharing the token, so a reply for them is dropped when the
+  // cursor is acknowledged. Config `clientId` is v2:-encrypted with a random
+  // IV, so match after decrypting in memory; only config ids are returned.
+  // Callers pass `undefined` when the bot token is unknown so the lookup stays
+  // unscoped rather than dropping legitimate targets.
   async getCommentQueueIntegrationIds(
     providerIdentifier: string,
-    providerConfigId?: string | null
+    botToken?: string
   ): Promise<string[]> {
-    const rows = await this._integration.model.integration.findMany({
+    const normalizedToken = botToken?.trim();
+    const integrationModel = this._integration.model.integration;
+    if (!normalizedToken) {
+      const rows = await integrationModel.findMany({
+        where: { providerIdentifier, deletedAt: null },
+        select: { id: true },
+      });
+      return rows.map((row) => row.id);
+    }
+
+    const configModel = (
+      this._integration.model as unknown as {
+        orgProviderConfiguration?: {
+          findMany: (args: {
+            where: { identifier: string };
+            select: { id: true; clientId: true };
+          }) => Promise<Array<{ id: string; clientId: string | null }>>;
+        };
+      }
+    ).orgProviderConfiguration;
+    const configs = configModel
+      ? await configModel.findMany({
+          where: { identifier: providerIdentifier },
+          select: { id: true, clientId: true },
+        })
+      : [];
+    const matchingConfigIds: string[] = [];
+    for (const config of configs) {
+      if (!config.clientId) continue;
+      try {
+        if (decryptStoredSecret(config.clientId)?.trim() === normalizedToken) {
+          matchingConfigIds.push(config.id);
+        }
+      } catch {
+        // A config row that cannot be decrypted is not a usable match.
+      }
+    }
+
+    const envToken = getEnvClientInfo(providerIdentifier)?.token?.trim();
+    const includeUnbound = !!envToken && envToken === normalizedToken;
+    const scopes: Array<Record<string, unknown>> = [];
+    if (matchingConfigIds.length) {
+      scopes.push({ providerConfigId: { in: matchingConfigIds } });
+    }
+    if (includeUnbound) {
+      scopes.push({ providerConfigId: null });
+    }
+    if (!scopes.length) {
+      return [];
+    }
+    const rows = await integrationModel.findMany({
       where: {
         providerIdentifier,
         deletedAt: null,
-        ...(providerConfigId !== undefined ? { providerConfigId } : {}),
+        OR: scopes,
       },
       select: { id: true },
     });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function() { return { model: {} }; }),
@@ -16,6 +16,7 @@ describe('SocialCommentsRepository', () => {
   let mockPost: Record<string, ReturnType<typeof vi.fn>>;
   let mockSavedReply: Record<string, ReturnType<typeof vi.fn>>;
   let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
+  let mockOrgProviderConfiguration: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -56,6 +57,10 @@ describe('SocialCommentsRepository', () => {
       findMany: vi.fn().mockResolvedValue([]),
     };
 
+    mockOrgProviderConfiguration = {
+      findMany: vi.fn().mockResolvedValue([]),
+    };
+
     const socialCommentRepo = new (PrismaRepository as any)();
     socialCommentRepo.model = { socialComment: mockSocialComment };
 
@@ -72,7 +77,10 @@ describe('SocialCommentsRepository', () => {
     savedReplyRepo.model = { inboxSavedReply: mockSavedReply };
 
     const integrationRepo = new (PrismaRepository as any)();
-    integrationRepo.model = { integration: mockIntegration };
+    integrationRepo.model = {
+      integration: mockIntegration,
+      orgProviderConfiguration: mockOrgProviderConfiguration,
+    };
 
     repository = new SocialCommentsRepository(
       socialCommentRepo,
@@ -997,43 +1005,126 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getCommentQueueIntegrationIds', () => {
-    it('resolves unbound integrations sharing the platform env bot', async () => {
+    const previousTelegramToken = process.env.TELEGRAM_TOKEN;
+
+    afterEach(() => {
+      if (previousTelegramToken === undefined) {
+        delete process.env.TELEGRAM_TOKEN;
+      } else {
+        process.env.TELEGRAM_TOKEN = previousTelegramToken;
+      }
+    });
+
+    it('matches every config with the same decrypted client id, across configs', async () => {
+      delete process.env.TELEGRAM_TOKEN;
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-a', clientId: AuthService.fixedEncryption('shared-bot') },
+        { id: 'cfg-b', clientId: AuthService.fixedEncryption('shared-bot') },
+        { id: 'cfg-other', clientId: AuthService.fixedEncryption('other-bot') },
+      ]);
       mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }, { id: 'i2' }]);
 
-      const result = await repository.getCommentQueueIntegrationIds('telegram', null);
+      const result = await repository.getCommentQueueIntegrationIds(
+        'telegram',
+        'shared-bot',
+      );
 
+      expect(mockOrgProviderConfiguration.findMany).toHaveBeenCalledWith({
+        where: { identifier: 'telegram' },
+        select: { id: true, clientId: true },
+      });
       expect(mockIntegration.findMany).toHaveBeenCalledWith({
         where: {
           providerIdentifier: 'telegram',
           deletedAt: null,
-          providerConfigId: null,
+          OR: [{ providerConfigId: { in: ['cfg-a', 'cfg-b'] } }],
         },
         select: { id: true },
       });
       expect(result).toEqual(['i1', 'i2']);
     });
 
-    it('scopes a BYO bot to integrations bound to its provider config', async () => {
-      mockIntegration.findMany.mockResolvedValue([{ id: 'i3' }]);
+    it('includes unbound integrations only when the drained token is the env token', async () => {
+      process.env.TELEGRAM_TOKEN = 'env-bot';
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-env', clientId: AuthService.fixedEncryption('env-bot') },
+      ]);
+      mockIntegration.findMany.mockResolvedValue([
+        { id: 'i-bound' },
+        { id: 'i-unbound' },
+      ]);
 
-      const result = await repository.getCommentQueueIntegrationIds('telegram', 'cfg-1');
+      await repository.getCommentQueueIntegrationIds('telegram', 'env-bot');
 
       expect(mockIntegration.findMany).toHaveBeenCalledWith({
         where: {
           providerIdentifier: 'telegram',
           deletedAt: null,
-          providerConfigId: 'cfg-1',
+          OR: [
+            { providerConfigId: { in: ['cfg-env'] } },
+            { providerConfigId: null },
+          ],
         },
         select: { id: true },
       });
-      expect(result).toEqual(['i3']);
     });
 
-    it('leaves the lookup unscoped when the bot identity is unknown', async () => {
+    it('excludes unbound integrations when the drained token is not the env token', async () => {
+      process.env.TELEGRAM_TOKEN = 'env-bot';
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-a', clientId: AuthService.fixedEncryption('byo-bot') },
+      ]);
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i-bound' }]);
+
+      await repository.getCommentQueueIntegrationIds('telegram', 'byo-bot');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          OR: [{ providerConfigId: { in: ['cfg-a'] } }],
+        },
+        select: { id: true },
+      });
+    });
+
+    it('returns no candidates when no config or env token matches', async () => {
+      delete process.env.TELEGRAM_TOKEN;
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-a', clientId: AuthService.fixedEncryption('other-bot') },
+      ]);
+
+      await expect(
+        repository.getCommentQueueIntegrationIds('telegram', 'shared-bot'),
+      ).resolves.toEqual([]);
+      expect(mockIntegration.findMany).not.toHaveBeenCalled();
+    });
+
+    it('skips config rows that cannot be decrypted', async () => {
+      delete process.env.TELEGRAM_TOKEN;
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-legacy', clientId: 'plaintext-token' },
+        { id: 'cfg-a', clientId: AuthService.fixedEncryption('shared-bot') },
+      ]);
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }]);
+
+      await repository.getCommentQueueIntegrationIds('telegram', 'shared-bot');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: [{ providerConfigId: { in: ['cfg-a'] } }],
+          }),
+        }),
+      );
+    });
+
+    it('leaves the lookup unscoped when the bot token is unknown', async () => {
       mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }]);
 
       await repository.getCommentQueueIntegrationIds('telegram', undefined);
 
+      expect(mockOrgProviderConfiguration.findMany).not.toHaveBeenCalled();
       expect(mockIntegration.findMany).toHaveBeenCalledWith({
         where: {
           providerIdentifier: 'telegram',
