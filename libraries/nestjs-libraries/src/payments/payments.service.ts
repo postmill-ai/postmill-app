@@ -1325,6 +1325,7 @@ export class PaymentsService {
       cancelSubscription,
       subscriptionId: trackedSubscription?.id ?? null,
       providerSubscriptionRef: trackedSubscription?.providerSubscriptionRef ?? null,
+      subscriptionIdentifier: trackedSubscription?.identifier ?? null,
     };
     // Resolve the refund capability before writing any durable decision rows:
     // providers that cannot refund (Apple/Google) must reject the request
@@ -1335,47 +1336,64 @@ export class PaymentsService {
     // refund. Stripe can emit charge.refunded while refunds.create is still in
     // flight, so the webhook must already see the operator's choice (and the
     // subscription identity this operator action is cancelling). A failure to
-    // write the marker aborts before any money moves. Finalized decisions from
-    // an earlier refund are never overwritten by this prewrite.
-    try {
-      await Promise.all(
-        chargeIds.map((chargeId) =>
-          this._paymentEventRepository.beginRefundDecision({
-            ...decisionBase,
-            chargeId,
-            attemptId,
-          })
-        )
-      );
-    } catch (err) {
-      await this._paymentEventRepository
-        .deletePendingRefundDecisions(binding.providerId, chargeIds, attemptId)
-        .catch(() => undefined);
-      throw err;
+    // write the marker aborts before any money moves. Finalized decisions and
+    // pending rows left by an earlier attempt are never overwritten by this
+    // prewrite; only rows inserted by this attempt may be cleaned up below.
+    const beginOutcomes = await Promise.allSettled(
+      chargeIds.map((chargeId) =>
+        this._paymentEventRepository.beginRefundDecision({
+          ...decisionBase,
+          chargeId,
+          attemptId,
+        })
+      )
+    );
+    const attemptOwned = new Set(
+      chargeIds.filter((_, index) => {
+        const outcome = beginOutcomes[index];
+        return outcome.status === 'fulfilled' && outcome.value === true;
+      })
+    );
+    const beginFailure = beginOutcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+    );
+    if (beginFailure) {
+      const ownedIds = chargeIds.filter((chargeId) => attemptOwned.has(chargeId));
+      if (ownedIds.length) {
+        await this._paymentEventRepository
+          .deletePendingRefundDecisions(binding.providerId, ownedIds, attemptId)
+          .catch(() => undefined);
+      }
+      throw beginFailure.reason;
     }
     let result: Awaited<ReturnType<typeof refund>>;
     try {
       result = await refund(customerRef, chargeIds);
     } catch (err) {
-      await this._paymentEventRepository
-        .deletePendingRefundDecisions(binding.providerId, chargeIds, attemptId)
-        .catch((cleanupErr) => {
-          this._logger.warn(
-            `Could not clean up pending refund decisions for org ${organizationId}: ${
-              (cleanupErr as Error)?.message ?? String(cleanupErr)
-            }`
-          );
-        });
+      const ownedIds = chargeIds.filter((chargeId) => attemptOwned.has(chargeId));
+      if (ownedIds.length) {
+        await this._paymentEventRepository
+          .deletePendingRefundDecisions(binding.providerId, ownedIds, attemptId)
+          .catch((cleanupErr) => {
+            this._logger.warn(
+              `Could not clean up pending refund decisions for org ${organizationId}: ${
+                (cleanupErr as Error)?.message ?? String(cleanupErr)
+              }`
+            );
+          });
+      }
       throw err;
     }
     const refunded = new Set(result.refunded);
-    const notRefunded = chargeIds.filter((chargeId) => !refunded.has(chargeId));
-    if (notRefunded.length) {
+    const notRefundedOwned = chargeIds.filter(
+      (chargeId) => !refunded.has(chargeId) && attemptOwned.has(chargeId)
+    );
+    if (notRefundedOwned.length) {
       await this._paymentEventRepository
-        .deletePendingRefundDecisions(binding.providerId, notRefunded, attemptId)
+        .deletePendingRefundDecisions(binding.providerId, notRefundedOwned, attemptId)
         .catch((cleanupErr) => {
           this._logger.warn(
-            `Could not clean up refund decisions for unrefunded charges ${notRefunded.join(
+            `Could not clean up refund decisions for unrefunded charges ${notRefundedOwned.join(
               ', '
             )}: ${(cleanupErr as Error)?.message ?? String(cleanupErr)}`
           );
@@ -2573,19 +2591,31 @@ export class PaymentsService {
           !!refundDecision && !refundDecision.cancelSubscription;
         // Identify whether the live row is the same local subscription the
         // operator refund HTTP path cancelled. A later resubscription creates a
-        // new row (new id/vendor ref) under the same customer; a delayed
-        // refund webhook must not tear that paying subscription down. Prefer
-        // the vendor ref when recorded because an interrupted local delete can
-        // be overwritten in place by a later checkout.
+        // new row (new id/vendor ref) or upserts the legacy row in place with a
+        // new vendor ref/identifier under the same customer; a delayed refund
+        // webhook must not tear that paying subscription down. Prefer the
+        // vendor ref when recorded because an interrupted local delete can be
+        // overwritten in place by a later checkout. Legacy rows recorded before
+        // providerSubscriptionRef existed must still have a null vendor ref and
+        // an unchanged purchase identifier (and row id when recorded).
+        const recordedProviderRef = refundDecision?.providerSubscriptionRef ?? null;
+        const recordedIdentifier = refundDecision?.subscriptionIdentifier ?? null;
+        const liveProviderRef = dbSub?.providerSubscriptionRef ?? null;
+        const liveIdentifier = dbSub?.identifier ?? null;
         const cancelledSubscriptionMatches =
           !!refundDecision &&
           !!dbSub &&
-          (refundDecision.providerSubscriptionRef
-            ? dbSub.providerSubscriptionRef === refundDecision.providerSubscriptionRef
-            : !!refundDecision.subscriptionId &&
-              dbSub.id === refundDecision.subscriptionId);
+          (recordedProviderRef
+            ? liveProviderRef === recordedProviderRef
+            : liveProviderRef === null &&
+              liveIdentifier === recordedIdentifier &&
+              (!!refundDecision.subscriptionId || recordedIdentifier !== null) &&
+              (!refundDecision.subscriptionId ||
+                dbSub.id === refundDecision.subscriptionId));
         const decisionIdentityRecorded =
-          !!refundDecision?.subscriptionId || !!refundDecision?.providerSubscriptionRef;
+          !!refundDecision?.subscriptionId ||
+          !!refundDecision?.providerSubscriptionRef ||
+          !!refundDecision?.subscriptionIdentifier;
         const operatorCancelled =
           !!refundDecision &&
           refundDecision.cancelSubscription &&

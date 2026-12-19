@@ -321,10 +321,12 @@ from `POST /billing/refund-charges`, the endpoint records that choice before cal
 resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
 in flight: `false` keeps the subscription active, while the default `true` path recognizes that the
 operator request already cancelled it instead of reporting it as left active. A delayed webhook for
-an already-cancelled operator refund never tears down a later resubscription, and a failed or
-partial retry preserves the finalized decision for a charge that was already refunded. Every
-refund/dispute webhook raises an operator alert (logged warning, audit row when the organization
-resolves, and an email to `ADMIN_NOTIFICATIONS_EMAIL` when configured).
+an already-cancelled operator refund never tears down a later resubscription (the recorded row id,
+vendor ref and purchase identifier must still match, including legacy rows with a null vendor ref),
+and a failed or partial retry preserves any decision already recorded for a charge — finalized or
+pending for an earlier attempt — without overwriting it. Every refund/dispute webhook raises an
+operator alert (logged warning, audit row when the organization resolves, and an email to
+`ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 

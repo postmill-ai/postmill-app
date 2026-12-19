@@ -133,14 +133,13 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     }),
     beginRefundDecision: vi.fn().mockImplementation(async (data: any) => {
       const key = refundDecisionKey(data.provider, data.chargeId);
-      const existing = refundDecisions.get(key);
-      if (existing && !existing.pending) {
+      if (refundDecisions.has(key)) {
         return false;
       }
       const now = new Date();
       refundDecisions.set(key, {
-        id: existing?.id ?? `prd_${key}`,
-        createdAt: existing?.createdAt ?? now,
+        id: `prd_${key}`,
+        createdAt: now,
         updatedAt: now,
         provider: data.provider,
         chargeId: data.chargeId,
@@ -152,6 +151,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
         cancellationError: null,
         subscriptionId: data.subscriptionId ?? null,
         providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+        subscriptionIdentifier: data.subscriptionIdentifier ?? null,
       });
       return true;
     }),
@@ -167,6 +167,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
         attemptId: data.attemptId ?? existing?.attemptId ?? null,
         subscriptionId: data.subscriptionId ?? null,
         providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+        subscriptionIdentifier: data.subscriptionIdentifier ?? null,
         cancellationError: data.cancellationError ?? null,
         ...data,
       };
@@ -3991,6 +3992,7 @@ describe('refund-charges cancellation choice', () => {
       attemptId: expect.any(String),
       subscriptionId: null,
       providerSubscriptionRef: null,
+      subscriptionIdentifier: null,
     });
     expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toMatchObject({
       provider: 'stripe',
@@ -4037,6 +4039,7 @@ describe('refund-charges cancellation choice', () => {
       attemptId: expect.any(String),
       subscriptionId: null,
       providerSubscriptionRef: null,
+      subscriptionIdentifier: null,
     });
     expect(paymentEventRepository.recordRefundDecision).toHaveBeenCalledWith({
       provider: 'stripe',
@@ -4049,6 +4052,7 @@ describe('refund-charges cancellation choice', () => {
       cancellationError: null,
       subscriptionId: null,
       providerSubscriptionRef: null,
+      subscriptionIdentifier: null,
     });
     expect(paymentEventRepository.beginRefundDecision).toHaveBeenCalledTimes(2);
     expect(paymentEventRepository.recordRefundDecision).toHaveBeenCalledTimes(1);
@@ -4304,6 +4308,7 @@ describe('refund and dispute webhook events', () => {
         attemptId: expect.any(String),
         subscriptionId: 'sub_old',
         providerSubscriptionRef: 'sub_vendor_old',
+        subscriptionIdentifier: null,
       })
     );
     expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toMatchObject({
@@ -4312,6 +4317,7 @@ describe('refund and dispute webhook events', () => {
       cancelSubscription: false,
       subscriptionId: 'sub_old',
       providerSubscriptionRef: 'sub_vendor_old',
+      subscriptionIdentifier: null,
     });
     expect(paymentEventRepository.beginRefundDecision.mock.invocationCallOrder[0]).toBeLessThan(
       capability.refund.mock.invocationCallOrder[0]
@@ -4367,6 +4373,184 @@ describe('refund and dispute webhook events', () => {
       expect.objectContaining({
         action: 'billing.charge.refunded',
         metadata: expect.objectContaining({ operatorDecision: 'keep' }),
+      })
+    );
+  });
+
+  it('preserves a pending keep-active decision across a failed retry and delayed webhook', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, notificationService, audit, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      id: 'sub_old',
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_vendor_old',
+      identifier: 'purchase_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    });
+    capability.refund.mockResolvedValueOnce({ refunded: ['ch_1'], failed: [] });
+    paymentEventRepository.recordRefundDecision.mockRejectedValueOnce(new Error('db write failed'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.refundCharges('org-1', ['ch_1'], false)).resolves.toEqual({
+      refunded: ['ch_1'],
+      failed: [],
+      cancelled: false,
+    });
+    const pendingDecision = paymentEventRepository.refundDecisions.get('stripe:ch_1');
+    expect(pendingDecision).toMatchObject({
+      cancelSubscription: false,
+      pending: true,
+      cancelled: false,
+      subscriptionIdentifier: 'purchase_old',
+    });
+
+    // A duplicate submit/retry includes the same already-refunded charge. The
+    // vendor reports it failed; cleanup must not delete the pre-existing
+    // pending keep-active row or overwrite its choice.
+    capability.refund.mockResolvedValueOnce({ refunded: [], failed: ['ch_1'] });
+    await expect(service.refundCharges('org-1', ['ch_1'])).resolves.toEqual({
+      refunded: [],
+      failed: ['ch_1'],
+      cancelled: false,
+    });
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toBe(pendingDecision);
+
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: false,
+    });
+    warn.mockRestore();
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'billing.charge.refunded',
+        metadata: expect.objectContaining({
+          autoRevoked: false,
+          operatorDecision: 'keep',
+          chargeId: 'ch_1',
+        }),
+      })
+    );
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/Billing alert: refund/),
+      expect.stringContaining('kept active by operator refund decision')
+    );
+  });
+
+  it('does not tear down an in-place legacy resubscription when the recorded vendor ref was null', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, notificationService, audit, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      id: 'sub_legacy',
+      provider: 'stripe',
+      providerSubscriptionRef: null,
+      identifier: 'purchase_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    });
+    capability.refund.mockResolvedValueOnce({ refunded: ['ch_1'], failed: [] });
+
+    await expect(service.refundCharges('org-1', ['ch_1'])).resolves.toEqual({
+      refunded: ['ch_1'],
+      failed: [],
+      cancelled: true,
+    });
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toMatchObject({
+      cancelSubscription: true,
+      pending: false,
+      cancelled: true,
+      subscriptionId: 'sub_legacy',
+      providerSubscriptionRef: null,
+      subscriptionIdentifier: 'purchase_old',
+    });
+
+    // The customer resubscribed after an interrupted local delete; the legacy
+    // row was upserted in place with a new vendor ref and purchase identifier.
+    subscriptionService.getSubscription.mockResolvedValue({
+      id: 'sub_legacy',
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_vendor_new',
+      identifier: 'purchase_new',
+      subscriptionTier: 'PRO',
+      deletedAt: null,
+    });
+    subscriptionService.deleteSubscription.mockClear();
+    audit.record.mockClear();
+    capability.cancelNow.mockClear();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: true,
+    });
+    warn.mockRestore();
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'billing.subscription.changed' })
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'billing.charge.refunded',
+        metadata: expect.objectContaining({
+          operatorDecision: 'cancelled',
+          chargeId: 'ch_1',
+        }),
+      })
+    );
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/Billing alert: refund/),
+      expect.stringContaining('already cancelled by the operator refund')
+    );
+  });
+
+  it('finishes interrupted local teardown for the same legacy row whose vendor ref is still null', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, audit, paymentEventRepository } = build();
+    const legacy = {
+      id: 'sub_legacy',
+      provider: 'stripe',
+      providerSubscriptionRef: null,
+      identifier: 'purchase_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    };
+    subscriptionService.getSubscription.mockResolvedValue(legacy);
+    capability.refund.mockResolvedValueOnce({ refunded: ['ch_1'], failed: [] });
+
+    await expect(service.refundCharges('org-1', ['ch_1'])).resolves.toEqual({
+      refunded: ['ch_1'],
+      failed: [],
+      cancelled: true,
+    });
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toMatchObject({
+      subscriptionId: 'sub_legacy',
+      providerSubscriptionRef: null,
+      subscriptionIdentifier: 'purchase_old',
+    });
+    subscriptionService.deleteSubscription.mockClear();
+    audit.record.mockClear();
+    capability.cancelNow.mockClear();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: true,
+    });
+    warn.mockRestore();
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'billing.subscription.changed',
+        metadata: { status: 'deleted' },
       })
     );
   });

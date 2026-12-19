@@ -27,6 +27,7 @@ export interface PaymentRefundDecisionRecord {
   cancellationError: string | null;
   subscriptionId: string | null;
   providerSubscriptionRef: string | null;
+  subscriptionIdentifier: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -337,10 +338,12 @@ export class PaymentEventRepository {
     cancellationError?: string | null;
     subscriptionId?: string | null;
     providerSubscriptionRef?: string | null;
+    subscriptionIdentifier?: string | null;
   }): Promise<PaymentRefundDecisionRecord> {
     const pending = data.pending ?? false;
     const subscriptionId = data.subscriptionId ?? null;
     const providerSubscriptionRef = data.providerSubscriptionRef ?? null;
+    const subscriptionIdentifier = data.subscriptionIdentifier ?? null;
     const attemptId = data.attemptId ?? null;
     return this._refundDecisionModel.upsert({
       where: {
@@ -360,6 +363,7 @@ export class PaymentEventRepository {
         cancellationError: data.cancellationError ?? null,
         subscriptionId,
         providerSubscriptionRef,
+        subscriptionIdentifier,
       },
       update: {
         organizationId: data.organizationId,
@@ -370,17 +374,20 @@ export class PaymentEventRepository {
         cancellationError: data.cancellationError ?? null,
         subscriptionId,
         providerSubscriptionRef,
+        subscriptionIdentifier,
       },
     });
   }
 
   /**
    * Reserve an attempt-scoped pending decision for a charge before the vendor
-   * refund call. A finalized decision (pending=false) is durable and is never
-   * overwritten or deleted by a later retry: return false so the caller leaves
-   * it intact unless the vendor confirms a new refund. An existing pending row
-   * from another attempt can be taken over so a crashed attempt cannot wedge
-   * the charge forever.
+   * refund call. Returns true only when this attempt inserted the row and
+   * therefore owns its cleanup. Any existing row -- finalized or a pending row
+   * left by an earlier attempt (including a completed refund whose final
+   * finalization write failed) -- is left untouched and returns false, so a
+   * failed retry can never overwrite or delete a durable keep-active or
+   * cancelled-subscription decision. A later successful refund finalizes the
+   * existing row via `recordRefundDecision`.
    */
   async beginRefundDecision(data: {
     provider: string;
@@ -390,6 +397,7 @@ export class PaymentEventRepository {
     attemptId: string;
     subscriptionId?: string | null;
     providerSubscriptionRef?: string | null;
+    subscriptionIdentifier?: string | null;
   }): Promise<boolean> {
     const inserted = await this._refundDecisionModel.createMany({
       data: [
@@ -405,36 +413,12 @@ export class PaymentEventRepository {
           cancellationError: null,
           subscriptionId: data.subscriptionId ?? null,
           providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+          subscriptionIdentifier: data.subscriptionIdentifier ?? null,
         },
       ],
       skipDuplicates: true,
     });
-    if (inserted.count === 1) {
-      return true;
-    }
-    const existing = await this._refundDecisionModel.findUnique({
-      where: {
-        provider_chargeId: { provider: data.provider, chargeId: data.chargeId },
-      },
-      select: { pending: true },
-    });
-    if (!existing?.pending) {
-      return false;
-    }
-    const claimed = await this._refundDecisionModel.updateMany({
-      where: { provider: data.provider, chargeId: data.chargeId, pending: true },
-      data: {
-        organizationId: data.organizationId,
-        cancelSubscription: data.cancelSubscription,
-        pending: true,
-        attemptId: data.attemptId,
-        cancelled: false,
-        cancellationError: null,
-        subscriptionId: data.subscriptionId ?? null,
-        providerSubscriptionRef: data.providerSubscriptionRef ?? null,
-      },
-    });
-    return claimed.count === 1;
+    return inserted.count === 1;
   }
 
   async getRefundDecision(
@@ -462,9 +446,9 @@ export class PaymentEventRepository {
   }
 
   /**
-   * Remove only the pending decisions written by this attempt for charges the
-   * vendor did not refund. Finalized rows and pending rows owned by another
-   * attempt are preserved.
+   * Remove only the pending decisions inserted by this attempt for charges the
+   * vendor did not refund. Finalized rows and pre-existing pending rows from
+   * another attempt are never touched.
    */
   async deletePendingRefundDecisions(
     provider: string,
