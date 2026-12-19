@@ -9099,6 +9099,7 @@
   "designer_blend_lighter_color": "より明るい色",
   "generator_media_load_failed_title": "生成されたメディアを読み込めませんでした",
   "generator_media_load_failed_description": "この投稿に添付された画像を読み込めませんでした。再試行するか、画像なしで続行してください。",
+  "generator_thread_storage_unavailable": "ブラウザがこの生成されたスレッドの保存をブロックしました。このタブでサイトストレージを許可してから、もう一度お試しください。",
   "continue_without_media": "メディアなしで続行",
   "billing_manager_required_title": "サブスクリプションを開始できるのはオーナーまたは請求管理者のみです",
   "billing_manager_required_description": "このワークスペースのオーナーまたは請求管理者にプランの変更を依頼してください。",

@@ -9107,6 +9107,7 @@
   "designer_blend_lighter_color": "Colore più chiaro",
   "generator_media_load_failed_title": "Impossibile caricare i media generati",
   "generator_media_load_failed_description": "Non è stato possibile caricare le immagini associate a questo post. Riprova oppure continua senza di esse.",
+  "generator_thread_storage_unavailable": "Il browser ha bloccato il salvataggio di questa discussione generata. Consenti l'archiviazione del sito per questa scheda e riprova.",
   "continue_without_media": "Continua senza media",
   "billing_manager_required_title": "Solo un proprietario o un responsabile della fatturazione può abbonarsi",
   "billing_manager_required_description": "Chiedi a un proprietario o a un responsabile della fatturazione in questo spazio di lavoro di cambiare piano.",
