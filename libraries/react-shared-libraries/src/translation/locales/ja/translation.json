@@ -9115,5 +9115,21 @@
   "generator_thread_storage_unavailable": "ブラウザがこの生成されたスレッドの保存をブロックしました。このタブでサイトストレージを許可してから、もう一度お試しください。",
   "comment_inbox.mark_handled_failed": "このコメントを対応済みにできませんでした — もう一度お試しください",
   "comment_inbox.status_update_failed": "コメントのステータスを更新できませんでした — もう一度お試しください",
-  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください"
+  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください",
+  "email_verification": "メールアドレスの確認",
+  "verified": "確認済み",
+  "not_verified": "未確認",
+  "email_verified_description": "このメールアドレスはアカウントで確認済みです。",
+  "email_not_verified_description": "受信トレイに送信されたリンクでこのメールアドレスを確認してください。",
+  "email_placeholder_description": "このアカウントはメールを受信できないプレースホルダーアドレスを使用しているため、確認できません。",
+  "verification_email_sent": "確認メールを送信しました。受信トレイでリンクを確認してください。",
+  "send_verification_email": "確認メールを送信",
+  "verification_email_failed": "確認メールを送信できませんでした。もう一度お試しください。",
+  "verify_your_email": "メールアドレスを確認",
+  "email_verified_success": "メールアドレスが確認されました。このタブを閉じてアカウントに戻れます。",
+  "go_to_account_settings": "アカウント設定へ移動",
+  "email_verification_link_invalid": "この確認リンクは無効または期限切れです。",
+  "request_new_verification_link": "新しいリンクをリクエスト",
+  "confirm_your_email_address": "Postmill アカウントのメールアドレスとしてこのアドレスを確認してください。",
+  "verify_email_address": "メールアドレスを確認する"
 }

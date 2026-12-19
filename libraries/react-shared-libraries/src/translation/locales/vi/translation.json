@@ -9115,5 +9115,21 @@
   "generator_thread_storage_unavailable": "Trình duyệt của bạn đã chặn việc lưu chuỗi bài đăng đã tạo này. Hãy cho phép bộ nhớ trang web cho tab này rồi thử lại.",
   "comment_inbox.mark_handled_failed": "Không thể đánh dấu bình luận này là đã xử lý — vui lòng thử lại",
   "comment_inbox.status_update_failed": "Không thể cập nhật trạng thái bình luận — vui lòng thử lại",
-  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại"
+  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại",
+  "email_verification": "Xác minh email",
+  "verified": "Đã xác minh",
+  "not_verified": "Chưa xác minh",
+  "email_verified_description": "Địa chỉ này đã được xác nhận cho tài khoản của bạn.",
+  "email_not_verified_description": "Xác nhận địa chỉ này bằng liên kết được gửi đến hộp thư của bạn.",
+  "email_placeholder_description": "Tài khoản này dùng địa chỉ giữ chỗ không thể nhận email nên không thể xác minh.",
+  "verification_email_sent": "Đã gửi email xác minh. Hãy kiểm tra hộp thư để tìm liên kết.",
+  "send_verification_email": "Gửi email xác minh",
+  "verification_email_failed": "Không thể gửi email xác minh. Vui lòng thử lại.",
+  "verify_your_email": "Xác minh email của bạn",
+  "email_verified_success": "Địa chỉ email của bạn đã được xác minh. Bạn có thể đóng thẻ này và quay lại tài khoản.",
+  "go_to_account_settings": "Đi đến cài đặt tài khoản",
+  "email_verification_link_invalid": "Liên kết xác minh này không hợp lệ hoặc đã hết hạn.",
+  "request_new_verification_link": "Yêu cầu liên kết mới",
+  "confirm_your_email_address": "Xác nhận địa chỉ này cho tài khoản Postmill của bạn.",
+  "verify_email_address": "Xác minh địa chỉ email"
 }

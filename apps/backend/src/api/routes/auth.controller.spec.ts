@@ -1332,6 +1332,45 @@ describe('AuthController — F1 behavioural tests', () => {
     });
   });
 
+  describe('POST /verify-email', () => {
+    it('returns the verification outcome for a same-origin code', async () => {
+      const verifyEmail = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const { controller } = makeController({
+        authService: { verifyEmail } as any,
+      });
+
+      await expect(
+        controller.verifyEmail(
+          { headers: { origin: 'https://app.example.com' } } as any,
+          { code: 'verify-code' }
+        )
+      ).resolves.toEqual({ verified: true });
+      await expect(
+        controller.verifyEmail(
+          { headers: { origin: 'https://app.example.com' } } as any,
+          { code: 'bad-code' }
+        )
+      ).resolves.toEqual({ verified: false });
+      expect(verifyEmail).toHaveBeenNthCalledWith(1, 'verify-code');
+      expect(verifyEmail).toHaveBeenNthCalledWith(2, 'bad-code');
+    });
+
+    it('rejects a cross-site submission before consuming the code', async () => {
+      const verifyEmail = vi.fn();
+      const { controller } = makeController({
+        authService: { verifyEmail } as any,
+      });
+
+      await expect(
+        controller.verifyEmail(
+          { headers: { origin: 'https://attacker.example' } } as any,
+          { code: 'verify-code' }
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(verifyEmail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('POST /activate origin guard', () => {
     it('rejects a cross-site urlencoded activation before consuming the code', async () => {
       const activate = vi.fn();

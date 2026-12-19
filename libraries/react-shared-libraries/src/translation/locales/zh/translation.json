@@ -9115,5 +9115,21 @@
   "generator_thread_storage_unavailable": "浏览器阻止了保存此生成的主题串。请允许此标签页使用网站存储，然后重试。",
   "comment_inbox.mark_handled_failed": "无法将此评论标记为已处理 — 请重试",
   "comment_inbox.status_update_failed": "无法更新评论状态 — 请重试",
-  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试"
+  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试",
+  "email_verification": "邮箱验证",
+  "verified": "已验证",
+  "not_verified": "未验证",
+  "email_verified_description": "此地址已为您的账户确认。",
+  "email_not_verified_description": "请通过发送到您收件箱的链接确认此地址。",
+  "email_placeholder_description": "此账户使用无法接收邮件的占位地址，因此无法验证。",
+  "verification_email_sent": "验证邮件已发送。请检查您的收件箱以获取链接。",
+  "send_verification_email": "发送验证邮件",
+  "verification_email_failed": "无法发送验证邮件。请重试。",
+  "verify_your_email": "验证您的邮箱",
+  "email_verified_success": "您的邮箱地址已验证。您可以关闭此标签页并返回账户。",
+  "go_to_account_settings": "前往账户设置",
+  "email_verification_link_invalid": "此验证链接无效或已过期。",
+  "request_new_verification_link": "请求新链接",
+  "confirm_your_email_address": "确认此地址以用于您的 Postmill 账户。",
+  "verify_email_address": "验证邮箱地址"
 }

@@ -9123,5 +9123,21 @@
   "generator_thread_storage_unavailable": "Tu navegador bloqueó el guardado de este hilo generado. Permite el almacenamiento del sitio para esta pestaña y vuelve a intentarlo.",
   "comment_inbox.mark_handled_failed": "No se pudo marcar este comentario como gestionado — inténtalo de nuevo",
   "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
-  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo",
+  "email_verification": "Verificación de correo electrónico",
+  "verified": "Verificado",
+  "not_verified": "No verificado",
+  "email_verified_description": "Esta dirección está confirmada para tu cuenta.",
+  "email_not_verified_description": "Confirma esta dirección con un enlace enviado a tu bandeja de entrada.",
+  "email_placeholder_description": "Esta cuenta usa una dirección de marcador de posición que no puede recibir correo, por lo que no se puede verificar.",
+  "verification_email_sent": "Correo de verificación enviado. Revisa tu bandeja de entrada para encontrar el enlace.",
+  "send_verification_email": "Enviar correo de verificación",
+  "verification_email_failed": "No se pudo enviar el correo de verificación. Inténtalo de nuevo.",
+  "verify_your_email": "Verifica tu correo electrónico",
+  "email_verified_success": "Tu dirección de correo electrónico está verificada. Puedes cerrar esta pestaña y volver a tu cuenta.",
+  "go_to_account_settings": "Ir a la configuración de la cuenta",
+  "email_verification_link_invalid": "Este enlace de verificación no es válido o ha caducado.",
+  "request_new_verification_link": "Solicitar un enlace nuevo",
+  "confirm_your_email_address": "Confirma esta dirección para tu cuenta de Postmill.",
+  "verify_email_address": "Verificar dirección de correo electrónico"
 }

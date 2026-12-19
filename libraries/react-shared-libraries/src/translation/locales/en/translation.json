@@ -9115,5 +9115,21 @@
   "generator_thread_storage_unavailable": "Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.",
   "comment_inbox.mark_handled_failed": "Couldn't mark this comment as handled — please try again",
   "comment_inbox.status_update_failed": "Couldn't update the comment status — please try again",
-  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again"
+  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again",
+  "email_verification": "Email verification",
+  "verified": "Verified",
+  "not_verified": "Not verified",
+  "email_verified_description": "This address is confirmed for your account.",
+  "email_not_verified_description": "Confirm this address with a link sent to your inbox.",
+  "email_placeholder_description": "This account uses a placeholder address that cannot receive email, so it cannot be verified.",
+  "verification_email_sent": "Verification email sent. Check your inbox for the link.",
+  "send_verification_email": "Send verification email",
+  "verification_email_failed": "Could not send the verification email. Please try again.",
+  "verify_your_email": "Verify your email",
+  "email_verified_success": "Your email address is verified. You can close this tab and return to your account.",
+  "go_to_account_settings": "Go to account settings",
+  "email_verification_link_invalid": "This verification link is invalid or has expired.",
+  "request_new_verification_link": "Request a new link",
+  "confirm_your_email_address": "Confirm this address for your Postmill account.",
+  "verify_email_address": "Verify email address"
 }
