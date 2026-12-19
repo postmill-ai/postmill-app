@@ -120,6 +120,47 @@ describe('useGenerate timed-out STT polling', () => {
   });
 });
 
+describe('useGenerate selection changes', () => {
+  it('KAN-2687: ignores a run response when the model selection changed in flight', async () => {
+    let resolveFetch!: (value: Response) => void;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+    const { result } = renderHook(() => useGenerate());
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        id: 'other/model',
+        name: 'Other Model',
+        coverImageUrl: null,
+        warm: false,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['prompt'],
+          properties: { prompt: { type: 'string', title: 'Prompt' } },
+        },
+      });
+    });
+
+    await act(async () => {
+      resolveFetch(ok({ status: 'pending', jobId: 'job-old' }));
+      await pending;
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.selectedModel?.id).toBe('other/model');
+    expect(state.runState).toBe('idle');
+    expect(state.result).toBeNull();
+  });
+});
+
 describe('useGenerate overlapping attempts', () => {
   const deferredFetch = () => {
     const resolvers: Array<(value: Response) => void> = [];
