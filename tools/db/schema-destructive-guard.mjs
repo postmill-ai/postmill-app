@@ -508,27 +508,27 @@ function decodeEString(text) {
 // Skip whitespace and comments from `start`, reporting whether the skipped
 // whitespace contained a newline (PostgreSQL concatenates adjacent string
 // constants only when they are separated by a newline).
-function skipStringGap(sql, start) {
+function skipStringGap(sql, start, limit = sql.length) {
   let i = start;
   let newline = false;
   for (;;) {
-    while (i < sql.length && /\s/.test(sql[i])) {
+    while (i < limit && /\s/.test(sql[i])) {
       if (sql[i] === '\n' || sql[i] === '\r') newline = true;
       i++;
     }
-    if (i < sql.length && sql.startsWith('--', i)) {
+    if (i + 1 < limit && sql.startsWith('--', i)) {
       i += 2;
-      while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') i++;
+      while (i < limit && sql[i] !== '\n' && sql[i] !== '\r') i++;
       continue;
     }
-    if (i < sql.length && sql.startsWith('/*', i)) {
+    if (i + 1 < limit && sql.startsWith('/*', i)) {
       let nest = 1;
       i += 2;
-      while (i < sql.length && nest > 0) {
-        if (sql.startsWith('/*', i)) {
+      while (i < limit && nest > 0) {
+        if (i + 1 < limit && sql.startsWith('/*', i)) {
           nest++;
           i += 2;
-        } else if (sql.startsWith('*/', i)) {
+        } else if (i + 1 < limit && sql.startsWith('*/', i)) {
           nest--;
           i += 2;
         } else {
@@ -576,9 +576,9 @@ function decodeUnicodeStringBody(raw, escapeChar) {
 // `N'...'`, `E'...'`, `U&'...'` (including its own optional `UESCAPE` clause)
 // or a dollar-quoted `$$...$$`/`$tag$...$tag$` — returning its decoded value
 // and the offset just past the token, or null when it is not closed.
-function readUescapeStringToken(sql, start) {
+function readUescapeStringToken(sql, start, limit = sql.length) {
   const char = sql[start];
-  const next = sql[start + 1];
+  const next = start + 1 < limit ? sql[start + 1] : undefined;
   const escapePrefix = (char === 'E' || char === 'e') && next === "'";
   const nationalPrefix = (char === 'N' || char === 'n') && next === "'";
   if (char === "'" || escapePrefix || nationalPrefix) {
@@ -586,10 +586,10 @@ function readUescapeStringToken(sql, start) {
     const bodyStart = start + (escapePrefix || nationalPrefix ? 2 : 1);
     let j = bodyStart;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (escapes && sql[j] === '\\') j += 2;
       else if (sql[j] === "'") {
-        if (sql[j + 1] === "'") j += 2;
+        if (j + 1 < limit && sql[j + 1] === "'") j += 2;
         else {
           j++;
           closed = true;
@@ -597,21 +597,22 @@ function readUescapeStringToken(sql, start) {
         }
       } else j++;
     }
-    if (!closed) return null;
+    if (!closed || j > limit) return null;
     const body = sql.slice(bodyStart, j - 1);
     return { value: escapes ? decodeEString(body) : body.replaceAll("''", "'"), end: j };
   }
   if (
     (char === 'U' || char === 'u') &&
     next === '&' &&
+    start + 2 < limit &&
     sql[start + 2] === "'"
   ) {
     let raw = '';
     let j = start + 3;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (sql[j] === "'") {
-        if (sql[j + 1] === "'") {
+        if (j + 1 < limit && sql[j + 1] === "'") {
           raw += "'";
           j += 2;
         } else {
@@ -629,14 +630,15 @@ function readUescapeStringToken(sql, start) {
     let escapeChar = '\\';
     // A U& string constant may carry its own UESCAPE clause; the clause value
     // is itself any PostgreSQL Sconst, including a nested U& escaped literal,
-    // N-prefixed literal, dollar-quoted literal or newline continuation.
-    const gap = skipStringGap(sql, end);
-    if (gap.end < sql.length) {
-      const word = IDENTIFIER_WORD.exec(sql.slice(gap.end, gap.end + 128));
+    // N-prefixed literal, E-prefixed literal, dollar-quoted literal or
+    // newline continuation.
+    const gap = skipStringGap(sql, end, limit);
+    if (gap.end < limit) {
+      const word = IDENTIFIER_WORD.exec(sql.slice(gap.end, Math.min(limit, gap.end + 128)));
       if (word && word[0].toUpperCase() === 'UESCAPE') {
-        const quote = skipStringGap(sql, gap.end + word[0].length);
-        if (quote.end < sql.length) {
-          const constant = readUescapeString(sql, quote.end);
+        const quote = skipStringGap(sql, gap.end + word[0].length, limit);
+        if (quote.end < limit) {
+          const constant = readUescapeString(sql, quote.end, limit);
           if (constant && isValidUescapeValue(constant.value)) {
             escapeChar = constant.value;
             end = constant.end;
@@ -649,7 +651,7 @@ function readUescapeStringToken(sql, start) {
   const tag = dollarTagAt(sql, start);
   if (tag) {
     const close = sql.indexOf(tag[0], start + tag[0].length);
-    if (close === -1) return null;
+    if (close === -1 || close + tag[0].length > limit) return null;
     return { value: sql.slice(start + tag[0].length, close), end: close + tag[0].length };
   }
   return null;
@@ -659,22 +661,21 @@ function readUescapeStringToken(sql, start) {
 // `U&'...'`, `$$...$$` or `$tag$...$tag$`), including adjacent string constants
 // separated by whitespace with a newline, returning its decoded value and end
 // offset, or null when it is not a closed string constant.
-function readUescapeString(sql, start) {
-  const first = readUescapeStringToken(sql, start);
+function readUescapeString(sql, start, limit = sql.length) {
+  const first = readUescapeStringToken(sql, start, limit);
   if (!first) return null;
   let value = first.value;
   let end = first.end;
   for (;;) {
-    const gap = skipStringGap(sql, end);
-    if (!gap.newline) break;
-    const next = readUescapeStringToken(sql, gap.end);
+    const gap = skipStringGap(sql, end, limit);
+    if (!gap.newline || gap.end >= limit) break;
+    const next = readUescapeStringToken(sql, gap.end, limit);
     if (!next) break;
     value += next.value;
     end = next.end;
   }
   return { value, end };
 }
-
 // The offset just after a PostgreSQL Unicode-escaped quoted identifier
 // `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
 // no such identifier starts there. The clause is part of the same identifier
@@ -778,21 +779,25 @@ function startsAlterTableAction(masked, index) {
 // Skip whitespace and comments from `index`, returning the next significant
 // offset. Used to spot a function call whose name and `(` are separated by
 // whitespace or a comment.
-function skipWhitespaceAndComments(sql, index) {
+function skipWhitespaceAndComments(sql, index, limit = sql.length) {
   let i = index;
   for (;;) {
-    while (i < sql.length && /\s/.test(sql[i])) i++;
-    if (sql.startsWith('--', i)) {
+    while (i < limit && /\s/.test(sql[i])) i++;
+    if (i < limit && sql[i] === '-' && sql[i + 1] === '-') {
       const newline = sql.indexOf('\n', i);
-      i = newline === -1 ? sql.length : newline;
-    } else if (sql.startsWith('/*', i)) {
+      i = newline === -1 || newline >= limit ? limit : newline;
+    } else if (
+      i + 1 < limit &&
+      sql[i] === '/' &&
+      sql[i + 1] === '*'
+    ) {
       let nest = 1;
       i += 2;
-      while (i < sql.length && nest > 0) {
-        if (sql.startsWith('/*', i)) {
+      while (i < limit && nest > 0) {
+        if (i + 1 < limit && sql[i] === '/' && sql[i + 1] === '*') {
           nest++;
           i += 2;
-        } else if (sql.startsWith('*/', i)) {
+        } else if (i + 1 < limit && sql[i] === '*' && sql[i + 1] === '/') {
           nest--;
           i += 2;
         } else {
@@ -913,6 +918,167 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// Skip a PostgreSQL type name after a `::` cast operator (from `index`, just
+// after the `::`). A cast's type is expression syntax, not a run-time value: if
+// its words were collected as a pending identifier they would be flattened to
+// an ` x ` placeholder and split literals that PostgreSQL concatenates directly
+// (`'ALTER TABLE x RENA'::text || 'ME TO y'`). Handles schema-qualified and
+// quoted names, multi-word built-ins, type modifiers, and array suffixes.
+function skipCastType(sql, index, limit = sql.length) {
+  let i = skipWhitespaceAndComments(sql, index, limit);
+  const readName = () => {
+    if (i >= limit) return null;
+    if (sql[i] === '"') {
+      const start = i;
+      i++;
+      while (i < limit) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      return { text: sql.slice(start, i), quoted: true };
+    }
+    const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(
+      sql.slice(i, limit)
+    );
+    if (!word) return null;
+    i += word[0].length;
+    return { text: word[0], quoted: false };
+  };
+  const first = readName();
+  if (!first) return Math.max(index, i);
+  let baseName = first.quoted ? null : first.text.toUpperCase();
+
+  // Schema-qualified type name (`pg_catalog.text`, `"S"."T"`).
+  for (;;) {
+    const dot = skipWhitespaceAndComments(sql, i, limit);
+    if (dot >= limit || sql[dot] !== '.') break;
+    const saved = i;
+    i = skipWhitespaceAndComments(sql, dot + 1, limit);
+    const part = readName();
+    if (!part) {
+      i = saved;
+      break;
+    }
+    if (part.quoted) baseName = null;
+  }
+
+  const peekWord = (from) => {
+    const at = skipWhitespaceAndComments(sql, from, limit);
+    const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(
+      sql.slice(at, limit)
+    );
+    return word ? { at, end: at + word[0].length, upper: word[0].toUpperCase() } : null;
+  };
+  const eatWord = (upper) => {
+    const token = peekWord(i);
+    if (token && token.upper === upper) {
+      i = token.end;
+      return true;
+    }
+    return false;
+  };
+  const eatModifier = () => {
+    const at = skipWhitespaceAndComments(sql, i, limit);
+    if (at >= limit || sql[at] !== '(') return false;
+    i = Math.min(matchingParenEnd(sql, at), limit);
+    return true;
+  };
+
+  if (baseName === 'DOUBLE') {
+    eatWord('PRECISION');
+  } else if (baseName === 'NATIONAL') {
+    if (eatWord('CHARACTER') || eatWord('CHAR')) eatWord('VARYING');
+  } else if (baseName === 'CHARACTER' || baseName === 'CHAR' || baseName === 'BIT') {
+    eatWord('VARYING');
+  } else if (baseName === 'NCHAR') {
+    eatWord('VARYING');
+  }
+
+  eatModifier();
+  if (baseName === 'TIME' || baseName === 'TIMESTAMP') {
+    const token = peekWord(i);
+    if (token && (token.upper === 'WITH' || token.upper === 'WITHOUT')) {
+      const saved = i;
+      i = token.end;
+      if (!(eatWord('TIME') && eatWord('ZONE'))) i = saved;
+    }
+  } else if (baseName === 'INTERVAL') {
+    for (;;) {
+      const token = peekWord(i);
+      if (
+        token &&
+        ['YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'TO'].includes(token.upper)
+      ) {
+        i = token.end;
+      } else if (!eatModifier()) {
+        break;
+      }
+    }
+  }
+
+  // Array type suffix (`text[]`, `integer[][]`).
+  for (;;) {
+    const at = skipWhitespaceAndComments(sql, i, limit);
+    if (at >= limit || sql[at] !== '[') break;
+    const close = sql.indexOf(']', at + 1);
+    if (close === -1 || close >= limit) break;
+    i = close + 1;
+  }
+
+  return Math.max(index, i);
+}
+
+// The top-level `AS` separating the expression and type inside
+// `CAST(expression AS type)`, or -1 when the call is not a valid CAST.
+function findCastAsIndex(sql, start, end) {
+  let depth = 0;
+  let i = start;
+  while (i < end) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = Math.min(skip, end);
+      continue;
+    }
+    const char = sql[i];
+    if (char === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (char === ')') {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+    if (
+      depth === 0 &&
+      /[A-Za-z_]/.test(char) &&
+      !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')
+    ) {
+      const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, end));
+      if (word) {
+        if (
+          word[0].toUpperCase() === 'AS' &&
+          !IDENTIFIER_CHAR.test(sql[i + word[0].length] ?? '')
+        ) {
+          return i;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+
 // Skip the collation name after a `COLLATE` keyword (from `index`, just after
 // the keyword), returning the offset after it or -1 when none follows. A
 // collation is expression syntax, not a run-time value: its name (optionally
@@ -938,29 +1104,17 @@ function skipCollationName(sql, index, limit = sql.length) {
     return i;
   };
   // A `UESCAPE '...'` clause is part of the preceding `U&"..."` identifier
-  // token, not a separate expression value.
+  // token, not a separate expression value. PostgreSQL accepts any Sconst,
+  // including dollar-quoted literals.
   const skipUescapeClause = (from) => {
     const at = skipTrivia(from);
     if (at >= limit) return from;
     const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
     if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
-    let quote = skipTrivia(at + word[0].length);
+    const quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
-    let escapes = false;
-    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
-      escapes = true;
-      quote++;
-    }
-    if (sql[quote] !== "'") return from;
-    let i = quote + 1;
-    while (i < limit) {
-      if (escapes && sql[i] === '\\') i += 2;
-      else if (sql[i] === "'") {
-        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
-        else return i + 1;
-      } else i++;
-    }
-    return limit;
+    const constant = readUescapeString(sql, quote, limit);
+    return constant && isValidUescapeValue(constant.value) ? constant.end : from;
   };
   const readName = (from) => {
     const at = skipTrivia(from);
@@ -1008,8 +1162,10 @@ function skipCollationName(sql, index, limit = sql.length) {
 // `%s` format placeholder still marks the expression unresolved, and every
 // argument not consumed as raw `%s` SQL (plus any other call argument or scalar
 // subquery) is scanned as its own execution scope so string literals inside it
-// are not silently dropped. A `COLLATE` collation name is expression syntax and
-// contributes nothing. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// are not silently dropped. A type cast (`expr::type`, `CAST(expr AS type)`)
+// contributes the flattened expression only, not a placeholder for its type
+// name. A `COLLATE` collation name is expression syntax and contributes
+// nothing. A trailing `INTO`/`USING` clause or the `LOOP` that ends
 // `FOR ... IN EXECUTE` is not part of the command string.
 // Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
 // map[i] is the source offset of code[i], `unresolved` is true when the
@@ -1139,12 +1295,14 @@ function readExecuteExpression(
       atTokenStart && /[Ee]/.test(char) && next === "'";
     const unicodePrefix =
       atTokenStart && (char === 'U' || char === 'u') && next === '&' && sql[i + 2] === "'";
-    if (escapePrefix || unicodePrefix) {
-      // `E'...'` and `U&'...'` prefixes are literal syntax, not runtime
-      // operands. Consume the literal here so the prefix never becomes a
-      // placeholder between adjacent command-string fragments.
+    const nationalPrefix =
+      atTokenStart && (char === 'N' || char === 'n') && next === "'";
+    if (escapePrefix || unicodePrefix || nationalPrefix) {
+      // `E'...'`, `U&'...'` and `N'...'` prefixes are literal syntax, not
+      // runtime operands. Consume the literal here so the prefix never becomes
+      // a placeholder between adjacent command-string fragments.
       flush();
-      const quote = i + (escapePrefix ? 1 : 2);
+      const quote = i + (unicodePrefix ? 2 : 1);
       let j = quote + 1;
       while (j < limit) {
         if (escapePrefix && sql[j] === '\\') j += 2;
@@ -1196,6 +1354,12 @@ function readExecuteExpression(
           i++;
         }
       }
+      continue;
+    }
+    if (char === ':' && next === ':') {
+      // A type cast's type name is expression syntax, not a runtime value.
+      flush();
+      i = skipCastType(sql, i + 2, limit);
       continue;
     }
     if (depth === 0 && char === ';') break;
@@ -1286,6 +1450,22 @@ function readExecuteExpression(
               appendResult(argResult);
               if (argResult.unresolved) unresolved = true;
               extraBodies.push(...argResult.extraBodies);
+            }
+          } else if (functionName === 'CAST') {
+            // `CAST(expression AS type)` runs its expression and ignores the
+            // type name; scan only the expression side of the top-level AS.
+            const asIndex = findCastAsIndex(sql, callOpen + 1, callEnd - 1);
+            if (asIndex !== -1) {
+              flush();
+              const castExpression = readExecuteExpression(sql, callOpen + 1, asIndex);
+              appendResult(castExpression);
+              if (castExpression.unresolved || castExpression.hasSqlPlaceholder) {
+                unresolved = true;
+              }
+              extraBodies.push(...castExpression.extraBodies);
+            } else {
+              emitPlaceholder(pending === -1 ? i : pending);
+              pending = -1;
             }
           } else {
             emitPlaceholder(pending === -1 ? i : pending);
@@ -1756,6 +1936,11 @@ function maskForRenameScan(sql, inCodeBody = false) {
         escapes = true;
         prefixStart = i - 1;
       } else if (
+        (sql[i - 1] === 'N' || sql[i - 1] === 'n') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')
+      ) {
+        prefixStart = i - 1;
+      } else if (
         sql[i - 1] === '&' &&
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '')
@@ -2214,11 +2399,10 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
   }
 }
 
-// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
+// Undo E'...' escapes: `\'`, `\\`, `''`, simple escapes, octal/hex byte
+// escapes, and Unicode escapes.
 function unescapeE(text) {
-  return text.replace(/\\(.)|''/gs, (match, c) =>
-    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
-  );
+  return unescapeEWithMap(text).code;
 }
 
 // Map from each decoded character of an E-string body back to its offset in the
@@ -2227,19 +2411,59 @@ function unescapeE(text) {
 function unescapeEWithMap(text) {
   let code = '';
   const map = [];
+  const appendChar = (decoded, at) => {
+    for (let unit = 0; unit < decoded.length; unit++) {
+      code += decoded[unit];
+      map.push(at);
+    }
+  };
   for (let i = 0; i < text.length; ) {
     if (text[i] === '\\' && i + 1 < text.length) {
       const c = text[i + 1];
-      code += ({ n: '\n', t: '\t', r: '\r' })[c] ?? c;
-      map.push(i);
+      if (c >= '0' && c <= '7') {
+        let digits = '';
+        let j = i + 1;
+        while (j < text.length && j < i + 4 && text[j] >= '0' && text[j] <= '7') {
+          digits += text[j];
+          j++;
+        }
+        appendChar(String.fromCharCode(parseInt(digits, 8) & 0xff), i);
+        i = j;
+        continue;
+      }
+      if (c === 'x') {
+        let digits = '';
+        let j = i + 2;
+        while (j < text.length && j < i + 4 && /[0-9A-Fa-f]/.test(text[j])) {
+          digits += text[j];
+          j++;
+        }
+        if (digits.length > 0) {
+          appendChar(String.fromCharCode(parseInt(digits, 16)), i);
+          i = j;
+          continue;
+        }
+      }
+      if (c === 'u' || c === 'U') {
+        const length = c === 'u' ? 4 : 8;
+        const digits = text.slice(i + 2, i + 2 + length);
+        if (digits.length === length && /^[0-9A-Fa-f]+$/.test(digits)) {
+          const codePoint = parseInt(digits, 16);
+          if (codePoint <= 0x10ffff) {
+            appendChar(String.fromCodePoint(codePoint), i);
+            i += 2 + length;
+            continue;
+          }
+        }
+      }
+      const decoded = ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' })[c] ?? c;
+      appendChar(decoded, i);
       i += 2;
     } else if (text[i] === "'" && text[i + 1] === "'") {
-      code += "'";
-      map.push(i);
+      appendChar("'", i);
       i += 2;
     } else {
-      code += text[i];
-      map.push(i);
+      appendChar(text[i], i);
       i++;
     }
   }
