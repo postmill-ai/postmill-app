@@ -20,7 +20,11 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  ATTACHED_CAMPAIGN_APPROVAL_RESET,
+  campaignAssignmentApprovalReset,
+  DETACHED_CAMPAIGN_APPROVAL_RESET,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
   comparePublicPostsKeys,
@@ -2973,15 +2977,54 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      operations.push(
-        this._post.model.post.updateMany({
-          where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: {
-            campaignId,
-            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
-          },
-        })
-      );
+      const groupWhere = {
+        organizationId: orgId,
+        group: root.group,
+        deletedAt: null,
+      };
+      if (campaignId === null) {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupWhere,
+            data: {
+              campaignId: null,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+      } else {
+        // A group can mix campaigns and DRAFT/non-draft rows, so approval is
+        // compared per row: rows already in the destination and non-draft
+        // siblings move without touching approval.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              OR: [
+                { state: 'DRAFT', campaignId },
+                { state: { not: 'DRAFT' } },
+              ],
+            },
+            data: { campaignId },
+          })
+        );
+        // Any DRAFT coming from a different campaign (or detached) starts a
+        // fresh destination-campaign review. This runs after the move above,
+        // which excludes those rows, so the two writes stay disjoint.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: 'DRAFT',
+              OR: [
+                { campaignId: null },
+                { campaignId: { not: campaignId } },
+              ],
+            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+      }
     }
 
     if (tagIds !== undefined) {
@@ -3007,11 +3050,22 @@ export class PostsRepository {
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
+    const current =
+      campaignId === null
+        ? null
+        : await this._post.model.post.findFirst({
+            where: { id, organizationId: orgId },
+            select: { campaignId: true, state: true },
+          });
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+        ...campaignAssignmentApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
     });
   }
