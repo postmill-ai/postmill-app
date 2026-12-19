@@ -1041,6 +1041,41 @@ export class PostsRepository {
   }
 
   /**
+   * Soft-delete every active group for a channel in a single statement and
+   * return all parent (channel-root) post ids so the caller can cancel their
+   * pending publish runs. Parent ids are read before the soft-delete, matching
+   * deletePost's ordering.
+   */
+  async deletePostsForGroups(orgId: string, groups: string[]) {
+    if (!groups.length) {
+      return { count: 0, posts: [] as Array<{ id: string }> };
+    }
+
+    const posts = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+      },
+      data: {
+        deletedAt: new Date(),
+      },
+    });
+
+    return { count, posts };
+  }
+
+  /**
    * Hard-delete imported snapshots in a group. Imported rows hold content and
    * media URLs obtained from the platform, so legal data-deletion requests must
    * remove them instead of soft-deleting them (which would keep the payload).

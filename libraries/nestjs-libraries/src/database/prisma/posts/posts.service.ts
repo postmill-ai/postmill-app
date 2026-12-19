@@ -1243,11 +1243,40 @@ export class PostsService {
     }
   }
 
+  private async _cancelPendingPublishesBatch(posts: Array<{ id: string }>) {
+    if (!posts.length) {
+      return;
+    }
+
+    if (!isInngestEnabled()) {
+      Logger.debug(
+        `Skipping post/cancel events for ${posts.length} post(s) — Inngest is disabled`
+      );
+      return;
+    }
+
+    try {
+      await inngest.send(
+        posts.map((post) => ({
+          name: 'post/cancel',
+          data: { postId: post.id },
+        }))
+      );
+    } catch (err) {
+      Logger.warn(
+        `Failed to send post/cancel events for ${posts.length} post(s): ${
+          (err as Error)?.message
+        }`
+      );
+    }
+  }
+
   /**
    * Remove the active post groups attached to a channel before the channel is
    * soft-deleted. Imported snapshots are read-only, so they are deliberately
-   * preserved instead of being routed through deletePost's guard. Every
-   * eligible group is attempted; if any cleanup fails, the caller receives an
+   * preserved instead of being routed through deletePost's guard. Eligible
+   * groups are soft-deleted in one statement and their pending publishes are
+   * cancelled in one batched send; if cleanup fails, the caller receives an
    * error so it cannot report a successful channel deletion over orphaned
    * posts.
    */
@@ -1270,43 +1299,40 @@ export class PostsService {
         .filter((row) => row.creationMethod === CreationMethod.IMPORT)
         .map((row) => row.group)
     );
-    const failures: Array<{ group: string; error: unknown }> = [];
+    const deletableGroups = groups
+      .map(({ group }) => group)
+      .filter((group) => !importedGroups.has(group));
 
-    for (const { group } of groups) {
-      if (importedGroups.has(group)) {
-        // Imported groups are intentionally preserved on channel deletion.
-        continue;
-      }
-
-      try {
-        // Already validated as non-imported by the batched guard read above, so
-        // skip deletePost's repeated per-group getPostsByGroup guard.
-        const result = await this._deletePostGroup(orgId, group);
-        if (result.error) {
-          failures.push({
-            group,
-            error: new Error('The post group was not deleted'),
-          });
-        }
-      } catch (error) {
-        failures.push({ group, error });
-      }
+    if (!deletableGroups.length) {
+      return;
     }
 
-    if (failures.length) {
-      for (const failure of failures) {
-        Logger.error(
-          `Failed to delete post group ${failure.group} while deleting channel ${integrationId}: ${
-            (failure.error as Error)?.message
-          }`
-        );
+    let posts: Array<{ id: string }>;
+    try {
+      // Already validated as non-imported by the batched guard read above, so
+      // skip deletePost's repeated per-group getPostsByGroup guard.
+      const result = await this._postRepository.deletePostsForGroups(
+        orgId,
+        deletableGroups
+      );
+      if (result.count === 0) {
+        throw new Error('The post groups were not deleted');
       }
+      posts = result.posts;
+    } catch (error) {
+      Logger.error(
+        `Failed to delete ${deletableGroups.length} associated post group(s) while deleting channel ${integrationId}: ${
+          (error as Error)?.message
+        }`
+      );
 
       throw new HttpException(
-        `Failed to delete ${failures.length} associated post group(s) for channel ${integrationId}`,
+        `Failed to delete ${deletableGroups.length} associated post group(s) for channel ${integrationId}`,
         HttpStatus.INTERNAL_SERVER_ERROR
       );
     }
+
+    await this._cancelPendingPublishesBatch(posts);
   }
 
   async countPostsFromDay(orgId: string, date: Date) {
