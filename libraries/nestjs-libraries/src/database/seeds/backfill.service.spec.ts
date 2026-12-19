@@ -85,8 +85,13 @@ type Tx = {
     updateMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
   };
-  migrationLedger: { create: ReturnType<typeof vi.fn> };
+  migrationLedger: {
+    create: ReturnType<typeof vi.fn>;
+    createMany: ReturnType<typeof vi.fn>;
+    findUnique: ReturnType<typeof vi.fn>;
+  };
   $queryRaw: ReturnType<typeof vi.fn>;
+  $executeRaw: ReturnType<typeof vi.fn>;
   file: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
@@ -160,8 +165,15 @@ const makeTx = (): Tx => ({
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
   },
-  migrationLedger: { create: vi.fn().mockResolvedValue({}) },
+  migrationLedger: {
+    create: vi.fn().mockResolvedValue({}),
+    createMany: vi.fn().mockResolvedValue({ count: 1 }),
+    findUnique: vi.fn().mockResolvedValue({
+      appliedAt: new Date('2026-12-12T12:00:00Z'),
+    }),
+  },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
+  $executeRaw: vi.fn().mockResolvedValue(0),
   integration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
@@ -460,115 +472,130 @@ describe('BackfillService — legacy double-encoded File.metadata', () => {
 
 describe('BackfillService — Pinterest pin click rate percent migration', () => {
   const cutoff = new Date('2026-12-12T12:00:00Z');
-  const before = new Date('2026-12-01T00:00:00Z');
-  const after = new Date('2026-12-12T13:00:00Z');
+  const later = new Date('2026-12-19T12:00:00Z');
+  const cutoffKey = 'backfill:Pinterest pin click rate percent:cutoff';
+  const markerKey = 'backfill:Pinterest pin click rate percent';
 
   const makeLedger = (applied = false) => ({
     wasApplied: vi.fn().mockResolvedValue(applied),
     markApplied: vi.fn().mockResolvedValue(undefined),
   });
 
-  const runBackfill = (tx: Tx, ledger = makeLedger()) => {
-    const prisma = {
+  const runBackfill = (
+    tx: Tx,
+    ledger = makeLedger(),
+    options: { recordedCutoff?: Date | null } = {},
+  ) => {
+    const recordedCutoff =
+      options.recordedCutoff === undefined ? cutoff : options.recordedCutoff;
+    const db = {
       ...makeTx(),
+      migrationLedger: {
+        create: vi.fn().mockResolvedValue({}),
+        createMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: vi.fn().mockResolvedValue(
+          recordedCutoff ? { appliedAt: recordedCutoff } : null,
+        ),
+      },
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      $queryRaw: vi.fn().mockResolvedValue([{ now: later }]),
     };
-    return new BackfillService(prisma as never, ledger as never).backfill();
+    return {
+      db,
+      run: () =>
+        new BackfillService(db as never, ledger as never).backfill(),
+    };
   };
 
-  it('multiplies legacy rows by 100, including a weekly flow sum above 1', async () => {
+  const sqlOf = (arg: unknown) => {
+    const q = arg as { sql?: string; strings?: string[] };
+    return q.sql ?? (q.strings ? q.strings.join('?') : '');
+  };
+  const valuesOf = (arg: unknown) => (arg as { values?: unknown[] }).values ?? [];
+
+  it('converts all four tables with set-based updates using the cutoff', async () => {
     const tx = makeTx();
-    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
-    tx.analyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'daily', value: 0.15, createdAt: before },
-      { id: 'weekly', value: 1.05, createdAt: before },
-    ]);
-    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'post', value: 0.2, createdAt: before },
-    ]);
-    tx.analyticsAnomaly.findMany.mockResolvedValue([
-      { id: 'anomaly', value: 0.15, baseline: 0.1, createdAt: before },
-    ]);
-    tx.analyticsAlertRule.findMany.mockResolvedValue([
-      { id: 'gte-rule', comparator: 'gte', threshold: 0.1, updatedAt: before },
-      {
-        id: 'change-rule',
-        comparator: 'change_pct',
-        threshold: 30,
-        updatedAt: before,
-      },
-    ]);
+    const { db, run } = runBackfill(tx);
 
-    await runBackfill(tx);
+    await run();
 
-    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'daily' }), data: { value: 15 } }),
+    expect(db.migrationLedger.createMany).toHaveBeenCalledWith({
+      data: [{ key: cutoffKey }],
+      skipDuplicates: true,
+    });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(4);
+    const calls = tx.$executeRaw.mock.calls.map(([sql]) => ({
+      sql: sqlOf(sql),
+      values: valuesOf(sql),
+    }));
+    expect(calls.map((call) => call.sql)).toEqual([
+      expect.stringContaining('UPDATE "AnalyticsSnapshot"'),
+      expect.stringContaining('UPDATE "PostAnalyticsSnapshot"'),
+      expect.stringContaining('UPDATE "AnalyticsAnomaly"'),
+      expect.stringContaining('UPDATE "AnalyticsAlertRule"'),
+    ]);
+    for (const call of calls) {
+      expect(call.values).toEqual([cutoff]);
+    }
+    expect(calls[0].sql).toContain('"value" = "value" * 100');
+    expect(calls[2].sql).toContain('"baseline" = "baseline" * 100');
+    expect(calls[3].sql).toContain(
+      `"comparator" IN ('gte', 'lte')`,
     );
-    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'weekly' }), data: { value: 105 } }),
-    );
-    expect(tx.postAnalyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'post' }), data: { value: 20 } }),
-    );
-    expect(tx.analyticsAnomaly.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 'anomaly' }),
-        data: { value: 15, baseline: 10 },
-      }),
-    );
-    expect(tx.analyticsAlertRule.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 'gte-rule' }),
-        data: { threshold: 10 },
-      }),
-    );
-    // change_pct thresholds are week-over-week percentages, not metric units.
-    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'change-rule' }) }),
-    );
+    expect(calls[3].sql).toContain('"updatedAt" <');
   });
 
-  it('leaves a corrected row written after the cutoff untouched', async () => {
+  it('uses the first-attempt cutoff row instead of a later now() so v2 rows are not rescaled', async () => {
     const tx = makeTx();
-    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
-    tx.analyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'new-daily', value: 0.45, createdAt: after },
-    ]);
-    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'new-post', value: 0.45, createdAt: after },
-    ]);
-    tx.analyticsAnomaly.findMany.mockResolvedValue([
-      { id: 'new-anomaly', value: 0.45, baseline: 0.4, createdAt: after },
-    ]);
-    tx.analyticsAlertRule.findMany.mockResolvedValue([
-      { id: 'new-rule', comparator: 'gte', threshold: 0.45, updatedAt: after },
-    ]);
+    const { db, run } = runBackfill(tx, makeLedger(), {
+      recordedCutoff: cutoff,
+    });
 
-    await runBackfill(tx);
+    await run();
 
-    expect(tx.analyticsSnapshot.updateMany).not.toHaveBeenCalled();
-    expect(tx.postAnalyticsSnapshot.updateMany).not.toHaveBeenCalled();
-    expect(tx.analyticsAnomaly.updateMany).not.toHaveBeenCalled();
-    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalled();
+    // A later boot must not pick a fresh cutoff from the database clock.
+    expect(
+      tx.$queryRaw.mock.calls.some(([sql]) => sqlOf(sql).includes('SELECT now()')),
+    ).toBe(false);
+    for (const [sql] of tx.$executeRaw.mock.calls) {
+      expect(valuesOf(sql)).toEqual([cutoff]);
+      expect(valuesOf(sql)).not.toContain(later);
+    }
+    // The recorded cutoff row already existed: skipDuplicates keeps it.
+    expect(db.migrationLedger.createMany).toHaveBeenCalledWith({
+      data: [{ key: cutoffKey }],
+      skipDuplicates: true,
+    });
   });
 
   it('writes the ledger marker in the same transaction so a second run is a no-op', async () => {
     const tx = makeTx();
     const ledger = makeLedger();
+    const { run } = runBackfill(tx, ledger);
 
-    await runBackfill(tx, ledger);
+    await run();
 
     expect(tx.migrationLedger.create).toHaveBeenCalledWith({
-      data: { key: 'backfill:Pinterest pin click rate percent' },
+      data: { key: markerKey },
     });
-    expect(ledger.markApplied).not.toHaveBeenCalledWith(
-      'backfill:Pinterest pin click rate percent',
-    );
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(markerKey);
 
-    tx.analyticsSnapshot.findMany.mockClear();
+    tx.$executeRaw.mockClear();
     ledger.wasApplied.mockResolvedValue(true);
-    await runBackfill(tx, ledger);
-    expect(tx.analyticsSnapshot.findMany).not.toHaveBeenCalled();
+    await run();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('skips the conversion when the cutoff row cannot be persisted', async () => {
+    const tx = makeTx();
+    const { db, run } = runBackfill(tx, makeLedger(), {
+      recordedCutoff: null,
+    });
+
+    await run();
+
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(tx.migrationLedger.create).not.toHaveBeenCalled();
   });
 });
 
@@ -1554,6 +1581,8 @@ describe('BackfillService — agent design preview visibility', () => {
         name: { startsWith: 'design-preview-' },
       },
       select: { id: true, name: true, originalName: true, metadata: true },
+      orderBy: { id: 'asc' },
+      take: 100,
     });
   });
 
@@ -3003,6 +3032,7 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
 
   const makeServiceWithLedger = () => {
     const prisma = {
+      ...tx,
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
     };
     return new BackfillService(
