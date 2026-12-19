@@ -802,6 +802,9 @@ export class BudgetService {
 
   // Authoritative cost = caller-supplied costUsd when present; otherwise derive it from
   // tokens via the pricing engine (§6.1). Returns the input unchanged on any failure.
+  // 0.2.0's PricingEngine throws BudgetError (NotFound) for models missing from its table;
+  // catching here preserves the previous fallback to the caller-supplied cost instead of
+  // failing every request for an unlisted model.
   private async _resolveCost(data: {
     provider: string;
     model: string;
