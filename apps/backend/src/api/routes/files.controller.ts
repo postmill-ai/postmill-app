@@ -329,7 +329,8 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     // See uploadServer: the pipe belongs on the FILE param, not on the method.
     @UploadedFile(new CustomFileValidationPipe()) file: Express.Multer.File,
-    @Body() body: UploadSimpleBodyDto
+    @Body() body: UploadSimpleBodyDto,
+    @GetUserFromRequest() user?: User
   ) {
     const folderId = body.folderId;
     const preventSave = body.preventSave ?? false;
@@ -372,6 +373,9 @@ export class FilesController {
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
+      if (body.voiceoverRecording) {
+        await this._notifyRecordedVoiceoverSaved(org.id, user?.id, saved);
+      }
       return saved;
     } catch (err) {
       // M4: same delete-on-failure as uploadServer — the stored object must not
@@ -551,6 +555,29 @@ export class FilesController {
       saveAttemptKey
     );
     return { file: file ?? null };
+  }
+
+  /**
+   * The recording is already persisted, so a notification failure must not turn
+   * the upload into an error; the client still receives the saved File row.
+   */
+  private async _notifyRecordedVoiceoverSaved(
+    orgId: string,
+    userId: string | undefined,
+    file: { id: string; name?: string; path?: string }
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyRecordedVoiceoverSaved(
+        orgId,
+        userId,
+        file
+      );
+    } catch (err) {
+      this._logger.warn(
+        `recorded voiceover notification failed for org=${orgId}: ${(err as Error).message}`
+      );
+    }
   }
 
   /**
@@ -1164,6 +1191,10 @@ export class FilesController {
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
+      // Validate the destination folder and its mount state before minting the
+      // licensed provider download, so a rejected import cannot consume the
+      // org's provider download quota.
+      await this._fileService.assertImportFolderWritable(org.id, body.folderId);
       try {
         const { url: licensedUrl, attribution } =
           await this._stockMediaService.importContentPackAsset(
