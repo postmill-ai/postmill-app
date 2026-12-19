@@ -116,7 +116,7 @@ export default function ProfilePage() {
               }}
               className="bg-red/10 border border-red/30 text-red rounded-[6px] px-[16px] py-[10px] text-[13px] font-[500] w-fit cursor-pointer hover:bg-red/20 transition-colors"
             >
-              {t('logout_all_devices', 'Log out all other sessions')}
+              {t('logout_all', 'Log out all devices')}
             </button>
           </div>
         </>
