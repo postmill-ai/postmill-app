@@ -1784,6 +1784,20 @@ paths:
           description: ""
       tags:
         - Settings
+  /settings/team/{id}/re-enable:
+    post:
+      operationId: SettingsController_reEnableTeamMember
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Settings
   /settings/shortlink:
     get:
       operationId: SettingsController_getShortlinkPreference

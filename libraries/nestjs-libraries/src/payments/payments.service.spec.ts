@@ -936,7 +936,10 @@ describe('handleWebhook pipeline', () => {
     (service as any)._subscriptionService = new SubscriptionService(
       subscriptionRepository as any,
       integrationService as any,
-      { disableExcessNonOwnerUsers: vi.fn() } as any
+      {
+        disableExcessNonOwnerUsers: vi.fn(),
+        reEnableNonOwnerUsers: vi.fn(),
+      } as any
     );
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_prune', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
 

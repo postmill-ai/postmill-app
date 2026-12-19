@@ -61,6 +61,7 @@ describe('SubscriptionService', () => {
     const organizationService = {
       getOrgById: vi.fn().mockResolvedValue({ id: orgId }),
       disableExcessNonOwnerUsers: vi.fn().mockResolvedValue(undefined),
+      reEnableNonOwnerUsers: vi.fn().mockResolvedValue({ count: 0 }),
       ...((overrides.organizationService as any) || {}),
     };
 
@@ -161,7 +162,40 @@ describe('SubscriptionService', () => {
         orgId,
         pricing.STARTER.team_members
       );
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
       expect(subscriptionRepository.getSubscriptionByOrganizationId).not.toHaveBeenCalled();
+    });
+
+    it('prunes to 1 seat on downgrade and re-enables up to the TEAM limit on upgrade', async () => {
+      const { service, organizationService } = buildService();
+
+      await service.modifySubscriptionByOrg(orgId, 1, 'STARTER');
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).toHaveBeenCalledWith(orgId, 1);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        1
+      );
+
+      organizationService.disableExcessNonOwnerUsers.mockClear();
+      organizationService.reEnableNonOwnerUsers.mockClear();
+
+      await service.modifySubscriptionByOrg(
+        orgId,
+        pricing.TEAM.channel,
+        'TEAM'
+      );
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).toHaveBeenCalledWith(orgId, pricing.TEAM.team_members);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
     });
 
     it('does not disable integrations when already within channel limit', async () => {
