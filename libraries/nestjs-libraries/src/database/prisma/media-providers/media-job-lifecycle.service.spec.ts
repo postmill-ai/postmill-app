@@ -4980,4 +4980,162 @@ describe('MediaJobLifecycleService durable post-completion reconciliation', () =
     expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
     expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
   });
+
+  it('preserves a landing row extra-artifact plan when stale ready-notice recovery runs after a restart', async () => {
+    const {
+      service,
+      createService,
+      jobs,
+      aiSettings,
+      storedFiles,
+      notificationService,
+    } = makeService();
+    const job = makeJob({
+      id: 'job-1',
+      provider: 'ideogram',
+      operation: 'image',
+      status: 'landing',
+      artifactUrl: 'pending://ideogram-ext-1',
+      extraArtifactsJson: JSON.stringify({
+        urls: ['https://cdn.test/a.png'],
+        total: 1,
+        metadata: { mime: 'image/png' },
+      }),
+    });
+    jobs.set('job-1', job);
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    const stored = await service.storeArtifact({
+      organizationId: 'org-1',
+      provider: 'ideogram',
+      operation: 'image',
+      jobId: 'job-1',
+      artifactUrl: 'https://cdn.test/primary.png',
+      metadata: { mime: 'image/png' },
+      folderId: null,
+    });
+    storedFiles.get(stored.mediaId)!.metadata.readyNoticePendingAt =
+      Date.now() - 60 * 60 * 1000;
+
+    const sweeper = createService();
+    await sweeper.reclaimStaleLandingJobs();
+
+    expect(jobs.get('job-1')!.status).toBe('completed');
+    expect(jobs.get('job-1-x0')).toBeTruthy();
+    expect(jobs.get('job-1-x0')!.status).toBe('completed');
+    expect(aiSettings.getPendingExtraArtifactBatches).toHaveBeenCalled();
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'AI image batch ready' }),
+    );
+  });
+
+  it('keeps durable post-completion state when stale ready-notice recovery hits a transient thumbnail failure', async () => {
+    const {
+      service,
+      createService,
+      jobs,
+      storedFiles,
+      notificationService,
+      videoThumbnailService,
+    } = makeService();
+    const job = makeJob({
+      id: 'job-1',
+      status: 'landing',
+      operation: 'video',
+      artifactUrl: 'pending://luma-ext-1',
+    });
+    jobs.set('job-1', job);
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+    const stored = await service.storeArtifact({
+      organizationId: 'org-1',
+      provider: 'luma',
+      operation: 'video',
+      jobId: 'job-1',
+      artifactUrl: 'https://provider.example.com/out.mp4',
+      folderId: null,
+    });
+    storedFiles.get(stored.mediaId)!.metadata.readyNoticePendingAt =
+      Date.now() - 60 * 60 * 1000;
+    videoThumbnailService.enqueueGenerate.mockImplementationOnce(() => {
+      throw new Error('inngest unavailable');
+    });
+
+    const sweeper = createService();
+    await sweeper.reclaimStaleLandingJobs();
+
+    expect(jobs.get('job-1')!.status).toBe('completed');
+    expect(jobs.get('job-1')!.postCompletionState).not.toBeNull();
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+
+    await sweeper.reconcilePendingPostCompletions();
+
+    expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the retained extra-artifact plan when unresolved recovery cannot read the latest row', async () => {
+    const {
+      service,
+      jobs,
+      aiSettings,
+      notificationService,
+      pollJob,
+    } = makeService();
+    const job = makeJob({ provider: 'ideogram', operation: 'image' });
+    jobs.set('job-1', job);
+    // The processJob snapshot predates the landing-row extra-artifact patch.
+    aiSettings.getMediaJobByIdUnscoped.mockImplementationOnce(async () => ({
+      ...jobs.get('job-1')!,
+    }));
+    aiSettings.getPendingMediaJobs.mockResolvedValueOnce([job]);
+    pollJob.mockResolvedValue({
+      status: 'completed',
+      artifactUrl: 'https://cdn.test/primary.png',
+      extraArtifactUrls: ['https://cdn.test/a.png'],
+      metadata: { mime: 'image/png' },
+    });
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database write unavailable'));
+    aiSettings.getMediaJobById
+      .mockRejectedValueOnce(new Error('database read unavailable'))
+      .mockRejectedValueOnce(new Error('database read unavailable'))
+      .mockRejectedValueOnce(new Error('database read unavailable'));
+    aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+      new Error('database write unavailable'),
+    );
+
+    await service.processPendingJobs();
+
+    expect(jobs.get('job-1')!.status).toBe('landing');
+    expect(jobs.get('job-1')!.extraArtifactsJson).not.toBeNull();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+
+    aiSettings.getStaleLandingJobs.mockResolvedValue([]);
+    aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+    aiSettings.getMediaJobById
+      .mockRejectedValueOnce(new Error('database read unavailable'))
+      .mockRejectedValueOnce(new Error('database read unavailable'));
+
+    await service.reclaimStaleLandingJobs();
+
+    expect(jobs.get('job-1')!.status).toBe('completed');
+    expect(jobs.get('job-1-x0')).toBeTruthy();
+    expect(jobs.get('job-1-x0')!.status).toBe('completed');
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'AI image batch ready' }),
+    );
+  });
 });
