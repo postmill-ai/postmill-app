@@ -1313,6 +1313,14 @@ function maskQuotedIdentifiers(text) {
   const chars = text.split('');
   let i = 0;
   while (i < text.length) {
+    const unicodeEnd = unicodeEscapedIdentifierEnd(text, i);
+    if (unicodeEnd !== -1) {
+      for (let end = i; end < unicodeEnd; end++) {
+        if (text[end] !== '\n') chars[end] = ' ';
+      }
+      i = unicodeEnd;
+      continue;
+    }
     if (text[i] !== '"') {
       i++;
       continue;
