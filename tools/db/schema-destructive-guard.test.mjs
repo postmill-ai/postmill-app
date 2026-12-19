@@ -1044,6 +1044,69 @@ test('flags renames on Unicode-escaped quoted identifiers', () => {
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped identifiers', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
+  // `$$!$$` and `$q$!$q$` forms. Consume the whole clause so the identifier
+  // stays a single token before the RENAME action.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $q$!$q$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $$!$$ TO b;\n' +
+    'ALTER TABLE U&"s".U&"x" UESCAPE $q$!$q$ RENAME U&"a" UESCAPE $$!$$ TO b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+});
+
+test('flags renames with semicolons inside dollar-quoted UESCAPE clauses', () => {
+  // `;` is an allowed single-character UESCAPE value, and statement splitting
+  // must not treat the semicolon inside a dollar-quoted Sconst as a delimiter.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$;$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $q$;$q$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $$;$$ TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $q$;$q$ TO b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
+test('decodes E-string escapes in UESCAPE clauses before validating them', () => {
+  // PostgreSQL E-string escapes can encode the single-character UESCAPE value
+  // (`!` or `;`). The decoded value must be validated so the clause is consumed
+  // and the following RENAME action is still found.
+  const sql =
+    "ALTER TABLE U&\"x\" UESCAPE E'\\x21' RENAME TO y;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE E'\\041' RENAME COLUMN a TO b;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE E'\\u0021' TO b;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE E'\\U00000021' TO b;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE E'\\x3b' RENAME TO y;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
@@ -1198,6 +1261,41 @@ test('keeps punctuation-only quoted identifiers separate in EXECUTE expressions'
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () => {
+  // The E prefix and U& prefix are part of the string literal token, not a
+  // runtime operand. They must not inject a placeholder between adjacent
+  // command-string fragments and split or misclassify the statement (KAN-2689).
+  const renames =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || E'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || U&'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || E' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || u&' TO y'; END $$;";
+
+  const renameResult = runGuard(renames);
+
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  for (let line = 1; line <= 4; line++) {
+    assert.match(renameResult.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(renameResult.stderr, /\[RENAME COLUMN\]/);
+
+  const drops =
+    "DO $$ BEGIN EXECUTE 'DROP' || E' TABLE z'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'DROP' || U&' TABLE w'; END $$;";
+  const dropResult = runGuard(drops);
+  assert.equal(dropResult.status, 1, dropResult.stderr);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const controls =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || e || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || u || ' TO y'; END $$;";
+  const controlResult = runGuard(controls);
+  assert.equal(controlResult.status, 1, controlResult.stderr);
+  assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+});
+
 test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   // A COLLATE clause and its collation name are expression syntax, not a
   // runtime value; they must not leave a placeholder that splits the command
@@ -1266,6 +1364,57 @@ test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destru
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +
     "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\"); END $$;\n" +
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE '!'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('treats execute as a column identifier in OPEN and FOR loop queries', () => {
+  // Regression for KAN-2661: a column named execute after IN is a predicate
+  // operand, not the plpgsql EXECUTE keyword. The query literal is data, and a
+  // FOR loop body's real rename must stay visible to the rename scan.
+  const openQuery =
+    "DO $$ BEGIN OPEN c FOR SELECT * FROM t WHERE a IN execute AND b = 'ALTER TABLE x RENAME TO y'; END $$;";
+  const openResult = runGuard(openQuery);
+  assert.equal(openResult.status, 0, openResult.stderr);
+
+  const forQuery =
+    "DO $$\nBEGIN\n  FOR r IN SELECT * FROM t WHERE a IN execute AND b = 'ALTER TABLE x RENAME TO y' LOOP\n    ALTER TABLE victim RENAME TO renamed;\n  END LOOP;\nEND $$;";
+  const forResult = runGuard(forQuery);
+  assert.equal(forResult.status, 1, forResult.stderr);
+  assert.match(forResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.doesNotMatch(forResult.stderr, /\(line 3\)/);
+
+  const safeForQuery =
+    'DO $$ BEGIN FOR r IN SELECT * FROM t WHERE a IN execute LOOP NULL; END LOOP; END $$;';
+  const safeForResult = runGuard(safeForQuery);
+  assert.equal(safeForResult.status, 0, safeForResult.stderr);
+});
+
+test('keeps detecting dynamic EXECUTE for cursors named scroll or no', () => {
+  // Regression: SCROLL and NO can be cursor names, so they must not be consumed
+  // as scroll options when they immediately follow OPEN.
+  for (const statement of [
+    "OPEN scroll FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN no SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN scroll NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN no NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN c NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN c SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+  ]) {
+    const result = runGuard(`DO $$ BEGIN ${statement} END $$;`);
+    assert.equal(result.status, 1, `${statement}\n${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/, statement);
+  }
+});
+
+test('does not treat execute identifiers in query expressions as dynamic EXECUTE', () => {
+  const sql =
+    "DO $$ BEGIN OPEN c FOR SELECT execute FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN FOR r IN SELECT a FROM t WHERE execute = 'ALTER TABLE x RENAME TO y' LOOP NULL; END LOOP; END $$;\n" +
+    "DO $$ BEGIN PERFORM execute FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;";
 
   const result = runGuard(sql);
 
@@ -1385,6 +1534,30 @@ test('recognizes Unicode-escaped quoted schema and function qualifiers on format
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
+test('recognizes nested U& UESCAPE, N-prefixed and newline-concatenated UESCAPE clauses', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value: a U& string constant
+  // with its own UESCAPE clause, an N-prefixed constant, or adjacent literals
+  // separated by a newline. Consume the whole clause so the Unicode-escaped
+  // qualifier remains call syntax on both function and schema qualifiers.
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE U&'!0021' UESCAPE '!'('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE U&'!0021' UESCAPE '!'.format('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"form!0061t\" UESCAPE N'!'(' TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg!005f_catalog\" UESCAPE N'!'.format(' TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE ''\n" +
+    "'!'('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE ''\n" +
+    "'!'.format('ME TO %I', 'y'); END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 2, 3, 4, 5, 7]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
 test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped format qualifiers', () => {
   // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
   // strings (`$$!$$` and `$q$!$q$`). Consume the whole clause on both function
@@ -1438,6 +1611,34 @@ test('maps split EXECUTE keywords across expression whitespace to the source lin
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('keeps detecting dynamic EXECUTE in plpgsql command contexts', () => {
+  // Valid dynamic-command forms still find the executed rename, while
+  // unquoted identifiers named execute stay visible to the rename scan.
+  const sql =
+    'CREATE FUNCTION f() RETURNS SETOF text AS $$\n' +
+    'BEGIN\n' +
+    "  RETURN QUERY EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    'END $$ LANGUAGE plpgsql;\n' +
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'ALTER TABLE c RENAME TO d' LOOP\n" +
+    '    NULL;\n' +
+    '  END LOOP;\n' +
+    "  OPEN c FOR EXECUTE 'ALTER TABLE e RENAME TO f';\n" +
+    "  <<lbl>> EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  ALTER TABLE execute RENAME TO y;\n' +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 11\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 12\)/);
 });
 
 test('keeps a FOR loop body rename visible behind qualified and wrapped CASE identifiers', () => {
