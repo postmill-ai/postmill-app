@@ -72,6 +72,12 @@ export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentSt
 // surfacing the server's English text (KAN-925).
 export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
 
+// A provider result without a platform id cannot prove the outward reply was
+// not created. Tell the person to check the channel before retrying instead of
+// inviting a retry that could publish a duplicate.
+const UNCONFIRMED_REPLY_MESSAGE =
+  'The channel did not confirm whether the reply was posted. Check the post before trying again to avoid posting a duplicate.';
+
 // A bot-wide update queue has one consumer cluster-wide: polling and storing
 // the cursor is wrapped in a short distributed lease so two replicas cannot
 // read and persist the same getUpdates batch. Long enough to cover five pages
@@ -860,11 +866,12 @@ export class SocialCommentsService {
           )
       );
 
-      // Providers swallow API errors and return a fabricated DTO with an empty
-      // platformCommentId. Don't persist that (it collides on the unique
-      // (integrationId, platformCommentId) key) or report it as success.
+      // Providers may swallow API errors and return a fabricated DTO with an
+      // empty platformCommentId. Don't persist that (it collides on the unique
+      // (integrationId, platformCommentId) key) or report it as success — and
+      // don't invite a blind retry that could duplicate a reply that did post.
       if (!result?.platformCommentId) {
-        throw new BadRequestException('Failed to post reply — please try again');
+        throw new BadRequestException(UNCONFIRMED_REPLY_MESSAGE);
       }
 
       // The public reply now exists on the provider. Record the receipt before
@@ -2449,9 +2456,9 @@ Return valid JSON matching the requested schema.`,
         }
         // A single empty-id DTO is how several providers report a swallowed
         // failure, and a response without an id cannot confirm a public reply
-        // exists. Keep the neutral failed-reply message instead of claiming
-        // the reply was posted.
-        throw new BadRequestException('Failed to post reply — please try again');
+        // exists. Tell the user to check the channel rather than retrying
+        // blindly, which could publish a duplicate.
+        throw new BadRequestException(UNCONFIRMED_REPLY_MESSAGE);
       }
 
       if (hasMissingId && !partialFailure) {

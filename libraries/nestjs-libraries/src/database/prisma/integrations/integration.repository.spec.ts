@@ -667,6 +667,22 @@ describe('IntegrationRepository', () => {
         },
       });
     });
+
+    it('scopes tenant-owned app callbacks to the verified org and bound provider config', async () => {
+      await repository.findByMetaUser(['facebook', 'instagram'], 'fb-9', {
+        organizationId: 'org-1',
+        providerConfigId: 'cfg-1',
+      });
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: { in: ['facebook', 'instagram'] },
+          deletedAt: null,
+          organizationId: 'org-1',
+          providerConfigId: 'cfg-1',
+          OR: [{ rootInternalId: 'fb-9' }, { internalId: 'fb-9' }],
+        },
+      });
+    });
   });
 
   describe('getPostingTimes', () => {

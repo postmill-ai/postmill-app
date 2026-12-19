@@ -48,6 +48,76 @@ describe('AiRagRepository Brand Kit scoping (integration)', () => {
     }
   });
 
+  it('aggregates status counts and latest timestamp per org, brand, and legacy scope', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-status-org-${suffix}`;
+    const otherOrganizationId = `rag-status-other-${suffix}`;
+    const brandId = `rag-status-brand-${suffix}`;
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: organizationId, name: 'RAG status org' },
+          { id: otherOrganizationId, name: 'RAG status other org' },
+        ],
+      });
+      await prisma.aIBrandProfile.create({ data: { id: brandId, organizationId, name: 'Brand' } });
+      await prisma.aIContentIndex.createMany({
+        data: [
+          {
+            organizationId, sourceType: 'text', sourceId: `brand:${brandId}:a`, brandProfileId: brandId,
+            contentHash: 'a1', chunk: 'First chunk', chunkIndex: 0,
+            updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+          },
+          {
+            organizationId, sourceType: 'text', sourceId: `brand:${brandId}:a`, brandProfileId: brandId,
+            contentHash: 'a2', chunk: 'Second chunk', chunkIndex: 1,
+            updatedAt: new Date('2026-01-05T00:00:00.000Z'),
+          },
+          {
+            organizationId, sourceType: 'url', sourceId: `brand:${brandId}:b`, brandProfileId: brandId,
+            contentHash: 'b1', chunk: 'Page', chunkIndex: 0,
+            updatedAt: new Date('2026-01-03T00:00:00.000Z'),
+          },
+          {
+            organizationId, sourceType: 'text', sourceId: 'legacy', contentHash: 'l1', chunk: 'Legacy',
+            chunkIndex: 0, updatedAt: new Date('2026-01-04T00:00:00.000Z'),
+          },
+          {
+            organizationId: otherOrganizationId, sourceType: 'text', sourceId: 'foreign',
+            contentHash: 'f1', chunk: 'Foreign', chunkIndex: 0,
+            updatedAt: new Date('2026-01-09T00:00:00.000Z'),
+          },
+        ],
+      });
+
+      await expect(repository.getOrgContentIndexStatus(organizationId, brandId)).resolves.toEqual({
+        indexedItems: 2,
+        lastIndexed: new Date('2026-01-05T00:00:00.000Z'),
+      });
+      await expect(repository.getOrgContentIndexStatus(organizationId, undefined, true)).resolves.toEqual({
+        indexedItems: 1,
+        lastIndexed: new Date('2026-01-04T00:00:00.000Z'),
+      });
+      await expect(repository.getOrgContentIndexStatus(organizationId)).resolves.toEqual({
+        indexedItems: 3,
+        lastIndexed: new Date('2026-01-05T00:00:00.000Z'),
+      });
+      await expect(repository.getOrgContentIndexStatus(organizationId, 'missing-brand')).resolves.toEqual({
+        indexedItems: 0,
+        lastIndexed: null,
+      });
+    } finally {
+      await prisma.organization
+        .deleteMany({ where: { id: { in: [organizationId, otherOrganizationId] } } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
   it('groups and paginates items in the database, returning only the requested page', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new AiRagRepository(

@@ -1033,21 +1033,33 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   /**
    * Stripe deduplicates identical creates with the same key (and retries the
-   * same key automatically). The minute bucket keeps a concurrent first-purchase
-   * burst on one key while ensuring a later re-purchase after cancellation is
-   * not mistaken for the original attempt (Stripe retains keys for 24h).
-   * Replacing an existing incomplete add-on includes its id so the fresh create
-   * can never replay the prior incomplete create's key.
+   * same key automatically). The key is stable for a purchase generation derived
+   * from the latest terminal or incomplete add-on subscription (or `initial`
+   * before any purchase), not wall-clock time: a retry after the orchestrator
+   * lock expired still dedupes against the first attempt, while a later
+   * re-purchase after the previous add-on was canceled gets a new key so
+   * Stripe's 24h idempotency window cannot return the canceled subscription.
+   * Treating an `incomplete` subscription as the current generation means the
+   * attempt that cancels it and a retry that finds it already canceled derive
+   * the same replacement key, so Stripe creates at most one replacement while
+   * the fresh create still differs from the key that created the incomplete row.
    */
-  private _addonCreateIdempotencyKey(
-    customerRef: string,
-    type: string,
-    replacingSubscriptionId?: string,
-  ): string {
-    const bucket = Math.floor(Date.now() / 60_000);
-    return `postmill-addon:${customerRef}:${type}:${bucket}${
-      replacingSubscriptionId ? `:replace:${replacingSubscriptionId}` : ''
-    }`;
+  private async _addonPurchaseGeneration(customer: string, type: string): Promise<string> {
+    const generationRows = (await this._listSubscriptions(customer, { status: 'all' }))
+      .filter(
+        (sub) =>
+          sub.metadata?.addon === type &&
+          (sub.status === 'canceled' ||
+            sub.status === 'incomplete_expired' ||
+            sub.status === 'incomplete'),
+      )
+      .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || b.id.localeCompare(a.id));
+    return generationRows[0]?.id ?? 'initial';
+  }
+
+  private async _addonCreateIdempotencyKey(customerRef: string, type: string): Promise<string> {
+    const generation = await this._addonPurchaseGeneration(customerRef, type);
+    return `postmill-addon:${customerRef}:${type}:${generation}`;
   }
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
@@ -1064,13 +1076,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const existing = (await this._getAddonSubscriptionsForCancellation(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
-    let replacingIncompleteId: string | undefined;
     if (existing?.status === 'incomplete') {
       // `incomplete` subscriptions only accept metadata/default_source updates,
       // so cancel_at_period_end and item updates are rejected (KAN-711). They
       // never provided capacity; cancel the stale row and create a fresh one.
+      // Its id is part of the purchase generation, so the replacement key is
+      // stable whether the retry sees it incomplete or already canceled.
       await this.stripe.subscriptions.cancel(existing.id);
-      replacingIncompleteId = existing.id;
     } else if (existing) {
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
@@ -1087,11 +1099,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         metadata: { service: SERVICE_TAG, addon: addon.type },
       },
       {
-        idempotencyKey: this._addonCreateIdempotencyKey(
-          customerRef,
-          addon.type,
-          replacingIncompleteId,
-        ),
+        idempotencyKey: await this._addonCreateIdempotencyKey(customerRef, addon.type),
       },
     );
   }
