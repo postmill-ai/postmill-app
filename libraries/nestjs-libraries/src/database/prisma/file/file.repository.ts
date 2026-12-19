@@ -636,31 +636,33 @@ export class FileRepository {
   // A live completion or sweep claims the marker before delivering the notice
   // (switching it to a `claimed:<timestamp>:<token>` lease), so two app
   // instances can never both notify/enqueue ancillary work for the same File.
+  //
+  // Deliberately raw SQL: the minutely sweep must match the partial index
+  // `File_readyNoticePending_createdAt_idx` predicate exactly (migration
+  // 20261219100000_file_ready_notice_pending_idx). The Prisma `findMany` JSON
+  // filter wraps the expression in extra casts/typeof clauses that prevent the
+  // planner from using the partial index.
   findGeneratedMediaPendingReadyNotice(limit = 100) {
-    return this._file.model.file.findMany({
-      where: {
-        deletedAt: null,
-        OR: [
-          { metadata: { path: ['readyNoticePending'], equals: true } },
-          {
-            metadata: {
-              path: ['readyNoticePending'],
-              string_starts_with: 'claimed:',
-            },
-          },
-        ],
-      },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      select: {
-        id: true,
-        organizationId: true,
-        path: true,
-        type: true,
-        metadata: true,
-        createdAt: true,
-      },
-    });
+    return this._file.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        path: string;
+        type: string;
+        metadata: unknown;
+        createdAt: Date;
+      }>
+    >`
+      SELECT "id", "organizationId", "path", "type", "metadata", "createdAt"
+      FROM "File"
+      WHERE "deletedAt" IS NULL
+        AND (
+          "metadata" -> 'readyNoticePending' = 'true'::jsonb
+          OR "metadata" ->> 'readyNoticePending' LIKE 'claimed:%'
+        )
+      ORDER BY "createdAt" ASC
+      LIMIT ${limit}
+    `;
   }
 
   async claimGeneratedMediaReadyNoticePending(

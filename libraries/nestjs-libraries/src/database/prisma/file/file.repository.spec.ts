@@ -925,6 +925,26 @@ describe('FileRepository — metadata storage', () => {
       select: { id: true, path: true, type: true, metadata: true },
     });
   });
+  it('queries pending ready-notice markers through the partial-index raw query', async () => {
+    const model = makeModel();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any,
+    );
+
+    await repo.findGeneratedMediaPendingReadyNotice(25);
+
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    const sql = strings.join('?');
+    expect(sql).toContain('FROM "File"');
+    expect(sql).toContain(`"deletedAt" IS NULL`);
+    expect(sql).toContain(`"metadata" -> 'readyNoticePending' = 'true'::jsonb`);
+    expect(sql).toContain(`"metadata" ->> 'readyNoticePending' LIKE 'claimed:%'`);
+    expect(sql).toContain('ORDER BY "createdAt" ASC');
+    expect(values).toEqual([25]);
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

@@ -2850,10 +2850,22 @@ export class MediaJobLifecycleService {
           : {};
       if (metadata.readyNoticePending === false) continue;
       const jobId = typeof metadata.mediaJobId === 'string' ? metadata.mediaJobId : null;
-      if (!jobId) continue;
+      if (!jobId) {
+        // Orphaned marker (no job id): clear it so it cannot occupy the sweep's
+        // oldest-first batch forever.
+        await this._clearReadyNoticePending(file.organizationId, file.id);
+        continue;
+      }
       try {
         const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-        if (!job) continue;
+        if (!job || job.organizationId !== file.organizationId) {
+          // A missing job row, or one belonging to another org (e.g. an
+          // imported File retaining its original metadata.mediaJobId), cannot
+          // own this File's notice. Clear the marker with the File's org so it
+          // never starves real markers.
+          await this._clearReadyNoticePending(file.organizationId, file.id);
+          continue;
+        }
         const key = `${job.organizationId}:${job.id}`;
         if (this._unresolvedMediaJobs.has(key)) continue;
         if (job.status === 'completed') {
@@ -2865,7 +2877,7 @@ export class MediaJobLifecycleService {
             }
             reclaimed++;
           } else {
-            await this._clearReadyNoticePending(job.organizationId, file.id);
+            await this._clearReadyNoticePending(file.organizationId, file.id);
           }
         } else if (
           job.status === 'landing' ||
@@ -2933,11 +2945,11 @@ export class MediaJobLifecycleService {
               }
               reclaimed++;
             } else if (latest?.status === 'failed') {
-              await this._clearReadyNoticePending(job.organizationId, file.id);
+              await this._clearReadyNoticePending(file.organizationId, file.id);
             }
           }
         } else if (job.status === 'failed') {
-          await this._clearReadyNoticePending(job.organizationId, file.id);
+          await this._clearReadyNoticePending(file.organizationId, file.id);
         }
       } catch (err) {
         this._logger.warn(
