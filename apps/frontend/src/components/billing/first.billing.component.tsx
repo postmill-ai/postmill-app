@@ -173,20 +173,34 @@ export const FirstBillingComponent = () => {
   const [redirecting, setRedirecting] = useState(false);
 
   const loadCheckout = useCallback(async () => {
-    return (
-      await fetch('/billing/embedded', {
-        method: 'POST',
-        body: JSON.stringify({
-          billing: tier,
-          period: period,
-          ...(datafast_visitor_id && datafast_session_id
-            ? { datafast_visitor_id, datafast_session_id }
-            : {}),
-          ...(dub ? { dub } : {}),
-        }),
-      })
-    ).json();
-  }, [fetch, tier, period, datafast_visitor_id, datafast_session_id, dub]);
+    const res = await fetch('/billing/embedded', {
+      method: 'POST',
+      body: JSON.stringify({
+        billing: tier,
+        period: period,
+        ...(datafast_visitor_id && datafast_session_id
+          ? { datafast_visitor_id, datafast_session_id }
+          : {}),
+        ...(dub ? { dub } : {}),
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Checkout request failed with status ${res.status}`);
+    }
+    const body = await res.json();
+    if (payments.checkoutMode === 'embedded' && !body?.client_secret) {
+      throw new Error('Checkout response is missing a client secret');
+    }
+    return body;
+  }, [
+    fetch,
+    tier,
+    period,
+    datafast_visitor_id,
+    datafast_session_id,
+    dub,
+    payments.checkoutMode,
+  ]);
 
   // Hosted providers (PayPal, a regional PSP) hand back a vendor page to redirect to
   // instead of an embeddable form; the return URL lands on /posts?check=<id>.
@@ -229,7 +243,7 @@ export const FirstBillingComponent = () => {
   const isEmbedded = payments.checkoutMode === 'embedded' && !!stripe;
   // Only the embedded flow pre-creates a checkout session on plan change; a
   // hosted provider creates its session when the user clicks through.
-  const { data, isLoading } = useSWR(
+  const { data, error, isLoading, isValidating, mutate } = useSWR(
     isEmbedded && permissions.isResolved && canManageBilling ? `/billing-${tier}-${period}` : null,
     loadCheckout,
     {
@@ -308,7 +322,26 @@ export const FirstBillingComponent = () => {
               </div>
             </div>
           ) : isEmbedded ? (
-            !isLoading && data ? (
+            error ? (
+              <div className="flex flex-col gap-[16px] rounded-[12px] border border-newColColor p-[24px]">
+                <div className="text-[18px] font-[600]">
+                  {t(
+                    'billing_checkout_failed',
+                    'We could not start the checkout. Please try again.'
+                  )}
+                </div>
+                <div>
+                  <Button
+                    onClick={() => {
+                      void mutate().catch(() => undefined);
+                    }}
+                    loading={isValidating}
+                  >
+                    {t('retry', 'Retry')}
+                  </Button>
+                </div>
+              </div>
+            ) : !isLoading && data?.client_secret ? (
               <EmbeddedBilling
                 stripe={stripe!}
                 secret={data.client_secret}

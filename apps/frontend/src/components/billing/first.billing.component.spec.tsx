@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 import { FirstBillingComponent } from './first.billing.component';
 
 const mocks = vi.hoisted(() => ({
@@ -16,16 +17,14 @@ const mocks = vi.hoisted(() => ({
     publicKey: '',
     displayName: 'PayPal',
   },
-  swr: {
-    key: null as unknown,
-    result: {
-      data: undefined as
-        | { client_secret?: string; auto_apply_coupon?: boolean }
-        | undefined,
-      isLoading: false,
-    },
-  },
 }));
+
+const renderComponent = () =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <FirstBillingComponent />
+    </SWRConfig>
+  );
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => ({ get: () => null }),
@@ -68,12 +67,6 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));
 vi.mock('react-use-cookie', () => ({ default: () => ['', vi.fn()] }));
-vi.mock('swr', () => ({
-  default: (key: unknown) => {
-    mocks.swr.key = key;
-    return mocks.swr.result;
-  },
-}));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: () => null }));
 vi.mock('@stripe/stripe-js', () => ({
@@ -117,13 +110,11 @@ beforeEach(() => {
   mocks.payments.checkoutMode = 'hosted';
   mocks.payments.publicKey = '';
   mocks.payments.displayName = 'PayPal';
-  mocks.swr.key = null;
-  mocks.swr.result = { data: undefined, isLoading: false };
 });
 
 describe('FirstBillingComponent period toggle', () => {
   it('gives the selected period the focus surface and leaves only the unselected pill transparent', () => {
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     const monthly = screen.getByRole('button', { name: 'Monthly' });
     const yearly = screen.getByRole('button', { name: /^Yearly/ });
@@ -149,7 +140,7 @@ describe('FirstBillingComponent billing permissions', () => {
       (resource: string, action: string) => !(resource === 'billing' && action === 'manage')
     );
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(
       screen.getByText('Only an owner or billing manager can subscribe')
@@ -160,7 +151,7 @@ describe('FirstBillingComponent billing permissions', () => {
       )
     ).toBeTruthy();
     expect(screen.queryByText('Complete your subscription')).toBeNull();
-    expect(mocks.swr.key).toBeNull();
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
     const monthly = screen.getByRole('button', { name: 'Monthly' }) as HTMLButtonElement;
     const yearly = screen.getByRole('button', { name: /^Yearly/ }) as HTMLButtonElement;
@@ -177,7 +168,7 @@ describe('FirstBillingComponent billing permissions', () => {
     mocks.payments.publicKey = 'pk_test';
     mocks.permissions.isError = true;
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(screen.getByText("We couldn't verify your access")).toBeTruthy();
     expect(
@@ -185,7 +176,7 @@ describe('FirstBillingComponent billing permissions', () => {
         'Your permissions could not be loaded. Check your connection and try again.'
       )
     ).toBeTruthy();
-    expect(mocks.swr.key).toBeNull();
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mocks.permissions.refresh).toHaveBeenCalledTimes(1);
@@ -197,7 +188,7 @@ describe('FirstBillingComponent billing permissions', () => {
       (resource: string, action: string) => resource === 'billing' && action === 'manage'
     );
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(screen.getByText('Complete your subscription')).toBeTruthy();
     expect(
@@ -205,5 +196,59 @@ describe('FirstBillingComponent billing permissions', () => {
     ).toBeNull();
     const monthly = screen.getByRole('button', { name: 'Monthly' }) as HTMLButtonElement;
     expect(monthly.disabled).toBe(false);
+  });
+});
+
+describe('FirstBillingComponent checkout errors', () => {
+  beforeEach(() => {
+    mocks.payments.provider = 'stripe';
+    mocks.payments.checkoutMode = 'embedded';
+    mocks.payments.publicKey = 'pk_test';
+    mocks.permissions.isResolved = true;
+    mocks.permissions.hasPermission.mockReturnValue(true);
+  });
+
+  it('shows the checkout error with a retry when /billing/embedded returns 500', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: vi.fn().mockResolvedValue({ client_secret: 'cs_test' }),
+      });
+
+    renderComponent();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        screen.queryByText('We could not start the checkout. Please try again.')
+      ).toBeNull()
+    );
+  });
+
+  it('treats an embedded checkout response without client_secret as an error', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ url: 'https://example.com' }),
+    });
+
+    renderComponent();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });

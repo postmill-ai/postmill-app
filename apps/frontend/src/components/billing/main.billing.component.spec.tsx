@@ -653,7 +653,7 @@ describe('MainBillingComponent plan changes with a scheduled cancellation', () =
 
   it('offers plan purchases while the subscription is active', async () => {
     mockCapabilities.proration = true;
-    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ price: 5 }) });
     render(<MainBillingComponent sub={subscription()} />);
 
     expect(screen.getAllByRole('button', { name: 'Purchase' }).length).toBeGreaterThan(0);
@@ -665,12 +665,85 @@ describe('MainBillingComponent plan changes with a scheduled cancellation', () =
 
   it('hides plan changes and points to Resume when cancelled', async () => {
     mockCapabilities.proration = true;
-    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ price: 5 }) });
     render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
 
     expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
+  });
+});
+
+describe('MainBillingComponent endpoint errors', () => {
+  afterEach(() => {
+    mockCapabilities.proration = false;
+  });
+
+  it('shows an error instead of navigating when /billing/portal returns 500', async () => {
+    const initialHref = window.location.href;
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'An error occurred. Please try again.',
+        'warning'
+      )
+    );
+    expect(window.location.href).toBe(initialHref);
+    warn.mockRestore();
+  });
+
+  it('shows an error instead of navigating when /billing/portal omits the portal url', async () => {
+    const initialHref = window.location.href;
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({}),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'An error occurred. Please try again.',
+        'warning'
+      )
+    );
+    expect(window.location.href).toBe(initialHref);
+  });
+
+  it('shows an error instead of a price when /billing/prorate returns 500', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    await waitFor(
+      () =>
+        expect(screen.getByText('An error occurred. Please try again.')).toBeTruthy(),
+      { timeout: 2000 }
+    );
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/prorate', expect.anything())
+    );
+    expect(screen.queryByText(/Pay Today/)).toBeNull();
+    expect(screen.queryByText(/undefined/)).toBeNull();
   });
 });
