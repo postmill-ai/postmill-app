@@ -221,9 +221,9 @@ generator script exists in-repo — maintain it by hand:
 - Add a row `| package | domain | providerId | version | status | has-spec? |` (alphabetical
   within its domain section).
 - Update the header counts: **Modules** (`providerModules.length`), **Packages**, **Packages
-  with at least one spec**, and the per-domain module counts
-  (currently: ai=30, auth=10, comms=5, contentpack=4, email=7, media=37, payments=4,
-  shortlink=20, social=45, storage=14, vpn=16 — verify against the file, they drift).
+  with at least one spec**, and the per-domain module counts. Copy the current values from
+  `PROVIDERS_INVENTORY.md` at the time of the update rather than relying on a copy kept here,
+  which can drift out of date.
 
 ## Resolution & APIs
 
@@ -265,7 +265,7 @@ generator script exists in-repo — maintain it by hand:
 | shortlink, vpn, contentpack, storage | No | Catalog-driven settings kits render from manifest `credentialFields`. |
 | email | No | Env-only credentials (e.g. `resend` reads `process.env.EMAIL_API_KEY`); no per-org config UI. |
 | payments | No (usually) | Env-only. The billing pages read `GET /billing/config` and the layout-injected `useVariables().payments` to pick the checkout flow (`embedded` = Stripe.js, `hosted` = redirect, `native` = app-store copy); a new hosted provider needs no UI work. |
-| auth | No | Managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
+| auth | **Yes** | Add the provider's button to `providerComponents` in `apps/frontend/src/components/auth/login.tsx` — advertised providers without an entry are filtered out of the login page's "Continue With" row. Add its callback path to `callbackProvider` in `apps/frontend/src/proxy.ts` only when its OAuth callback lands outside `/auth`. See `agents/providers/auth.md` § Frontend registration. Credentials are managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
 
 ## Checklist
 

@@ -68,8 +68,12 @@ export interface RunAsyncResult {
 export interface GetJobResult {
   status: string;
   result: {
-    kind: 'image' | 'video' | 'audio';
+    kind: 'image' | 'video' | 'audio' | 'text';
     urls: string[];
+    // Polled STT jobs return the transcript inline so the studio can render
+    // text results without a second round trip (KAN-2579).
+    text?: string;
+    segments?: Array<{ text: string; start?: number; end?: number }>;
     fileId: string | null;
     fileType: string | null;
     metadata: ReturnType<typeof presentMediaMetadata>;
@@ -77,6 +81,10 @@ export interface GetJobResult {
   // The real failure reason when status is 'failed' — the compact embeds
   // surface this instead of a generic "Generation failed".
   error: string | null;
+  // Stable machine-readable marker for a completed STT job whose transcript
+  // file is missing/unreadable, so clients can render localized copy instead
+  // of the English fallback in `error` (KAN-2579 review).
+  errorCode?: 'transcript_unavailable';
 }
 
 @Injectable()
@@ -225,6 +233,7 @@ export class ReplicateRunnerService {
     publicUrl: string;
     folderId: string | null;
     storageProviderId: string | null;
+    fileSize: number;
   } | null> {
     const file = await this._fileService.getFileById(orgId, fileId);
     if (!file || file.organizationId !== orgId) {
@@ -237,6 +246,7 @@ export class ReplicateRunnerService {
       publicUrl,
       folderId: file.folderId,
       storageProviderId: file.storageProviderId ?? null,
+      fileSize: file.fileSize ?? 0,
     };
   }
 
@@ -260,7 +270,12 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<{ path: string; folderId: string | null; storageProviderId: string | null }> {
+  ): Promise<{
+    path: string;
+    folderId: string | null;
+    storageProviderId: string | null;
+    fileSize: number;
+  }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -275,6 +290,7 @@ export class ReplicateRunnerService {
       path: record.path,
       folderId: record.folderId,
       storageProviderId: record.storageProviderId,
+      fileSize: record.fileSize,
     };
   }
 
@@ -556,7 +572,9 @@ export class ReplicateRunnerService {
     orgId: string;
     userId: string;
     modelId: string;
+    operation: 'image' | 'stt';
     creditType?: string;
+    folderId?: string | null;
     resolvedInput: Record<string, unknown>;
     providerJobId: string;
   }): Promise<{ id: string }> {
@@ -569,9 +587,10 @@ export class ReplicateRunnerService {
           // userId is an optional FK — an empty string would violate it, so coerce to undefined.
           userId: params.userId || undefined,
           provider: 'replicate',
-          operation: 'image',
+          operation: params.operation,
           status: 'pending',
           creditType: params.creditType,
+          folderId: params.folderId,
           model: params.modelId,
           inputJson: JSON.stringify(params.resolvedInput),
           artifactUrl: `pending://${params.providerJobId}`,
@@ -599,6 +618,7 @@ export class ReplicateRunnerService {
       modelId: string;
       input: Record<string, unknown>;
       operation: 'image' | 'stt';
+      folderId?: string | null;
     },
     opts?: { creditType?: string },
   ): Promise<RunSyncResult> {
@@ -619,43 +639,14 @@ export class ReplicateRunnerService {
       let providerAccepted = false;
       let chargeRecorded = false;
 
-      try {
-        const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
-          wait: true,
-        });
-
-        if (params.operation === 'stt') {
-          if (pred.status === 'succeeded') {
-            const { text, segments } = this._normalizeSttOutput(pred.output);
-            providerAccepted = true;
-            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
-            return { status: 'succeeded', kind: 'text', text, segments };
-          }
-          return {
-            status: 'error',
-            kind: 'text',
-            error:
-              'Audio too long for v1 sync transcription — use a shorter clip.',
-          };
-        }
-
-        if (pred.status === 'succeeded') {
-          const urls = this._normalizeUrls(pred.output);
-          if (urls.length > 0) {
-            providerAccepted = true;
-            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
-            return { status: 'succeeded', kind: 'image', urls };
-          }
-        }
-
-        if (pred.status === 'failed' || pred.status === 'canceled') {
-          throw new Error(pred.error || 'Generation failed');
-        }
-
-        if (!pred.id) {
-          throw new Error('Replicate returned no prediction id');
-        }
-
+      // Persist an accepted but nonterminal sync prediction (image or STT) as
+      // a tracked pending job, then settle the accepted spend under the
+      // job-keyed charge id. Shared by both operations so a slow STT run is
+      // never abandoned after the synchronous wait (KAN-2579).
+      const persistPending = async (
+        pred: ReplicatePrediction,
+        operation: 'image' | 'stt',
+      ): Promise<{ id: string }> => {
         providerAccepted = true;
         let job: { id: string };
         try {
@@ -664,9 +655,11 @@ export class ReplicateRunnerService {
             orgId,
             userId,
             modelId: params.modelId,
+            operation,
             creditType: opts?.creditType,
+            folderId: params.folderId,
             resolvedInput,
-            providerJobId: pred.id,
+            providerJobId: pred.id!,
           });
         } catch (persistErr) {
           // Replicate accepted (and may bill for) the prediction even though
@@ -702,7 +695,71 @@ export class ReplicateRunnerService {
         if (chargeRecorded) {
           await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
         }
+        return job;
+      };
 
+      try {
+        const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
+          wait: true,
+        });
+
+        if (params.operation === 'stt') {
+          if (pred.status === 'succeeded') {
+            const { text, segments } = this._normalizeSttOutput(pred.output);
+            providerAccepted = true;
+            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            return { status: 'succeeded', kind: 'text', text, segments };
+          }
+
+          if (pred.status === 'failed' || pred.status === 'canceled') {
+            // Preserve the structured sync error contract: routine provider
+            // rejections must reach the studio without becoming a 500/Sentry
+            // exception, and the finally block releases the reservation.
+            return {
+              status: 'error',
+              kind: 'text',
+              error: pred.error || 'Transcription failed',
+            };
+          }
+
+          if (!pred.id) {
+            return {
+              status: 'error',
+              kind: 'text',
+              error: 'Replicate returned no prediction id',
+            };
+          }
+
+          const job = await persistPending(pred, 'stt');
+          return { status: 'pending', kind: 'text', jobId: job.id };
+        }
+
+        if (pred.status === 'succeeded') {
+          const urls = this._normalizeUrls(pred.output);
+          if (urls.length > 0) {
+            providerAccepted = true;
+            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            return { status: 'succeeded', kind: 'image', urls };
+          }
+        }
+
+        if (pred.status === 'failed' || pred.status === 'canceled') {
+          return {
+            status: 'error',
+            kind: 'image',
+            error: pred.error || 'Generation failed',
+          };
+        }
+
+        if (!pred.id) {
+          return {
+            status: 'error',
+            kind: 'image',
+            error: 'Replicate returned no prediction id',
+          };
+        }
+
+        const job = await persistPending(pred, 'image');
         return { status: 'pending', kind: 'image', jobId: job.id };
       } finally {
         // Keep the admission lease when the provider accepted the run but the
@@ -897,19 +954,62 @@ export class ReplicateRunnerService {
       throw new ForbiddenException('Job not found');
     }
 
-    const kindMap: Record<string, 'image' | 'video' | 'audio'> = {
+    const kindMap: Record<string, 'image' | 'video' | 'audio' | 'text'> = {
       image: 'image',
       video: 'video',
       audio: 'audio',
+      stt: 'text',
     };
 
     const kind = kindMap[job.operation as string] || 'image';
+    const isText = kind === 'text';
     const urls =
-      job.status === 'completed' && job.artifactUrl ? [job.artifactUrl] : [];
-    const file = urls.length
-      ? await this._fileService.getFileByPath(orgId, urls[0]).catch(() => null)
-      : null;
+      job.status === 'completed' && job.artifactUrl && !isText
+        ? [job.artifactUrl]
+        : [];
+    let file: Awaited<ReturnType<typeof this._fileService.getFileByPath>> = null;
+    let transcriptError: string | null = null;
+    if (job.status === 'completed' && job.artifactUrl) {
+      try {
+        file = await this._fileService.getFileByPath(orgId, job.artifactUrl);
+      } catch (err) {
+        if (isText) {
+          this._logger.warn(
+            `Replicate transcript file lookup failed job=${job.id}: ${redactErrorForTelemetry(err, 500)}`,
+          );
+          transcriptError = 'Transcript could not be loaded. Please try again.';
+        }
+      }
+      if (isText && !file && !transcriptError) {
+        this._logger.warn(`Replicate transcript file is missing job=${job.id}`);
+        transcriptError = 'Transcript could not be loaded. Please try again.';
+      }
+    } else if (isText && job.status === 'completed') {
+      this._logger.warn(`Replicate transcript job has no stored file job=${job.id}`);
+      transcriptError = 'Transcript could not be loaded. Please try again.';
+    }
     const metadata = presentMediaMetadata(file?.metadata);
+    let text: string | undefined;
+    let segments: Array<{ text: string; start?: number; end?: number }> | undefined;
+    if (isText && job.status === 'completed' && file) {
+      try {
+        const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
+        const buffer = await adapter.readFile(file.path);
+        text = buffer.toString('utf-8');
+        const rawSegments =
+          file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+            ? (file.metadata as Record<string, unknown>).segments
+            : undefined;
+        if (Array.isArray(rawSegments)) {
+          segments = rawSegments as Array<{ text: string; start?: number; end?: number }>;
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Replicate transcript read failed job=${job.id}: ${redactErrorForTelemetry(err, 500)}`,
+        );
+        transcriptError = 'Transcript could not be loaded. Please try again.';
+      }
+    }
 
     return {
       status: job.status,
@@ -917,12 +1017,16 @@ export class ReplicateRunnerService {
         ? {
             kind,
             urls,
+            ...(isText ? { text, ...(segments ? { segments } : {}) } : {}),
             fileId: file?.id ?? null,
             fileType: file?.type ?? null,
             metadata,
           }
         : null,
-      error: job.error ?? null,
+      error: job.error ?? transcriptError,
+      ...(transcriptError && !job.error
+        ? { errorCode: 'transcript_unavailable' as const }
+        : {}),
     };
   }
 

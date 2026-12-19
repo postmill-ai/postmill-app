@@ -1,12 +1,16 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
+  readNoWorkspacePendingMedia,
   readNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -56,7 +60,11 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, currentUploads: this.currentUploads };
+      return {
+        files: this.files,
+        currentUploads: this.currentUploads,
+        info: [],
+      };
     }
 
     clear() {
@@ -218,7 +226,7 @@ const savedMedia = (id: string, name: string) => ({
   type: 'image',
 });
 
-const renderUploader = () => {
+const renderUploader = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
@@ -228,6 +236,7 @@ const renderUploader = () => {
       onStart,
       onEnd,
       allowedFileTypes: 'image/*',
+      ...props,
     }),
   );
   return { onUploadSuccess, onStart, onEnd };
@@ -456,6 +465,60 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 
+  it('clears the pending notice when an expired batch settles late', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveLate!: (value: any) => void;
+      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/files/limits') {
+          return { json: async () => limits };
+        }
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return new Promise((resolve) => {
+            resolveLate = resolve;
+          });
+        }
+        return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+      });
+      h.fetch = fetch;
+      const callbacks = renderUploader();
+      await act(async () => {});
+      const uppy = h.instances[0];
+
+      let completion: Promise<unknown> | undefined;
+      await act(async () => {
+        completion = uppy.emit(
+          'complete',
+          transloaditBatch([
+            { id: 'file-1', name: 'a.png', order: 0 },
+            { id: 'file-2', name: 'b.png', order: 1 },
+          ]),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+      flushExpiredNoWorkspaceBatchNotices();
+      expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+      expect(readNoWorkspacePendingMedia()?.count).toBe(1);
+
+      await act(async () => {
+        resolveLate(saveMediaResponse(200, savedMedia('media-b.png', 'b.png')));
+        await completion;
+      });
+
+      expect(readNoWorkspacePendingMedia()).toBeNull();
+      expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ name: 'a.png' }),
+        expect.objectContaining({ name: 'b.png' }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves the redirect to the last batch when another is in flight', async () => {
     beginNoWorkspaceSaveBatch();
     try {
@@ -505,9 +568,9 @@ const localResultFile = (id: string, name: string, order: number) => ({
   response: { body: savedMedia(`media-${id}`, name) },
 });
 
-const renderLocalUploader = async () => {
+const renderLocalUploader = async (props: Record<string, unknown> = {}) => {
   h.transloadit = [];
-  const callbacks = renderUploader();
+  const callbacks = renderUploader(props);
   await act(async () => {});
   return { uppy: h.instances[h.instances.length - 1], ...callbacks };
 };
@@ -898,6 +961,277 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
     await act(async () => {
       await uppy.emit('error', new Error('upload failed'));
     });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the deferral when one overlapping run errors while a sibling is active', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    uppy.currentUploads = {
+      'upload-1': { fileIDs: ['file-1'] },
+      'upload-2': { fileIDs: ['file-2'] },
+    };
+    uppy.files['file-1'] = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      error: 'Upload failed',
+      progress: { uploadStarted: 1 },
+    };
+
+    // An ordinary failure in one of two concurrent local runs must not drop
+    // the shared deferral while the sibling run is still active.
+    await act(async () => {
+      await uppy.emit('error', new Error('Upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The failed run settles on its own; the sibling still keeps the batch.
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [uppy.files['file-1']],
+        transloadit: [],
+      });
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The workspace is revoked while the sibling is still uploading. Its row
+    // may already be stored, so the deferral must hold until it settles.
+    const stored = localResultFile('file-2', 'b.png', 1);
+    await emitLocalUploadSuccess(uppy, stored);
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-2', name: 'b.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [stored],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the deferral for a queued run before it enters currentUploads', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // autoProceed has scheduled a second run for this file, but its timer has
+    // not created the `currentUploads` entry yet.
+    const queued = {
+      id: 'file-2',
+      name: 'b.png',
+      type: 'image/png',
+      size: 100,
+      meta: {},
+      progress: { uploadStarted: null, uploadComplete: false },
+    };
+    uppy.files['file-2'] = queued;
+    await act(async () => {
+      await uppy.emit('file-added', queued);
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-1', 'a.png', 0)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+    // The first run is done, but the queued run still has to upload.
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    queued.progress.uploadStarted = 123;
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-2', 'b.png', 1)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(onUploadSuccess).toHaveBeenCalled();
+  });
+
+  it('releases the deferral when a single-file retry fails', async () => {
+    const { uppy } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const failed = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = failed;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', failed);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // Uppy re-emits the error while the retry run is still in currentUploads,
+    // so the synchronous guard must keep the deferral.
+    await act(async () => {
+      await uppy.emit('error', new Error('Upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The retry's upload-error settles the file and no complete event follows;
+    // once the run has left currentUploads the batch must be released.
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        failed,
+        new Error('Upload failed'),
+        {
+          status: 400,
+          responseText: JSON.stringify({ message: 'Upload failed' }),
+        },
+      );
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('routes when a failed single-file retry answers NO_WORKSPACE', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const failed = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = failed;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', failed);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // The retry run is still in currentUploads when XHRUpload reports the
+    // revoked workspace, and no complete event follows the single-file retry.
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        failed,
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a successful single-file retry once when the workspace was lost', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const retried = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = retried;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', retried);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+    // A poll saw NO_WORKSPACE while the retry was in flight.
+    markNoWorkspaceRedirectPending();
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('upload-success', retried, {
+        status: 200,
+        body: savedMedia('media-1', 'a.png'),
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('releases the deferral when a single-file retry succeeds', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const retried = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = retried;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', retried);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // A single-file retryUpload emits upload-success but no complete; Uppy
+    // removes its finished run from currentUploads, then the batch releases.
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('upload-success', retried, {
+        status: 200,
+        body: savedMedia('media-1', 'a.png'),
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 

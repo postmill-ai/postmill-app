@@ -393,6 +393,12 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OAuthExchangeDto"
       responses:
         "201":
           description: ""
@@ -3131,10 +3137,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -3781,6 +3786,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeneratedImageFileDto"
       tags:
         - Media
   /media/remove-background:
@@ -4553,6 +4562,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkMoveMediaResponseDto"
       tags:
         - Files
   /files/search:
@@ -5239,6 +5252,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the persisted outcome (result or definitive error) is replayed instead of executing the action twice.
+          schema:
+            type: string
       responses:
         "201":
           description: ""
@@ -5249,9 +5268,15 @@ paths:
       summary: |-
         Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
         The human click is the trust boundary: the unguessable confirmation id is
-        consumed one-shot (org/user-scoped) before the parked tool call is re-run
+        claimed one-shot (org/user-scoped) before the parked tool call is re-run
         server-side, so a model-initiated call can never execute an outward or
         destructive tool on its own.
+
+        The claim persists an `executing` / `completed` / `failed` outcome under the
+        confirmation id; retries replay that outcome (including generated-artifact
+        result data and definitive errors) instead of returning 404 for a consumed
+        record. The optional X-Idempotency-Key is bound to the outcome so a
+        retry with a different key is refused rather than replaying.
       tags:
         - Copilot
   /copilot/{thread}/list:
@@ -10353,10 +10378,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -10364,7 +10388,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the offset for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.
       security:
         - bearer: []
         - api-key: []
@@ -11917,6 +11941,23 @@ components:
           format: email
       required:
         - email
+    OAuthExchangeDto:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Authorization code returned by the provider callback.
+          maxLength: 2048
+        redirect_uri:
+          type: string
+          description: Redirect URI used when the login or channel connect was started.
+          maxLength: 2048
+        state:
+          type: string
+          description: OAuth state echoed by the provider callback.
+          maxLength: 512
+      required:
+        - code
     NativeOAuthExchangeDto:
       type: object
       properties:
@@ -13286,6 +13327,19 @@ components:
       required:
         - identifier
         - functionName
+    GeneratedImageFileDto:
+      type: object
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - path
+        - name
     RemoveBackgroundDto:
       type: object
       properties:
@@ -13580,6 +13634,8 @@ components:
           type: string
         preventSave:
           type: boolean
+        voiceoverRecording:
+          type: boolean
         internal:
           type: string
           enum:
@@ -13746,6 +13802,20 @@ components:
           type: string
       required:
         - ids
+    BulkMoveMediaResponseDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of files moved into the destination folder.
+        failedIds:
+          description: Ids of selected files that could not be moved.
+          type: array
+          items:
+            type: string
+      required:
+        - count
+        - failedIds
     BulkSaveMediaItemDto:
       type: object
       properties:

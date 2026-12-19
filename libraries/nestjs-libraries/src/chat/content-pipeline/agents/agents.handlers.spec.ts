@@ -7,7 +7,7 @@ vi.mock(
   '@postmill-ai/nestjs-libraries/ai-designer/agent-mesh/agent-mesh-env.shim',
   () => ({})
 );
-vi.mock('@reaatech/agent-mesh', () => ({}));
+vi.mock('@reaatech/agent-mesh', () => ({ env: {} }));
 vi.mock('@reaatech/agent-mesh-router', () => ({
   registerInProcessAgent: vi.fn(),
 }));
@@ -27,8 +27,12 @@ import { BrandCriticService } from './brand-critic.service';
 
 type Ctx = { raw_input: string; metadata?: Record<string, unknown> };
 
-const invoke = (service: unknown, ctx: Ctx) =>
-  (service as { _handler: (c: Ctx) => Promise<unknown> })._handler(ctx);
+const invoke = (service: unknown, ctx: Ctx, signal?: AbortSignal) =>
+  (
+    service as {
+      _handler: (c: Ctx, agent?: unknown, signal?: AbortSignal) => Promise<unknown>;
+    }
+  )._handler(ctx, undefined, signal);
 
 describe('content-pipeline LLM handlers', () => {
   let ai: { generateText: ReturnType<typeof vi.fn> };
@@ -64,6 +68,20 @@ describe('content-pipeline LLM handlers', () => {
         'agent',
         expect.any(String),
         expect.objectContaining({ orgId: 'org-1', userId: 'user-1' })
+      );
+    });
+
+    it('forwards the dispatch AbortSignal to generateText', async () => {
+      ai.generateText.mockResolvedValue(
+        JSON.stringify({ platforms: ['x'], angles: [], hooks: [], structure: 's' })
+      );
+      const controller = new AbortController();
+      const svc = new StrategistService(ai as any, brands as any, rag as any);
+      await invoke(svc, ctx, controller.signal);
+      expect(ai.generateText).toHaveBeenCalledWith(
+        'agent',
+        expect.any(String),
+        expect.objectContaining({ signal: controller.signal })
       );
     });
 

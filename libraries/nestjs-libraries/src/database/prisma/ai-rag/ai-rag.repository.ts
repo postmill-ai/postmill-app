@@ -114,6 +114,27 @@ export class AiRagRepository {
   }
 
   /**
+   * Reads the current submission version of a source without allocating a new
+   * one. Used by unchanged-content reconciliation, which only prunes external
+   * points from older generations and must not outrank a concurrent save.
+   * Returns 0 when the source has never allocated a version.
+   */
+  async getCurrentSourceVersion(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<bigint> {
+    const row = await this._raw.aIRagSourceVersion.findUnique({
+      where: {
+        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
+      },
+      select: { version: true },
+    });
+    if (!row?.version) return BigInt(0);
+    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  }
+
+  /**
    * True when every given chunk row is still present for this org/source. A
    * replacement deletes the previous generation in the same transaction, so a
    * missing id means the job's local generation has been replaced or deleted.
@@ -456,7 +477,7 @@ export class AiRagRepository {
   }
 
   /**
-   * Returns all content index entries for an org (for dashboard/status views).
+   * Returns all content index entries for an org (for listing views).
    */
   getOrgContentIndexEntries(
     organizationId: string,
@@ -470,6 +491,154 @@ export class AiRagRepository {
       },
       select: { id: true, sourceType: true, sourceId: true, brandProfileId: true, chunk: true, createdAt: true, updatedAt: true },
     }) as any;
+  }
+
+  /**
+   * Aggregates a scoped Knowledge index for status views without transferring
+   * chunk text: distinct item count grouped by source key plus the latest
+   * updatedAt across all chunks in scope.
+   */
+  async getOrgContentIndexStatus(
+    organizationId: string,
+    brandProfileId?: string,
+    unassigned = false,
+  ): Promise<{ indexedItems: number; lastIndexed: Date | null }> {
+    const values: unknown[] = [organizationId];
+    let scopeSql = 'ci."organizationId" = $1';
+    if (brandProfileId) {
+      values.push(brandProfileId);
+      scopeSql += ` AND ci."brandProfileId" = $${values.length}`;
+    } else if (unassigned) {
+      scopeSql += ' AND ci."brandProfileId" IS NULL';
+    }
+
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT
+        COUNT(*)::int AS "indexedItems",
+        MAX(grouped."lastIndexedAt") AS "lastIndexed"
+      FROM (
+        SELECT
+          ci."sourceType",
+          ci."sourceId",
+          MAX(ci."updatedAt") AS "lastIndexedAt"
+        FROM "AIContentIndex" ci
+        WHERE ${scopeSql}
+        GROUP BY ci."sourceType", ci."sourceId"
+      ) grouped`,
+      ...values,
+    )) as Array<{ indexedItems: number | bigint; lastIndexed: Date | string | null }>;
+
+    const row = rows[0];
+    const lastIndexed = row?.lastIndexed ?? null;
+    return {
+      indexedItems: Number(row?.indexedItems ?? 0),
+      lastIndexed: lastIndexed === null
+        ? null
+        : lastIndexed instanceof Date
+          ? lastIndexed
+          : new Date(lastIndexed),
+    };
+  }
+
+  private _contentIndexItemFilter(
+    organizationId: string,
+    params: { sourceType?: string; brandProfileId?: string; unassigned?: boolean },
+  ): { whereSql: string; values: unknown[] } {
+    const clauses = ['ci."organizationId" = $1'];
+    const values: unknown[] = [organizationId];
+    if (params.brandProfileId) {
+      values.push(params.brandProfileId);
+      clauses.push(`ci."brandProfileId" = $${values.length}`);
+    } else if (params.unassigned) {
+      clauses.push('ci."brandProfileId" IS NULL');
+    }
+    if (params.sourceType) {
+      values.push(params.sourceType);
+      clauses.push(`ci."sourceType" = $${values.length}`);
+    }
+    return { whereSql: clauses.join(' AND '), values };
+  }
+
+  /**
+   * One page of grouped knowledge items for the items view. Grouping, source
+   * filtering, counts, character sums, ordering, and pagination all happen in
+   * Postgres; chunk text is only measured via CHAR_LENGTH and never transferred.
+   */
+  async getOrgContentIndexItemsPage(
+    organizationId: string,
+    params: {
+      sourceType?: string;
+      brandProfileId?: string;
+      unassigned?: boolean;
+      offset: number;
+      limit: number;
+    },
+  ): Promise<Array<{
+    sourceType: string;
+    sourceId: string;
+    indexedDate: Date;
+    chunkCount: number;
+    charCount: number;
+  }>> {
+    if (!Number.isInteger(params.offset) || params.offset < 0) {
+      throw new Error(`Invalid offset: ${params.offset} — must be a non-negative integer`);
+    }
+    if (!Number.isInteger(params.limit) || params.limit <= 0) {
+      throw new Error(`Invalid limit: ${params.limit} — must be a positive integer`);
+    }
+    const { whereSql, values } = this._contentIndexItemFilter(organizationId, params);
+    const limitParam = values.length + 1;
+    const offsetParam = values.length + 2;
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT
+        ci."sourceType" AS "sourceType",
+        ci."sourceId" AS "sourceId",
+        MAX(ci."createdAt") AS "indexedDate",
+        COUNT(*)::int AS "chunkCount",
+        COALESCE(SUM(CHAR_LENGTH(ci.chunk)), 0)::int AS "charCount"
+      FROM "AIContentIndex" ci
+      WHERE ${whereSql}
+      GROUP BY ci."sourceType", ci."sourceId"
+      ORDER BY MAX(ci."createdAt") DESC, ci."sourceType" ASC, ci."sourceId" ASC
+      LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      ...values,
+      params.limit,
+      params.offset,
+    )) as Array<{
+      sourceType: string;
+      sourceId: string;
+      indexedDate: Date | string;
+      chunkCount: number | bigint;
+      charCount: number | bigint;
+    }>;
+    return rows.map((row) => ({
+      sourceType: row.sourceType,
+      sourceId: row.sourceId,
+      indexedDate: row.indexedDate instanceof Date ? row.indexedDate : new Date(row.indexedDate),
+      chunkCount: Number(row.chunkCount),
+      charCount: Number(row.charCount),
+    }));
+  }
+
+  /**
+   * Count of distinct grouped knowledge items matching the items-view filters.
+   */
+  async countOrgContentIndexItems(
+    organizationId: string,
+    params: { sourceType?: string; brandProfileId?: string; unassigned?: boolean } = {},
+  ): Promise<number> {
+    const { whereSql, values } = this._contentIndexItemFilter(organizationId, params);
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "total"
+       FROM (
+         SELECT 1
+         FROM "AIContentIndex" ci
+         WHERE ${whereSql}
+         GROUP BY ci."sourceType", ci."sourceId"
+       ) grouped`,
+      ...values,
+    )) as Array<{ total: number | bigint }>;
+    return Number(rows[0]?.total ?? 0);
   }
 
   getOrgRagEnabled(organizationId: string): Promise<{ ragEnabled: boolean | null } | null> {

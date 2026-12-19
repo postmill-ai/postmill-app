@@ -94,6 +94,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         organizationId: 'org1',
+        fileSize: 1234,
       }),
     };
 
@@ -319,19 +320,50 @@ describe('ReplicateRunnerService', () => {
       expect(mockBudget.recordSpend).not.toHaveBeenCalled();
     });
 
-    it('does not record spend when the provider rejects a sync run', async () => {
-      mockSafeFetch.mockResolvedValue(
-        jsonResponse({ id: 'pred-1', status: 'failed', error: 'NSFW' }),
-      );
+    it.each([
+      ['failed', 'NSFW', 'NSFW'],
+      ['canceled', undefined, 'Generation failed'],
+    ])(
+      'returns the structured provider failure for a %s sync image prediction',
+      async (status, providerError, expectedError) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({
+            id: 'pred-1',
+            status,
+            ...(providerError ? { error: providerError } : {}),
+          }),
+        );
 
-      await expect(
-        runner.runSync('org1', 'user-1', {
+        const result = await runner.runSync('org1', 'user-1', {
           modelId: 'black-forest-labs/flux-dev',
           input: { prompt: 'cat' },
           operation: 'image',
-        }),
-      ).rejects.toThrow('NSFW');
+        });
 
+        expect(result).toEqual({
+          status: 'error',
+          kind: 'image',
+          error: expectedError,
+        });
+        expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
+
+    it('returns a structured error when a nonterminal sync image response has no prediction id', async () => {
+      mockSafeFetch.mockResolvedValue(jsonResponse({ status: 'processing' }));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({
+        status: 'error',
+        kind: 'image',
+        error: 'Replicate returned no prediction id',
+      });
       expect(mockBudget.recordSpend).not.toHaveBeenCalled();
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });
@@ -639,6 +671,182 @@ describe('ReplicateRunnerService', () => {
         kind: 'image',
         urls: ['https://rep/gen_sound.wav'],
       });
+    });
+
+    it.each([
+      ['starting', 'pred-stt-starting'],
+      ['processing', 'pred-stt-processing'],
+    ])(
+      'KAN-2579 proof-of-exploit: tracks an accepted %s STT prediction and settles its spend',
+      async (status, predictionId) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({ id: predictionId, status }),
+        );
+
+        const result = await runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        });
+
+        expect(result).toEqual({
+          status: 'pending',
+          kind: 'text',
+          jobId: 'job-1',
+        });
+        expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org1',
+            provider: 'replicate',
+            operation: 'stt',
+            model: 'openai/whisper',
+            artifactUrl: `pending://${predictionId}`,
+            status: 'pending',
+          }),
+        );
+        expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'media-charge-job-1',
+            costUsd: 0.01,
+            reservationId: 'res-1',
+          }),
+        );
+        expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+          costUsd: 0.01,
+        });
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
+
+    it.each([
+      ['starting', 'pred-stt-folder-starting'],
+      ['processing', 'pred-stt-folder-processing'],
+    ])(
+      'KAN-2579: persists the selected save folder on an accepted %s STT job',
+      async (status, predictionId) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({ id: predictionId, status }),
+        );
+
+        const result = await runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+          folderId: 'byo-folder',
+        });
+
+        expect(result).toEqual({
+          status: 'pending',
+          kind: 'text',
+          jobId: 'job-1',
+        });
+        expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org1',
+            operation: 'stt',
+            folderId: 'byo-folder',
+            artifactUrl: `pending://${predictionId}`,
+            status: 'pending',
+          }),
+        );
+      },
+    );
+
+    it('KAN-2579: keeps the reservation lease when a pending STT run cannot record spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt-starting', status: 'starting' }),
+      );
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'pending',
+        kind: 'text',
+        jobId: 'job-1',
+      });
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('KAN-2579: charges and preserves the prediction id when accepted STT job creation fails', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt-fail', status: 'processing' }),
+      );
+      mockAiSettings.createMediaJob.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        }),
+      ).rejects.toThrow(/pred-stt-fail/);
+
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(3);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: expect.stringMatching(/^media-charge-replicate-/),
+          costUsd: 0.01,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it.each([
+      ['failed', 'bad audio', 'bad audio'],
+      ['canceled', undefined, 'Transcription failed'],
+    ])(
+      'KAN-2579: returns the structured provider failure for a %s STT prediction',
+      async (status, providerError, expectedError) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({
+            id: 'pred-stt',
+            status,
+            ...(providerError ? { error: providerError } : {}),
+          }),
+        );
+
+        const result = await runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        });
+
+        expect(result).toEqual({
+          status: 'error',
+          kind: 'text',
+          error: expectedError,
+        });
+        expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+        expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
+
+    it('KAN-2579: returns a structured error when a nonterminal STT response has no prediction id', async () => {
+      mockSafeFetch.mockResolvedValue(jsonResponse({ status: 'processing' }));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'error',
+        kind: 'text',
+        error: 'Replicate returned no prediction id',
+      });
+      expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });
 
     it('returns STT transcript text without creating a media job', async () => {
@@ -1474,6 +1682,110 @@ describe('ReplicateRunnerService', () => {
         },
       });
     });
+
+    it('KAN-2579: returns the stored transcript text and segments for a completed STT job', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue({
+        id: 'file-t',
+        type: 'document',
+        path: '/uploads/org1/transcript.txt',
+        folderId: 'folder-docs',
+        storageProviderId: null,
+        metadata: {
+          mime: 'text/plain',
+          segments: [{ text: 'hello world', start: 0, end: 1.5 }],
+        },
+      });
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockResolvedValue(Buffer.from('hello world', 'utf-8')),
+        },
+        configId: null,
+      });
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        status: 'completed',
+        result: {
+          kind: 'text',
+          urls: [],
+          text: 'hello world',
+          segments: [{ text: 'hello world', start: 0, end: 1.5 }],
+          fileId: 'file-t',
+          fileType: 'document',
+          metadata: { mime: 'text/plain' },
+        },
+        error: null,
+      });
+    });
+
+    it('KAN-2579: surfaces an explicit error when a completed STT transcript file is missing', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue(null);
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(result.status).toBe('completed');
+      expect(result.result).toEqual({
+        kind: 'text',
+        urls: [],
+        text: undefined,
+        fileId: null,
+        fileType: null,
+        metadata: null,
+      });
+      expect(result.error).toBe('Transcript could not be loaded. Please try again.');
+      expect(result.errorCode).toBe('transcript_unavailable');
+    });
+
+    it('KAN-2579: surfaces an explicit error when reading a completed STT transcript fails', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue({
+        id: 'file-t',
+        type: 'document',
+        path: '/uploads/org1/transcript.txt',
+        folderId: 'folder-docs',
+        storageProviderId: null,
+        metadata: { mime: 'text/plain' },
+      });
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockRejectedValue(new Error('storage unavailable')),
+        },
+        configId: null,
+      });
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(result.status).toBe('completed');
+      expect(result.result?.kind).toBe('text');
+      expect(result.result?.text).toBeUndefined();
+      expect(result.error).toBe('Transcript could not be loaded. Please try again.');
+      expect(result.errorCode).toBe('transcript_unavailable');
+    });
   });
 
   describe('runMerge', () => {
@@ -1497,6 +1809,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         storageProviderId: null,
+        fileSize: 1234,
       });
     });
 
