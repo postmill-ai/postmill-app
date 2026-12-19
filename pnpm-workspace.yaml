@@ -177,6 +177,10 @@ overrides:
   # distinct query results, leading to eventual OOM. Pulled by @babel/helper-
   # compilation-targets and friends. Bump to patched 4.28.7 (same major).
   'browserslist@<=4.28.6': '>=4.28.7 <5'
+  # css-what >=2.0.0 <8.1.0: moderate selector parser/DoS advisories (GHSA-2xp8-p559-r942,
+  # GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff). Bump to patched 8.1.x; Node 24 require(esm)
+  # loads it from cheerio-select's CJS code.
+  'css-what@>=2.0.0 <8.1.0': '>=8.1.0 <9'
   # @tootallnate/once <2.0.1: low incorrect control flow scoping when AbortSignal
   # aborts, leaving promises pending (GHSA-vpq2-c234-7xj6). Bump to patched 2.0.x.
   '@tootallnate/once@<2.0.1': '>=2.0.1 <3'

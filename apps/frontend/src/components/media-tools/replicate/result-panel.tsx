@@ -40,11 +40,14 @@ function useJobPoll(jobId: string | null) {
         result: {
           kind: string;
           urls: string[];
+          text?: string;
+          segments?: Array<{ text: string; start?: number; end?: number }>;
           fileId?: string | null;
           fileType?: string | null;
           metadata?: GeneratedMediaMetadata | null;
         } | null;
         error: string | null;
+        errorCode?: string | null;
       };
     },
     { refreshInterval: 6000 }
@@ -242,16 +245,48 @@ export function ResultPanel({ medium }: { medium: Medium }) {
     ) {
       return;
     }
-    if (jobData.status === 'completed' && jobData.result) {
-      setResult({
-        kind: jobData.result.kind as Medium | 'text',
-        urls: jobData.result.urls,
-        jobId: resultJobId,
-        fileId: jobData.result.fileId,
-        fileType: jobData.result.fileType,
-        metadata: jobData.result.metadata,
-      });
-      setRunState('success');
+    if (jobData.status === 'completed') {
+      const result = jobData.result;
+      const isTextResult =
+        !!result &&
+        (result.kind === 'text' || typeof result.text === 'string');
+      if (
+        jobData.errorCode === 'transcript_unavailable' ||
+        jobData.error ||
+        (isTextResult && typeof result?.text !== 'string')
+      ) {
+        // A missing/unreadable transcript is a failure, never an empty result.
+        setError(
+          jobData.errorCode === 'transcript_unavailable'
+            ? t(
+                'transcript_unavailable',
+                'Transcript could not be loaded. Please try again.'
+              )
+            : jobData.error
+              ? presentJobError(t, jobData.error).message
+              : t(
+                  'transcript_unavailable',
+                  'Transcript could not be loaded. Please try again.'
+                )
+        );
+        setBudgetExceeded(false);
+        setRunState('error');
+        return;
+      }
+      if (result) {
+        setResult({
+          kind: result.kind as Medium | 'text',
+          urls: result.urls,
+          text: result.text,
+          segments: result.segments,
+          jobId: resultJobId,
+          fileId: result.fileId,
+          fileType: result.fileType,
+          metadata: result.metadata,
+        });
+        setRunState('success');
+        return;
+      }
     }
     if (jobData.status === 'failed') {
       setError(presentJobError(t, jobData.error).message);
@@ -475,9 +510,11 @@ export function ResultPanel({ medium }: { medium: Medium }) {
             </div>
           )}
 
-          {result.kind === 'text' && result.text && (
+          {result.kind === 'text' && typeof result.text === 'string' && (
             <div className="rounded-2xl border border-studioBorder bg-newBgColorInner p-4 max-h-[50vh] overflow-y-auto">
-              <p className="text-sm text-textColor whitespace-pre-wrap">{result.text}</p>
+              <p className="text-sm text-textColor whitespace-pre-wrap">
+                {result.text || t('transcript_empty', 'No speech was detected.')}
+              </p>
             </div>
           )}
 
@@ -534,7 +571,7 @@ export function ResultPanel({ medium }: { medium: Medium }) {
             </div>
           )}
 
-          {result.kind === 'text' && result.text && (
+          {result.kind === 'text' && typeof result.text === 'string' && (
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => navigator.clipboard.writeText(result.text!)}
