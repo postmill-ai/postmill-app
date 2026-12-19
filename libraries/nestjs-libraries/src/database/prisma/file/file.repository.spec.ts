@@ -1732,6 +1732,7 @@ describe('FileRepository — referenced storage paths', () => {
       where: {
         id: { not: 'file-1' },
         storageIdentityKeys: { has: 'unresolved' },
+        OR: [{ organizationId: 'org-1' }],
       },
       select: { id: true },
     });
@@ -1866,9 +1867,7 @@ describe('FileRepository — referenced storage paths', () => {
       undefined as any,
       storageRepository as any
     );
-    model.file.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null);
+    model.file.findFirst.mockResolvedValueOnce(null);
 
     await repo.findStorageReference({
       identityKeys: ['path:https://acct.r2.cloudflarestorage.com/bucket-a/a.png'],
@@ -1887,8 +1886,10 @@ describe('FileRepository — referenced storage paths', () => {
       bucket: 'bucket-a',
       endpoint: 'https://acct.r2.cloudflarestorage.com',
     });
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+    // One indexed confirmed-match query (global), then the scoped stale guard.
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         storageIdentityKeys: { has: 'unresolved' },
         OR: [
@@ -1906,12 +1907,11 @@ describe('FileRepository — referenced storage paths', () => {
 
   it('keeps confirmed matches global while scoping only the conservative guards', async () => {
     const { model } = makeRepo();
-    const queryRaw = vi.fn().mockResolvedValue([]);
+    const queryRaw = mockRawReferenceQueries([[{ id: 'foreign-confirmed-row' }]]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
       { model } as any
     );
-    model.file.findFirst.mockResolvedValueOnce({ id: 'foreign-confirmed-row' });
 
     await expect(
       repo.findStorageReference({
@@ -1921,26 +1921,16 @@ describe('FileRepository — referenced storage paths', () => {
       })
     ).resolves.toEqual({ id: 'foreign-confirmed-row', matched: true });
 
-    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
-    const where = model.file.findFirst.mock.calls[0][0].where;
-    expect(where).not.toHaveProperty('organizationId');
-    expect(where).not.toHaveProperty('storageProviderId');
-    expect(where.OR).toEqual([
-      {
-        storageIdentityKeys: {
-          hasSome: ['path:https://cdn.example.com/shared/a.png'],
-        },
-      },
-      { path: { in: ['https://cdn.example.com/shared/a.png'] } },
-      { thumbnail: { in: ['https://cdn.example.com/shared/a.png'] } },
-      {
-        metadata: {
-          path: ['generatedPosterUrl'],
-          equals: 'https://cdn.example.com/shared/a.png',
-        },
-      },
-    ]);
-    expect(queryRaw).not.toHaveBeenCalled();
+    // The confirmed match is found before any guard runs, and its query is not
+    // scoped to the candidate's organization or provider.
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const sql = querySqlText(queryRaw.mock.calls[0][0]);
+    expect(sql).toContain('"path" IN');
+    expect(sql).toContain('"thumbnail" IN');
+    expect(sql).toContain('"storageIdentityKeys" &&');
+    expect(sql).not.toContain('"organizationId"');
+    expect(sql).not.toContain('"storageProviderId"');
+    expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 
   it('returns an empty set without querying when there are no candidate paths', async () => {
