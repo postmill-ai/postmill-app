@@ -1107,6 +1107,35 @@ test('decodes E-string escapes in UESCAPE clauses before validating them', () =>
   assert.equal(findings.length, 5, result.stderr);
 });
 
+test('recognizes nested U& UESCAPE, N-prefixed and newline-concatenated UESCAPE clauses', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value: a U& string constant
+  // with its own UESCAPE clause, an N-prefixed constant, or adjacent literals
+  // separated by a newline. Consume the whole clause so the Unicode-escaped
+  // identifier stays a single token before the RENAME action.
+  const sql =
+    "ALTER TABLE U&\"x\" UESCAPE U&'!0021' UESCAPE '!' RENAME TO y;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE U&'!0021' UESCAPE '!' TO b;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE N'!' RENAME TO y;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE n'!' TO b;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE ''\n" +
+    "'!' RENAME TO y;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE ''\n" +
+    "'!' TO b;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 7\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
