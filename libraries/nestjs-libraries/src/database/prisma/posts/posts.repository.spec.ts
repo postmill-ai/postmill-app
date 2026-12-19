@@ -797,6 +797,66 @@ describe('PostsRepository', () => {
   });
 
   describe('published update guard and metadata', () => {
+    const pendingApprovalReset = {
+      approvalStatus: 'pending',
+      approvedById: null,
+      approvedAt: null,
+      clientApprovedBy: null,
+      clientApprovedAt: null,
+      clientChangesRequestedBy: null,
+      clientChangesRequestedAt: null,
+      clientChangeNote: null,
+    };
+    const clearedApprovalReset = {
+      ...pendingApprovalReset,
+      approvalStatus: null,
+    };
+    const expectCampaignMoveUpdates = (
+      updateMany: ReturnType<typeof vi.fn>,
+      campaignId: string
+    ) => {
+      const movedFromAnotherCampaign = {
+        campaignId: { not: null },
+        NOT: { campaignId },
+      };
+      expect(updateMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          ...movedFromAnotherCampaign,
+        },
+        data: {
+          campaignId,
+          ...pendingApprovalReset,
+        },
+      });
+      expect(updateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: { not: 'DRAFT' },
+          ...movedFromAnotherCampaign,
+        },
+        data: {
+          campaignId,
+          ...clearedApprovalReset,
+        },
+      });
+      expect(updateMany).toHaveBeenNthCalledWith(3, {
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [{ campaignId: null }, { campaignId }],
+        },
+        data: { campaignId },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(3);
+    };
+
     it('checks both direct ids and every supplied group for published rows', async () => {
       const findFirst = vi.fn().mockResolvedValue({ id: 'published-1' });
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
@@ -832,13 +892,12 @@ describe('PostsRepository', () => {
         repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', ['tag-1'])
       ).resolves.toEqual({ group: 'group-1', channels: 2 });
 
-      expect(updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
-        data: { campaignId: 'campaign-1' },
-      });
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('publishDate');
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('integrationId');
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('image');
+      expectCampaignMoveUpdates(updateMany, 'campaign-1');
+      for (const call of updateMany.mock.calls) {
+        expect(call[0].data).not.toHaveProperty('publishDate');
+        expect(call[0].data).not.toHaveProperty('integrationId');
+        expect(call[0].data).not.toHaveProperty('image');
+      }
       expect(deleteMany).toHaveBeenCalledWith({
         where: { postId: { in: ['post-1', 'post-2'] } },
       });
@@ -852,56 +911,19 @@ describe('PostsRepository', () => {
       expect(transaction).toHaveBeenCalledTimes(1);
     });
 
-    it('resets campaign approval per row state when metadata moves a group to another campaign', async () => {
-      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1', campaignId: 'campaign-a', state: 'DRAFT' });
-      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
-      const updateMany = vi.fn();
-      const transaction = vi.fn().mockResolvedValue([]);
-      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
-      (repository as any)._transaction = { model: { $transaction: transaction } };
-
-      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-b', undefined);
-
-      expect(updateMany).toHaveBeenNthCalledWith(1, {
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null, state: 'DRAFT' },
-        data: {
-          campaignId: 'campaign-b',
-          approvalStatus: 'pending',
-          approvedById: null,
-          approvedAt: null,
-          clientApprovedBy: null,
-          clientApprovedAt: null,
-          clientChangesRequestedBy: null,
-          clientChangesRequestedAt: null,
-          clientChangeNote: null,
-        },
-      });
-      expect(updateMany).toHaveBeenNthCalledWith(2, {
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null, state: { not: 'DRAFT' } },
-        data: {
-          campaignId: 'campaign-b',
-          approvalStatus: null,
-          approvedById: null,
-          approvedAt: null,
-          clientApprovedBy: null,
-          clientApprovedAt: null,
-          clientChangesRequestedBy: null,
-          clientChangesRequestedAt: null,
-          clientChangeNote: null,
-        },
-      });
-      expect(updateMany).toHaveBeenCalledTimes(2);
-    });
-
     it.each([
-      ['PUBLISHED', 'a published post'],
-      ['QUEUE', 'a queued post'],
-      ['ERROR', 'a failed post'],
+      ['campaign-a', 'DRAFT', 'a column moved from another campaign'],
+      ['campaign-a', 'PUBLISHED', 'a published row moved from another campaign'],
+      ['campaign-a', 'QUEUE', 'a queued row moved from another campaign'],
+      ['campaign-a', 'ERROR', 'a failed row moved from another campaign'],
+      ['campaign-1', 'DRAFT', 'a root already on the destination'],
+      [null, 'DRAFT', 'a detached root'],
     ] as const)(
-      'resets group approval per row state when metadata moves via %s to another campaign',
-      async (state) => {
-        const findFirst = vi.fn().mockResolvedValue({ group: 'group-1', campaignId: 'campaign-a', state });
+      'resets moved rows per their own state for %s (%s): %s',
+      async (rootCampaignId, state) => {
+        const findFirst = vi
+          .fn()
+          .mockResolvedValue({ group: 'group-1', campaignId: rootCampaignId, state });
         const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
         const updateMany = vi.fn();
         const transaction = vi.fn().mockResolvedValue([]);
@@ -909,42 +931,19 @@ describe('PostsRepository', () => {
         (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
         (repository as any)._transaction = { model: { $transaction: transaction } };
 
-        await repository.updatePostMetadata('org-1', 'post-1', 'campaign-b', undefined);
+        await repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', undefined);
 
-        expect(updateMany).toHaveBeenNthCalledWith(1, {
-          where: { organizationId: 'org-1', group: 'group-1', deletedAt: null, state: 'DRAFT' },
-          data: {
-            campaignId: 'campaign-b',
-            approvalStatus: 'pending',
-            approvedById: null,
-            approvedAt: null,
-            clientApprovedBy: null,
-            clientApprovedAt: null,
-            clientChangesRequestedBy: null,
-            clientChangesRequestedAt: null,
-            clientChangeNote: null,
-          },
-        });
-        expect(updateMany).toHaveBeenNthCalledWith(2, {
-          where: { organizationId: 'org-1', group: 'group-1', deletedAt: null, state: { not: 'DRAFT' } },
-          data: {
-            campaignId: 'campaign-b',
-            approvalStatus: null,
-            approvedById: null,
-            approvedAt: null,
-            clientApprovedBy: null,
-            clientApprovedAt: null,
-            clientChangesRequestedBy: null,
-            clientChangesRequestedAt: null,
-            clientChangeNote: null,
-          },
-        });
-        expect(updateMany).toHaveBeenCalledTimes(2);
+        expectCampaignMoveUpdates(updateMany, 'campaign-1');
+        expect(transaction).toHaveBeenCalledTimes(1);
       }
     );
 
-    it('keeps campaign approval state when metadata revisits the same campaign', async () => {
-      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1', campaignId: 'campaign-1', state: 'DRAFT' });
+    it('keeps campaign approval state for rows already on or attached to the same campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
       const updateMany = vi.fn();
       const transaction = vi.fn().mockResolvedValue([]);
@@ -954,10 +953,7 @@ describe('PostsRepository', () => {
 
       await repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', undefined);
 
-      expect(updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
-        data: { campaignId: 'campaign-1' },
-      });
+      expectCampaignMoveUpdates(updateMany, 'campaign-1');
     });
 
     it('clears campaign approval state when metadata detaches a draft', async () => {

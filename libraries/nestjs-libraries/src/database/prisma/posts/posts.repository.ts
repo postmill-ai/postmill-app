@@ -2958,7 +2958,7 @@ export class PostsRepository {
         parentPostId: null,
         deletedAt: null,
       },
-      select: { group: true, campaignId: true },
+      select: { group: true },
     });
     if (!root) {
       return null;
@@ -2992,13 +2992,24 @@ export class PostsRepository {
             },
           })
         );
-      } else if (root.campaignId && root.campaignId !== campaignId) {
-        // A group can mix DRAFT and non-draft rows. Approval-state changes are
-        // per-row: moved drafts return to pending review, while moved
-        // published/queued/failed siblings just lose stale approval state.
+      } else {
+        // A group can mix DRAFT and non-draft rows, and rows can be on
+        // different campaigns (a sibling may have been tagged/untagged on its
+        // own). Derive the reset from each row's own previous campaignId
+        // rather than the requested root's: rows moving from another campaign
+        // reset by row state, while detached rows attaching (null -> target)
+        // and rows already on the target keep their approval state.
+        const movedFromAnotherCampaign = {
+          campaignId: { not: null },
+          NOT: { campaignId },
+        };
         operations.push(
           this._post.model.post.updateMany({
-            where: { ...groupScope, state: State.DRAFT },
+            where: {
+              ...groupScope,
+              state: State.DRAFT,
+              ...movedFromAnotherCampaign,
+            },
             data: {
               campaignId,
               ...MOVED_CAMPAIGN_APPROVAL_RESET,
@@ -3007,17 +3018,23 @@ export class PostsRepository {
         );
         operations.push(
           this._post.model.post.updateMany({
-            where: { ...groupScope, state: { not: State.DRAFT } },
+            where: {
+              ...groupScope,
+              state: { not: State.DRAFT },
+              ...movedFromAnotherCampaign,
+            },
             data: {
               campaignId,
               ...DETACHED_CAMPAIGN_APPROVAL_RESET,
             },
           })
         );
-      } else {
         operations.push(
           this._post.model.post.updateMany({
-            where: groupScope,
+            where: {
+              ...groupScope,
+              OR: [{ campaignId: null }, { campaignId }],
+            },
             data: { campaignId },
           })
         );

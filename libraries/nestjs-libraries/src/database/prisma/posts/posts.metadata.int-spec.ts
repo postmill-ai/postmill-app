@@ -5,6 +5,7 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { CampaignItemRepository } from '../campaigns/campaign-item.repository';
 import { PostsRepository } from './posts.repository';
 import { PostsService } from './posts.service';
 
@@ -666,6 +667,339 @@ describe('PostsRepository metadata (integration)', () => {
             clientChangesRequestedBy: null,
             clientChangesRequestedAt: null,
             clientChangeNote: null,
+          }),
+        ])
+      );
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId: orgId } });
+      await prisma.campaign.deleteMany({ where: { organizationId: orgId } });
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('resets moved rows when the requested root is already on the destination campaign', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const campaignItems = new CampaignItemRepository(
+      new PrismaRepository<'campaignItem'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService)
+    );
+    const orgId = 'metadata-mixed-campaign-root-org';
+    const campaignA = 'metadata-mixed-campaign-root-a';
+    const campaignB = 'metadata-mixed-campaign-root-b';
+    const rootId = 'metadata-mixed-campaign-root-root';
+    const childDraftId = 'metadata-mixed-campaign-root-child-draft';
+    const childQueueId = 'metadata-mixed-campaign-root-child-queue';
+    const alreadyOnBId = 'metadata-mixed-campaign-root-on-b';
+    const group = 'metadata-mixed-campaign-root-group';
+    const approvalFields = {
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt: new Date('2026-02-01T10:00:00.000Z'),
+      clientApprovedBy: 'Client One',
+      clientApprovedAt: new Date('2026-02-02T10:00:00.000Z'),
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt: new Date('2026-02-03T10:00:00.000Z'),
+      clientChangeNote: 'Old note',
+    };
+
+    try {
+      await prisma.organization.create({
+        data: { id: orgId, name: 'Metadata mixed campaign root org' },
+      });
+      await prisma.campaign.createMany({
+        data: [
+          { id: campaignA, organizationId: orgId, name: 'Campaign A' },
+          { id: campaignB, organizationId: orgId, name: 'Campaign B' },
+        ],
+      });
+      await prisma.post.create({
+        data: {
+          id: rootId,
+          organizationId: orgId,
+          campaignId: campaignA,
+          group,
+          content: 'Root draft',
+          state: 'DRAFT',
+          ...approvalFields,
+        },
+      });
+      await prisma.post.createMany({
+        data: [
+          {
+            id: childDraftId,
+            organizationId: orgId,
+            campaignId: campaignA,
+            parentPostId: rootId,
+            group,
+            content: 'Approved child draft',
+            state: 'DRAFT',
+            ...approvalFields,
+          },
+          {
+            id: childQueueId,
+            organizationId: orgId,
+            campaignId: campaignA,
+            parentPostId: rootId,
+            group,
+            content: 'Queued child',
+            state: 'QUEUE',
+            publishDate: new Date('2030-01-01T09:00:00.000Z'),
+            ...approvalFields,
+          },
+          {
+            id: alreadyOnBId,
+            organizationId: orgId,
+            campaignId: campaignB,
+            parentPostId: rootId,
+            group,
+            content: 'Draft already on B',
+            state: 'DRAFT',
+            ...approvalFields,
+          },
+        ],
+      });
+
+      // Move the root onto B the way campaign tagging does, leaving the
+      // approved draft and queued children behind on A.
+      await campaignItems.setPostCampaign(orgId, rootId, campaignB);
+      await expect(
+        prisma.post.findMany({
+          where: { id: { in: [rootId, childDraftId, childQueueId] } },
+          orderBy: { id: 'asc' },
+        })
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: rootId,
+            campaignId: campaignB,
+            approvalStatus: 'pending',
+          }),
+          expect.objectContaining({
+            id: childDraftId,
+            campaignId: campaignA,
+            approvalStatus: 'approved',
+          }),
+          expect.objectContaining({
+            id: childQueueId,
+            campaignId: campaignA,
+            approvalStatus: 'approved',
+          }),
+        ])
+      );
+
+      await repository.updatePostMetadata(orgId, rootId, campaignB);
+
+      const rows = await prisma.post.findMany({
+        where: {
+          id: { in: [rootId, childDraftId, childQueueId, alreadyOnBId] },
+        },
+      });
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: rootId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: 'pending',
+          }),
+          expect.objectContaining({
+            id: childDraftId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: 'pending',
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+          expect.objectContaining({
+            id: childQueueId,
+            campaignId: campaignB,
+            state: 'QUEUE',
+            approvalStatus: null,
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+          expect.objectContaining({
+            id: alreadyOnBId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: 'approved',
+            approvedById: 'user-1',
+            approvedAt: approvalFields.approvedAt,
+            clientApprovedBy: 'Client One',
+            clientApprovedAt: approvalFields.clientApprovedAt,
+            clientChangesRequestedBy: 'Client Two',
+            clientChangesRequestedAt: approvalFields.clientChangesRequestedAt,
+            clientChangeNote: 'Old note',
+          }),
+        ])
+      );
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId: orgId } });
+      await prisma.campaign.deleteMany({ where: { organizationId: orgId } });
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('resets an approved draft sibling when a detached root reattaches to another campaign', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const campaignItems = new CampaignItemRepository(
+      new PrismaRepository<'campaignItem'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService)
+    );
+    const orgId = 'metadata-detached-root-org';
+    const campaignA = 'metadata-detached-root-a';
+    const campaignB = 'metadata-detached-root-b';
+    const rootId = 'metadata-detached-root-root';
+    const childDraftId = 'metadata-detached-root-child-draft';
+    const alreadyOnBId = 'metadata-detached-root-on-b';
+    const group = 'metadata-detached-root-group';
+    const approvalFields = {
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt: new Date('2026-02-01T10:00:00.000Z'),
+      clientApprovedBy: 'Client One',
+      clientApprovedAt: new Date('2026-02-02T10:00:00.000Z'),
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt: new Date('2026-02-03T10:00:00.000Z'),
+      clientChangeNote: 'Old note',
+    };
+
+    try {
+      await prisma.organization.create({
+        data: { id: orgId, name: 'Metadata detached root org' },
+      });
+      await prisma.campaign.createMany({
+        data: [
+          { id: campaignA, organizationId: orgId, name: 'Campaign A' },
+          { id: campaignB, organizationId: orgId, name: 'Campaign B' },
+        ],
+      });
+      await prisma.post.create({
+        data: {
+          id: rootId,
+          organizationId: orgId,
+          campaignId: campaignA,
+          group,
+          content: 'Root draft',
+          state: 'DRAFT',
+          ...approvalFields,
+        },
+      });
+      await prisma.post.createMany({
+        data: [
+          {
+            id: childDraftId,
+            organizationId: orgId,
+            campaignId: campaignA,
+            parentPostId: rootId,
+            group,
+            content: 'Approved child draft',
+            state: 'DRAFT',
+            ...approvalFields,
+          },
+          {
+            id: alreadyOnBId,
+            organizationId: orgId,
+            campaignId: campaignB,
+            parentPostId: rootId,
+            group,
+            content: 'Draft already on B',
+            state: 'DRAFT',
+            ...approvalFields,
+          },
+        ],
+      });
+
+      // Detach the root through the campaign untag path while the approved
+      // child draft stays on A.
+      await campaignItems.setPostCampaign(orgId, rootId, null);
+      await expect(
+        prisma.post.findUniqueOrThrow({ where: { id: rootId } })
+      ).resolves.toMatchObject({
+        campaignId: null,
+        approvalStatus: null,
+        approvedById: null,
+      });
+
+      await repository.updatePostMetadata(orgId, rootId, campaignB);
+
+      const rows = await prisma.post.findMany({
+        where: { id: { in: [rootId, childDraftId, alreadyOnBId] } },
+      });
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: rootId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: null,
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+          expect.objectContaining({
+            id: childDraftId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: 'pending',
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+          expect.objectContaining({
+            id: alreadyOnBId,
+            campaignId: campaignB,
+            state: 'DRAFT',
+            approvalStatus: 'approved',
+            approvedById: 'user-1',
+            approvedAt: approvalFields.approvedAt,
+            clientApprovedBy: 'Client One',
+            clientApprovedAt: approvalFields.clientApprovedAt,
+            clientChangesRequestedBy: 'Client Two',
+            clientChangesRequestedAt: approvalFields.clientChangesRequestedAt,
+            clientChangeNote: 'Old note',
           }),
         ])
       );
