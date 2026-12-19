@@ -52,6 +52,58 @@ describe('MetaCallbacksController', () => {
     expect(result).toEqual({ ok: true, channels: 2 });
   });
 
+  it('deauthorize: forwards the verified org/config scope for tenant-owned apps', async () => {
+    meta.parseSignedRequest.mockResolvedValue({
+      family: 'facebook',
+      source: 'OrgProviderConfiguration(facebook)',
+      payload: { user_id: 'fbuser-1', issued_at: 1 },
+      scopes: [{ organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'facebook' }],
+    });
+    await controller.deauthorize(req(120), { signed_request: 'sig.payload' });
+    expect(meta.deauthorize).toHaveBeenCalledWith('facebook', 'fbuser-1', [
+      { organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'facebook' },
+    ]);
+  });
+
+  it('data-deletion: forwards the verified org/config scope for tenant-owned apps', async () => {
+    meta.parseSignedRequest.mockResolvedValue({
+      family: 'threads',
+      source: 'OrgProviderConfiguration(threads)',
+      payload: { user_id: 'thuser-1', issued_at: 1 },
+      scopes: [{ organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'threads' }],
+    });
+    await controller.dataDeletion(req(120), { signed_request: 'sig.payload' });
+    expect(meta.requestDeletion).toHaveBeenCalledWith('threads', 'thuser-1', [
+      { organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'threads' },
+    ]);
+  });
+
+  it('deauthorize: forwards the verified org/config scope for tenant-owned apps', async () => {
+    meta.parseSignedRequest.mockResolvedValue({
+      family: 'facebook',
+      source: 'OrgProviderConfiguration(facebook)',
+      payload: { user_id: 'fbuser-1', issued_at: 1 },
+      scopes: [{ organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'facebook' }],
+    });
+    await controller.deauthorize(req(120), { signed_request: 'sig.payload' });
+    expect(meta.deauthorize).toHaveBeenCalledWith('facebook', 'fbuser-1', [
+      { organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'facebook' },
+    ]);
+  });
+
+  it('data-deletion: forwards the verified org/config scope for tenant-owned apps', async () => {
+    meta.parseSignedRequest.mockResolvedValue({
+      family: 'threads',
+      source: 'OrgProviderConfiguration(threads)',
+      payload: { user_id: 'thuser-1', issued_at: 1 },
+      scopes: [{ organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'threads' }],
+    });
+    await controller.dataDeletion(req(120), { signed_request: 'sig.payload' });
+    expect(meta.requestDeletion).toHaveBeenCalledWith('threads', 'thuser-1', [
+      { organizationId: 'org-1', providerConfigId: 'cfg-1', family: 'threads' },
+    ]);
+  });
+
   it('data-deletion: returns exactly { url, confirmation_code } as Meta requires', async () => {
     const result = await controller.dataDeletion(req(120), { signed_request: 'sig.payload' });
     expect(meta.requestDeletion).toHaveBeenCalledWith('facebook', 'fbuser-1');

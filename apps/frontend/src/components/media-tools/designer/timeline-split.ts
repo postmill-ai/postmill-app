@@ -44,7 +44,7 @@ export type SplitClipAnimation = Pick<
  * second half keeps only the beats after it, rebased to its own start. A beat
  * exactly on the cut belongs to the second half, where the audio resumes.
  */
-const splitBeats = (beats: number[], cutOffsetMs: number) => {
+export const splitClipBeats = (beats: number[], cutOffsetMs: number) => {
   const first: number[] = [];
   const second: number[] = [];
   for (const beat of beats) {
@@ -109,7 +109,7 @@ export const splitClipAnimation = (
   if (timedText.second.wordsOffsetMs) second.wordsOffsetMs = timedText.second.wordsOffsetMs;
 
   if (Array.isArray(clip.beats)) {
-    const beats = splitBeats(clip.beats, cutOffsetMs);
+    const beats = splitClipBeats(clip.beats, cutOffsetMs);
     first.beats = beats.first;
     second.beats = beats.second;
   }
