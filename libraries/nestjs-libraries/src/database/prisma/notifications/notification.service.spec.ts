@@ -32,6 +32,7 @@ const mockRestoreDigestFrequency = vi.fn().mockResolvedValue(undefined);
 const mockTransactionClient = {
   notificationPreference: {},
   notificationDigestQueue: {},
+  notificationDigestDelivery: {},
 } as any;
 const mockWithUserLocks = vi.fn(
   async (_userIds: string[], fn: (client: any) => Promise<void>) =>
@@ -1278,6 +1279,62 @@ describe('NotificationService', () => {
         })
       );
       expect(notifySpy.mock.calls[0][0].message).toContain('generated-123.png');
+    });
+  });
+
+  describe('notifyRecordedVoiceoverSaved', () => {
+    it('targets the recording uploader with an in-app-only Files notice', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyRecordedVoiceoverSaved('org-1', 'user-1', {
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'Recorded voiceover saved to Files',
+          message: 'Your recorded voiceover is saved in Files.',
+          link: '/files',
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
+          metadata: {
+            fileId: 'file-rec',
+            name: 'voiceover-123.webm',
+            path: '/uploads/org-1/voiceover-123.webm',
+            operation: 'voiceover-recording',
+          },
+          channels: { email: false, push: false, inApp: true, comms: false },
+        })
+      );
+    });
+
+    it('addresses the in-app row only to the uploader with no email', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'user-1', email: 'a@b.com' } },
+          { user: { id: 'user-2', email: 'b@b.com' } },
+        ],
+      });
+
+      await service.notifyRecordedVoiceoverSaved('org-1', 'user-1', {
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          targetUserId: 'user-1',
+          type: 'media',
+          link: '/files',
+        })
+      );
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
     });
   });
 

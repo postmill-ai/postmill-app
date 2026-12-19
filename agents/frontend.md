@@ -749,10 +749,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   resumed half, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
   their authored shape — the boundary handles are derived from the original curve, including the
   midpoint frame that `easeInOut` requires. An existing freeze tail moves with the resumed half
-  instead of being duplicated. The hold ripples later clips on that track by 2 s, so a flush
-  successor stays flush, and grows the output duration only when the inserted hold pushes past the
-  current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
-  is a no-op.
+  instead of being duplicated. The hold ripples later clips on every unlocked output track by 2 s,
+  so a flush successor stays flush and aligned narration/other tracks stay in sync; locked tracks are
+  skipped because they refuse clip edits. A clip spanning the cut is split at the cut (its pre-cut
+  half stays put and its post-cut half shifts, using the shared split animation/source/beat mapping
+  and rebasing clip-local `beats` on the second half), while a freeze tail spanning the cut extends
+  its hold so its release shifts too. Every clip created by Freeze Frame or a cross-track split uses
+  the shared `genId` allocator so IDs stay unique. The output duration grows only when the inserted
+  hold pushes past the current end. It never creates a zero/negative interval, and a hold that would
+  pass the 180 s cap is a no-op.
   Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
@@ -760,7 +765,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   transition popover; do not add another timeline model. Freeze Frame (Ctrl+F) reuses the same
   timed-text contract as Split: the frozen hold (`speed: 0`) shows the reveal/caption state it held at
   the cut for its whole length, and the resumed segment continues at `resumeOffsetMs` instead of
-  replaying. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
+  replaying. It also partitions clip-local `beats` like Split: the first and resumed parts keep only
+  the beats in their own windows, the resumed grid is rebased to its start, and the hold carries no
+  beat grid. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
   replacement/background removal lives in `clip-media.ts`; static replacement shares
   `image-replacement.ts`. Replacement preserves frame, fit, and focal intent, remaps same-aspect crops,
   and derives a bounded frame-aspect cover crop around the old relative center when source aspects differ

@@ -24,6 +24,7 @@ describe('SocialCommentsRepository', () => {
       findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn().mockResolvedValue(null),
       findUnique: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue({}),
       upsert: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -872,6 +873,67 @@ describe('SocialCommentsRepository', () => {
 
       const call = mockSocialComment.upsert.mock.calls[0][0];
       expect(call.update).not.toHaveProperty('isOwn');
+    });
+  });
+
+  describe('upsertCommentWithCreated', () => {
+    const commentData = {
+      organizationId: 'org-1',
+      postId: 'p1',
+      integrationId: 'i1',
+      platformCommentId: 'pc1',
+      authorId: 'a1',
+      authorName: 'Author',
+      content: 'Hello',
+      platformCreatedAt: new Date('2024-01-01T12:00:00Z'),
+    };
+
+    it('reports created when this replica wins the unique insert', async () => {
+      const created = { id: 'new-id', ...commentData };
+      mockSocialComment.create.mockResolvedValue(created);
+
+      const result = await repository.upsertCommentWithCreated(commentData);
+
+      expect(mockSocialComment.create).toHaveBeenCalledWith({
+        data: {
+          ...commentData,
+          likeCount: 0,
+          replyCount: 0,
+          likedByMe: false,
+          isOwn: false,
+        },
+      });
+      expect(result).toEqual({ comment: created, created: true });
+      expect(mockSocialComment.upsert).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the update path and reports not created on a unique race', async () => {
+      mockSocialComment.create.mockRejectedValue({ code: 'P2002' });
+      const existing = { id: 'existing-id', ...commentData };
+      mockSocialComment.upsert.mockResolvedValue(existing);
+
+      const result = await repository.upsertCommentWithCreated(commentData);
+
+      expect(mockSocialComment.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            integrationId_platformCommentId: {
+              integrationId: 'i1',
+              platformCommentId: 'pc1',
+            },
+          },
+        }),
+      );
+      expect(result).toEqual({ comment: existing, created: false });
+    });
+
+    it('rethrows non-unique create failures', async () => {
+      mockSocialComment.create.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        repository.upsertCommentWithCreated(commentData)
+      ).rejects.toThrow('db down');
+      expect(mockSocialComment.upsert).not.toHaveBeenCalled();
     });
   });
 

@@ -342,44 +342,89 @@ export class WordpressProvider
     message: string,
     integration: Integration
   ): Promise<SocialCommentDTO> {
+    const body = parseWordPressCallback(accessToken);
+    const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+
+    // WordPress distinguishes the post (`post`) from a parent comment
+    // (`parent`); a root comment sends only the post id.
+    const requestBody = JSON.stringify({
+      post: parseInt(postId, 10),
+      content: message,
+    });
+    const ambiguousOutcomeMessage =
+      'WordPress did not confirm whether the comment was posted. Check WordPress before retrying.';
+
+    let response: Response;
     try {
-      const body = parseWordPressCallback(accessToken);
-      const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
-
-      // WordPress distinguishes the post (`post`) from a parent comment
-      // (`parent`); a root comment sends only the post id.
-      const response = await this.fetch(`${body.domain}/wp-json/wp/v2/comments`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
+      response = await this.fetch(
+        `${body.domain}/wp-json/wp/v2/comments`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: requestBody,
         },
-        body: JSON.stringify({
-          post: parseInt(postId, 10),
-          content: message,
-        }),
-      });
-      const data = await response.json() as any;
-
-      return {
-        platformCommentId: String(data.id),
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+        this.identifier
+      );
     } catch (err) {
-      return {
-        platformCommentId: '',
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      // A definitive provider rejection stays intact. Transport failures after
+      // the POST was sent are ambiguous: WordPress may already have created
+      // the comment, so retrying automatically could publish a duplicate.
+      if (
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
+        isRefreshTokenError(err)
+      ) {
+        throw err;
+      }
+      if ((err as Error)?.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousOutcomeMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
     }
+
+    let data: any;
+    try {
+      data = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    const commentId = normalizeWordPressCommentId(data?.id);
+    if (!commentId) {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    return {
+      platformCommentId: commentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async replyToComment(

@@ -132,7 +132,7 @@ Convenience senders already on the service — use them when they fit instead of
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
 (digest), `notifyPostRescheduleFailure`, `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyMediaSaved`, `notifyMediaBulkSaveFailed`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
+`notifyMediaSaved`, `notifyMediaBulkSaveFailed`, `notifyGeneratedImageSaved`, `notifyRecordedVoiceoverSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
@@ -155,6 +155,12 @@ caller may have left before the response: it addresses its in-app row to the req
 (`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the
 Files page resolves that file and opens its preview, even when the file is not on the current
 grid page). Callers treat it as best-effort — the saved file is already the durable result.
+
+`notifyRecordedVoiceoverSaved(orgId, userId, file)` covers microphone voiceover recordings
+uploaded through `POST /files/upload-simple` (form flag `voiceoverRecording`). The Designer can
+unmount or switch designs before the upload completes, suppressing its toasts, so the server
+records an uploader-addressed, in-app-only `media` notice linking to `/files` at save time,
+mirroring the synchronous TTS voiceover notice. Notification failure never fails the upload.
 
 `notifyMediaSaveFallback({ orgId, userId, names, folderId })` is the durable receipt for a paid
 export that could not be copied into the selected folder and was filed at its owning storage root
@@ -268,7 +274,7 @@ the request and the route threads it through. Jobs with no initiating user (temp
 template-store submissions, system renders) skip the notice rather than falling back to an
 org-wide fan-out.
 
-`notifyMediaSaveFailed(orgId, userId, files, total?, status?)` records the uploader's
+`notifyMediaSaveFailed({ orgId, userId, files, total?, status? })` records the uploader's
 client-observed `/files/save-media` refusals as one durable in-app `media` notification
 for that user (link `/files`; email/push/comms off). The uploader calls it after a
 non-2xx, a body without a persisted File row, or a dropped connection — failures the
@@ -276,7 +282,10 @@ server never sees, such as the billing guard's 402. The short toast is immediate
 feedback only; this row is what survives a reload or a later toast.
 
 `notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed?, sourcePathRemoved?, remainingPaths?, duplicateCopy? })`
-is the durable record for a refused `POST /files/save-media` or a leftover cross-provider copy. The
+is the durable record for a refused `POST /files/save-media` or a leftover cross-provider copy. Both
+examples pass a single params object to `notifyMediaSaveFailed(params)`; the `files` array and the
+single `fileName`/`path` fields are alternative shapes of that same object (the service checks for
+`files` first and otherwise takes the single-file branch). The
 assembly was already produced (and paid for) but no `File` row was written, so `FilesController`
 persists one in-app `media` row naming the file, the refusal reason, and where the object remains
 (or that cleanup removed it when `discardUntrackedStorageObject` succeeded) (link `/files`; email,
@@ -308,16 +317,14 @@ in-app only (`email: false`, `push: false`) and addressed to the initiating memb
 `targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
 skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
 (`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
-for the requesting user and likewise skip when no requester is known. A multi-artifact generation
-keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
-media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
-Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
-the defaults/media/job services into `createPendingJob`; template-store video renders attribute
-their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
-previews) intentionally have no requester and therefore stay silent.
+for the requesting user and likewise skip when no requester is known. Multi-artifact generations
+send the single aggregate batch-ready notice described in the media-job lifecycle success notices
+above (with all four metadata fields). Every authenticated media/render route (`MediaController`
+generate/edit/video routes, `DesignController.renderVideo`, Deepgram transcript save) captures
+`@GetUserFromRequest()` and threads that requester id through the defaults/media/job services into
+`createPendingJob`; template-store video renders attribute their jobs to
+`submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated previews)
+intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 
@@ -401,10 +408,11 @@ inside either critical section.
   `TZ=America/New_York 0 9 * * *`) and `digest-email-weekly.ts` fetch targets
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
-  `DigestActivity.sendOneDigest` claims the user/org's unclaimed rows as one durable
-  single-owner delivery (`NotificationDigestQueue.deliveryId`, `deliveryClaimToken`,
-  `deliveryLeaseUntil`) and delivers synchronously through `EmailService.sendEmailSync`
-  with `digest_delivery_{deliveryId}` as the provider idempotency key; it marks
+  `DigestActivity.sendOneDigest` claims the user/org's unclaimed queue rows as one durable
+  single-owner delivery and moves the batch into the staged `NotificationDigestDelivery`
+  table (`deliveryId`, `deliveryClaimToken`, `deliveryLeaseUntil`). It delivers
+  synchronously through `EmailService.sendEmailSync` with
+  `digest_delivery_{deliveryId}` as the provider idempotency key; it marks
   `deliveryEnqueuedAt` after the provider reports `sent`, then deletes that batch.
   Only the caller that wins the claim (or owns the active lease) receives the rows: a
   concurrent caller gets no batch instead of the winner's rows, so SMTP/SendGrid cannot
@@ -416,6 +424,19 @@ inside either critical section.
   after 10 minutes, letting exactly one caller take over the batch. A retry that only has
   to finish cleanup does not send again. Rows queued after the claim belong to the next
   delivery. Digest mail does not use the `email/send` path.
+  - **Mixed-version claim staging (KAN-2485).** v1.7.0 digest workers read every
+    `NotificationDigestQueue` row for a user/organization without looking at claim
+    columns, then send without a stable provider key and delete the selected ids. To
+    keep a claimed batch invisible to those workers, the claim transaction moves the
+    rows from `NotificationDigestQueue` into `NotificationDigestDelivery` (adding
+    `deliveryId`, claim/lease, and enqueued columns there). Pre-claim workers therefore
+    see no rows for a HEAD-owned batch and cannot send or delete it. The migration
+    also moves batches already claimed by an earlier HEAD replica. `getOrganizationIdsForUser`,
+    queue discard paths, member removal/leave, org erasure, and the instant-leftover
+    preference check all cover both tables. For a fully safe rollout from v1.7.0,
+    stop pre-claim digest workers and drain their queued sends before letting HEAD
+    digest workers run; that closes the small window where a v1.7.0 worker selected
+    unclaimed rows just before HEAD moved them.
   - **Instant leftovers are swept by the daily run.** If the process dies after a
     daily/weekly → instant preference commit but before its post-commit flush, the
     user is on `instant` with queued rows that no scheduled cadence owns. The daily
@@ -461,9 +482,10 @@ inside either critical section.
 - Queue rows are membership-scoped. Removing a member
   (`OrganizationRepository.deleteTeamMember`) and self-service leave
   (`OrganizationRepository.leaveOrganization`) both delete the member's
-  `notificationDigestQueue` rows for that organization in the same transaction
-  as the membership, so re-inviting or re-joining cannot deliver items queued
-  before the removal or leave. Rows for the user's other organizations are kept.
+  `notificationDigestQueue` and staged `notificationDigestDelivery` rows for that
+  organization in the same transaction as the membership, so re-inviting or
+  re-joining cannot deliver items queued before the removal or leave. Rows for the
+  user's other organizations are kept.
 
 ## Email delivery path
 
@@ -507,9 +529,12 @@ title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
 
 In-app rows store the raw `message`; `NotificationRow` renders it as plain text
-after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
-names and post text must render literally, with no elements, links or remote
-images.
+after decoding HTML entities, so no markup survives (KAN-1539). The text
+tokenizer turns only explicit `http://`/`https://` URLs into safe external
+anchors (`target="_blank"`, `rel="noopener noreferrer"`), including message-only
+admin broadcasts; markup and all other URL schemes stay literal (KAN-2626).
+User-controlled names and post text must render literally, with no elements or
+remote images beyond those explicit HTTP(S) links.
 
 ### Transactional cancellation email
 

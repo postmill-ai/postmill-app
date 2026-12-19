@@ -8,6 +8,7 @@ import {
   AGED_OUT_PUBLISHING_ERROR,
   AGED_OUT_QUEUE_ERROR,
   PostsRepository,
+  STALE_PUBLISHING_BATCH_SIZE,
 } from './posts.repository';
 
 dayjs.extend(utc);
@@ -368,6 +369,78 @@ describe('PostsRepository', () => {
       }
     });
 
+    it('drains a large backlog in bounded, non-overlapping sweeps (KAN-2598)', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const publishDate = dayjs.utc().subtract(4, 'hour').toDate();
+      const backlogSize = STALE_PUBLISHING_BATCH_SIZE * 3 + 7;
+      const pending = new Map<string, any>();
+      for (let i = 0; i < backlogSize; i++) {
+        const id = `post-${String(i).padStart(4, '0')}`;
+        pending.set(id, {
+          id,
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: claimedAt,
+          publishDate,
+          integration: { name: 'X' },
+        });
+      }
+      const findMany = vi.fn().mockImplementation(async (args: any) => {
+        const rows = [...pending.values()].sort(
+          (a, b) =>
+            a.publishDate.getTime() - b.publishDate.getTime() ||
+            a.id.localeCompare(b.id)
+        );
+        return rows.slice(0, args.take);
+      });
+      const updateManyAndReturn = vi
+        .fn()
+        .mockImplementation(async (args: any) => {
+          const ids: string[] = args.where.id.in;
+          return ids
+            .filter((id) => pending.has(id))
+            .map((id) => {
+              pending.delete(id);
+              return { id };
+            });
+        });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateManyAndReturn } },
+      };
+
+      const seen: string[] = [];
+      let sweeps = 0;
+      while (pending.size > 0) {
+        sweeps += 1;
+        const result = await repository.recoverStalePublishing();
+        expect(result.flagged.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
+        seen.push(...result.flagged.map((row) => row.id));
+        expect(sweeps).toBeLessThanOrEqual(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      }
+
+      // Every sweep claims only a bounded page; the next sweep continues the
+      // remaining backlog instead of re-claiming the same oldest rows.
+      expect(seen).toHaveLength(backlogSize);
+      expect(new Set(seen).size).toBe(backlogSize);
+      expect(sweeps).toBe(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      expect(findMany).toHaveBeenCalledTimes(sweeps);
+      for (const [args] of findMany.mock.calls) {
+        expect(args.take).toBe(STALE_PUBLISHING_BATCH_SIZE);
+        expect(args.orderBy).toEqual([
+          { publishDate: 'asc' },
+          { id: 'asc' },
+        ]);
+      }
+      for (const [args] of updateManyAndReturn.mock.calls) {
+        expect(args.where.id.in.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
+      }
+    });
+
     it('measures staleness from the claim, keeping only the 2-day publish-date floor', async () => {
       const findMany = vi.fn().mockResolvedValue([]);
       const updateMany = vi.fn().mockResolvedValue({ count: 0 });
@@ -560,6 +633,46 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getGroupCreationMethods', () => {
+    it('batches active group creation methods into one org-scoped groupBy query', async () => {
+      const groupBy = vi.fn().mockResolvedValue([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      const result = await repository.getGroupCreationMethods('org-1', [
+        'group-1',
+        'group-2',
+      ]);
+
+      expect(result).toEqual([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      expect(groupBy).toHaveBeenCalledWith({
+        by: ['group', 'creationMethod'],
+        where: {
+          organizationId: 'org-1',
+          group: { in: ['group-1', 'group-2'] },
+          deletedAt: null,
+        },
+      });
+    });
+
+    it('skips the query when no groups are supplied', async () => {
+      const groupBy = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      await expect(
+        repository.getGroupCreationMethods('org-1', [])
+      ).resolves.toEqual([]);
+      expect(groupBy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getPostsByGroupIncludingDeleted', () => {
     it('scopes to the org and includes deleted rows for idempotent retries', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1', integration: null }]);
@@ -704,7 +817,11 @@ describe('PostsRepository', () => {
     });
 
     it('updates campaign and replaces root tags in one transaction without delivery fields', async () => {
-      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1' });
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: 'campaign-0',
+        state: 'DRAFT',
+      });
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
       const updateMany = vi.fn();
       const deleteMany = vi.fn();
@@ -720,12 +837,45 @@ describe('PostsRepository', () => {
       ).resolves.toEqual({ group: 'group-1', channels: 2 });
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-1' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
         data: { campaignId: 'campaign-1' },
       });
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('publishDate');
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('integrationId');
-      expect(updateMany.mock.calls[0][0].data).not.toHaveProperty('image');
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-1' } },
+          ],
+        },
+        data: {
+          campaignId: 'campaign-1',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+      for (const [args] of updateMany.mock.calls) {
+        expect(args.data).not.toHaveProperty('publishDate');
+        expect(args.data).not.toHaveProperty('integrationId');
+        expect(args.data).not.toHaveProperty('image');
+      }
       expect(deleteMany).toHaveBeenCalledWith({
         where: { postId: { in: ['post-1', 'post-2'] } },
       });
@@ -766,6 +916,164 @@ describe('PostsRepository', () => {
       });
     });
 
+    it('returns a detached draft to pending approval when metadata attaches it to a campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: null,
+        state: 'DRAFT',
+      });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-2', undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-2' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-2' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-2' } },
+          ],
+        },
+        data: {
+          campaignId: 'campaign-2',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns an approved draft to pending approval when metadata moves it to another campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-2', undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-2' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-2' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-2' } },
+          ],
+        },
+        data: {
+          campaignId: 'campaign-2',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps approval state when metadata saves the same campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-1' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-1' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-1' } },
+          ],
+        },
+        data: {
+          campaignId: 'campaign-1',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
     it('does not write metadata for a missing or foreign post', async () => {
       const findFirst = vi.fn().mockResolvedValue(null);
       const transaction = vi.fn();
@@ -781,10 +1089,89 @@ describe('PostsRepository', () => {
   });
 
   describe('setPostCampaign', () => {
-    it('attaches a post without altering its approval state', async () => {
+    it('attaches a non-draft post without altering its approval state', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: null,
+        state: 'PUBLISHED',
+      });
       const updateMany = vi.fn().mockResolvedValue({ count: 1 });
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { updateMany } } };
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(findFirst).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        select: { campaignId: true, state: true },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: { campaignId: 'campaign-1' },
+      });
+    });
+
+    it('returns a detached draft to pending approval when attaching to a campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: null,
+        state: 'DRAFT',
+      });
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          campaignId: 'campaign-1',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
+    it('returns an approved draft to pending approval when moving it to another campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-2');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          campaignId: 'campaign-2',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
+    it('keeps approval state when assigning the same campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
 
       await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
 
@@ -1656,8 +2043,19 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
           publishDate: new Date('2026-06-10T12:00:00.000Z'),
         },
       ]);
+      const candidateQuery = vi.fn().mockResolvedValue([
+        {
+          id: 'recurring',
+          firstOccurrence: new Date('2026-06-08T12:00:00.000Z'),
+        },
+        {
+          id: 'ordinary',
+          firstOccurrence: new Date('2026-06-10T12:00:00.000Z'),
+        },
+      ]);
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
       (repository as any)._post = { model: { post: { findMany } } };
+      (repository as any)._queryPublicPostCandidates = candidateQuery;
 
       const posts = await repository.getPosts(
         'org-1',
@@ -1669,10 +2067,11 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         { complete: true },
       );
 
-      expect(findMany.mock.calls[0][0].take).toBeUndefined();
-      expect(findMany.mock.calls[0][0].orderBy).toEqual([
-        { publishDate: 'asc' },
-        { id: 'asc' },
+      expect(candidateQuery).toHaveBeenCalledTimes(1);
+      expect(candidateQuery.mock.calls[0][5]).toBe(101);
+      expect(findMany.mock.calls[0][0].where.id.in).toEqual([
+        'recurring',
+        'ordinary',
       ]);
       expect(posts.map((post: any) => [post.id, post.publishDate.toISOString()])).toEqual([
         ['recurring', '2026-06-08T12:00:00.000Z'],

@@ -261,6 +261,142 @@ test('still blocks NOT NULL changes run from a string literal', () => {
   assert.match(result.stderr, /"c" SET NOT NULL/);
 });
 
+test('blocks NOT NULL clauses split across an EXECUTE expression', () => {
+  // Regression for KAN-2627: each literal is scanned on its own, so the
+  // required-column clause split across `||` concatenation used to pass.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "X" ADD COLUMN "c" TEXT NOT ' || 'NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "Y" ALTER COLUMN "c" SET NOT ' || 'NULL'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[ADD COLUMN NOT NULL \(no DEFAULT\)\] \(statement\): ADD COLUMN "c" TEXT NOT NULL/);
+  assert.match(result.stderr, /\[ALTER COLUMN SET NOT NULL\] \(statement\): ALTER COLUMN "c" SET NOT NULL/);
+});
+
+test('blocks NOT NULL clauses built by format() or dollar-quoted EXECUTE', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE %I ADD COLUMN %I TEXT NOT NULL', 'X', 'c'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET NOT NULL', 'Y', 'c'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL$q$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$ALTER TABLE "W" ALTER COLUMN "c" SET NOT NULL$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const added = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  const altered = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(added.length, 2, result.stderr);
+  assert.equal(altered.length, 2, result.stderr);
+});
+
+test('keeps non-executed literals as data for required-column checks', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS 'ALTER TABLE "X" ADD COLUMN "c" TEXT NOT NULL';\n` +
+    `SELECT 'ALTER TABLE "X" ALTER COLUMN "c" SET NOT NULL';\n` +
+    `DO $$ BEGIN RAISE NOTICE 'ALTER TABLE "Y" ADD COLUMN "c" TEXT NOT NULL'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not mistake an unquoted execute identifier for dynamic SQL', () => {
+  // Regression for KAN-2627 review: the word `execute` in ADD/ALTER/TABLE/RENAME
+  // position is an ordinary identifier, not a plpgsql EXECUTE statement.
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN execute TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ALTER COLUMN execute SET NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE execute ADD COLUMN c TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE execute ALTER COLUMN c SET NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" RENAME execute TO y; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN "execute" TEXT NOT NULL; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS void AS $$ BEGIN ALTER TABLE "X" ADD COLUMN execute TEXT NOT NULL; END $$ LANGUAGE plpgsql;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 4, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 2, result.stderr);
+  assert.match(result.stderr, /ADD COLUMN execute TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN execute SET NOT NULL/);
+  assert.match(result.stderr, /ADD COLUMN "execute" TEXT NOT NULL/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 5\)/);
+});
+
+test('blocks required-column clauses hidden behind unresolved EXECUTE expressions', () => {
+  // Regression for KAN-2627 review: variable-executed SQL, concat() arguments
+  // and scalar subqueries must not be flattened to placeholders or treated as
+  // non-executed data.
+  const sql =
+    `DO $$ DECLARE stmt text := 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL'; BEGIN EXECUTE stmt; END $$;\n` +
+    `DO $$ DECLARE stmt text; BEGIN stmt := 'ALTER TABLE x ALTER COLUMN c SET NOT NULL'; EXECUTE stmt; END $$;\n` +
+    `DO $$ BEGIN EXECUTE concat('ALTER TABLE x ADD COLUMN c TEXT NOT ', 'NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE (SELECT 'ALTER TABLE x ALTER COLUMN c SET NOT NULL'); END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 2, result.stderr);
+});
+
+test('blocks expression-position plpgsql EXECUTE forms', () => {
+  // Regression for KAN-2627 review: FOR ... IN EXECUTE, RETURN QUERY EXECUTE
+  // and OPEN ... FOR EXECUTE run dynamic SQL in expression position, not only
+  // at the start of a plpgsql statement.
+  const sql =
+    `DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL' LOOP NULL; END LOOP; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS SETOF record AS $$ BEGIN RETURN QUERY EXECUTE 'ALTER TABLE y ALTER COLUMN c SET NOT NULL'; END $$ LANGUAGE plpgsql;\n` +
+    `DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'ALTER TABLE z ADD COLUMN d TEXT NOT NULL'; END $$;\n` +
+    `DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'ALTER TABLE t RENAME TO u' LOOP NULL; END LOOP; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[RENAME TABLE\]/);
+});
+
+test('scans format() value arguments and variables for clauses and renames', () => {
+  // Regression for KAN-2627 review: format() %s interpolates an argument as
+  // raw SQL, so both literal arguments and variables assigned SQL text must be
+  // scanned for required-column and rename clauses.
+  const sql =
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL'); END $$;\n` +
+    `DO $$ DECLARE stmt text := 'ALTER TABLE y ADD COLUMN d TEXT NOT NULL'; BEGIN EXECUTE format('%s', stmt); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE z RENAME TO w'); END $$;\n` +
+    `DO $$ DECLARE stmt text := 'ALTER TABLE v RENAME TO u'; BEGIN EXECUTE format('%s', stmt); END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.equal((result.stderr.match(/\[RENAME TABLE\]/g) ?? []).length, 2, result.stderr);
+});
+
+test('composes format() %s placeholders with their argument text before scanning', () => {
+  // Regression for KAN-2627 review: PostgreSQL substitutes %s arguments as raw
+  // SQL, so a clause split between the format string and its argument must be
+  // composed into one statement scope before required-column and rename checks.
+  const sql =
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x %s', 'ADD COLUMN c TEXT NOT NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x %s', 'RENAME TO y'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x ALTER COLUMN c SET NOT %s', 'NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE x ADD COLUMN c TEXT NOT ') || 'NULL'; END $$;\n` +
+    `DO 'BEGIN EXECUTE format(''ALTER TABLE x %s'', ''ADD COLUMN d TEXT NOT NULL''); END';`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 3, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 1, result.stderr);
+  assert.equal((result.stderr.match(/\[RENAME TABLE\]/g) ?? []).length, 1, result.stderr);
+});
+
 test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
   // The dollar-quoted body is literal code: its inner `''` must stay a SQL
   // escape, not be decoded before the body is scanned.
@@ -315,6 +451,24 @@ test('allows DROP NOT NULL and DROP DEFAULT after unquoted non-ASCII column name
     'ALTER TABLE "X" ALTER école DROP NOT NULL;\n' +
     'ALTER TABLE "X" ALTER école DROP DEFAULT;\n' +
     'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER x DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('allows DROP NOT NULL and DROP DEFAULT after symbol, emoji and combining-mark columns', () => {
+  // PostgreSQL accepts any non-ASCII code point in an unquoted identifier, so
+  // wordBeforeText must walk the whole name or the subaction is mistaken for a
+  // table-level DROP COLUMN (KAN-2656).
+  const sql =
+    'ALTER TABLE "X" ALTER ©col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER 😀col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER col© DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER e\u0301col DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER "©col" DROP NOT NULL;\n' +
     'ALTER TABLE "X" ALTER x DROP NOT NULL;';
 
   const result = runGuard(sql);
@@ -452,6 +606,90 @@ test('a backslash-escaped quote in an E string does not hide a later DROP', () =
   assert.equal(result.status, 1);
   assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
   assert.doesNotMatch(result.stderr, /\(line 1\)/);
+});
+
+test('blocks DROP statements built by a split EXECUTE expression', () => {
+  // Regression for KAN-2650: each EXECUTE literal used to be scanned on its
+  // own, so DROP and its object keyword split across `||` passed unnoticed.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'DROP ' || 'TABLE "Y"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "Y" DROP ' || 'COLUMN "c"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('DROP TABLE %I', 'Z'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$DROP TABLE "W"$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const columns = result.stderr.match(/\[DROP COLUMN\]/g) ?? [];
+  assert.equal(tables.length, 3, result.stderr);
+  assert.equal(columns.length, 1, result.stderr);
+});
+
+test('blocks EXECUTE DROP payloads with PostgreSQL-valid non-ASCII dollar-quote tags', () => {
+  // Regression for the KAN-2650 review: readExecuteExpression used a narrower
+  // tag pattern than dollarTagAt, so a non-ASCII symbol/emoji/digit/combining
+  // dollar tag was not flattened and the DROP keyword inside it was missed.
+  const sql =
+    `DO $$ BEGIN EXECUTE $©$DROP TABLE "A"$©$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $😀$DROP TABLE "B"$😀$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $٣$DROP TABLE "C"$٣$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $e\u0301$DROP TABLE "D"$e\u0301$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$DROP TABLE "E"$q$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $$DROP TABLE "F"$$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 6, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('handles non-ASCII dollar-quote tags inside nested EXECUTE call arguments', () => {
+  // The nested call parser (skipQuotedOrComment) must accept the same
+  // PostgreSQL dollar-tag forms as dollarTagAt; otherwise a `)` inside the
+  // argument closes the call early and the trailing DROP literal is misread.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'SELECT ' || quote_ident($©$x)$©$) || '; DROP TABLE "Z"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || lower($😀$x)$😀$) || '; DROP TABLE "W"'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 2, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('maps a split EXECUTE DROP to its original source line', () => {
+  const sql = `DO $$
+BEGIN
+  EXECUTE 'DROP ' || 'TABLE "Y"';
+END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('ignores DROP keywords in non-executed literals and comments inside code bodies', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS $$DROP TABLE "Y"$$;\n` +
+    `SELECT $$DROP TABLE "Y"$$;\n` +
+    `DO $$ BEGIN RAISE NOTICE 'DROP TABLE "Y"'; END $$;\n` +
+    `DO $$ BEGIN /* DROP TABLE "Y"; */ END $$;\n` +
+    `DO $$ BEGIN -- DROP TABLE "Y";\nEND $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ALTER COLUMN "c" SET DEFAULT 'DROP TABLE'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
 });
 
 test('still blocks a DROP in a single-quoted DO or function body', () => {
@@ -856,6 +1094,107 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('treats execute as an identifier in SQL CASE THEN and ELSE results', () => {
+  // Regression for KAN-2665: THEN/ELSE inside a SQL CASE expression are not
+  // plpgsql statement boundaries. A column named execute is an identifier, so
+  // the query's string literal is data and a FOR loop body rename stays
+  // visible.
+  const perform =
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN execute ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;";
+  const performResult = runGuard(perform);
+  assert.equal(performResult.status, 0, performResult.stderr);
+
+  const loop =
+    'DO $$\n' +
+    'BEGIN\n' +
+    '  FOR r IN SELECT CASE WHEN x THEN execute ELSE 0 END FROM t LOOP\n' +
+    '    ALTER TABLE victim RENAME TO renamed;\n' +
+    '  END LOOP;\n' +
+    'END $$;';
+  const loopResult = runGuard(loop);
+  assert.equal(loopResult.status, 1, loopResult.stderr);
+  assert.match(loopResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.doesNotMatch(loopResult.stderr, /\(line 3\)/);
+
+  const elseBranch =
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN 0 ELSE execute END FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;";
+  const elseResult = runGuard(elseBranch);
+  assert.equal(elseResult.status, 0, elseResult.stderr);
+
+  const nested =
+    'DO $$ BEGIN PERFORM CASE WHEN x THEN CASE WHEN y THEN execute ELSE 0 END ELSE 1 END FROM t; END $$;';
+  const nestedResult = runGuard(nested);
+  assert.equal(nestedResult.status, 0, nestedResult.stderr);
+});
+
+test('treats qualified and expression-wrapped execute in SQL CASE results as identifiers', () => {
+  // Regression for KAN-2665 review: an execute column is still in a SQL CASE
+  // result position when it is qualified, wrapped in an expression or used
+  // repeatedly; only the tokens before THEN/ELSE matter, not adjacency.
+  const sql =
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN t.execute ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;\n" +
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN coalesce(execute, 0) ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;\n" +
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN execute + execute ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;\n" +
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN s.t.execute ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('keeps a FOR loop body rename visible behind qualified and wrapped CASE identifiers', () => {
+  const sql =
+    'DO $$\n' +
+    'BEGIN\n' +
+    '  FOR r IN SELECT CASE WHEN x THEN t.execute ELSE 0 END FROM t LOOP\n' +
+    '    ALTER TABLE victim RENAME TO renamed;\n' +
+    '  END LOOP;\n' +
+    'END $$;\n' +
+    'DO $$\n' +
+    'BEGIN\n' +
+    '  FOR r IN SELECT CASE WHEN x THEN coalesce(execute, 0) ELSE 0 END FROM t LOOP\n' +
+    '    ALTER TABLE victim RENAME TO renamed;\n' +
+    '  END LOOP;\n' +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.doesNotMatch(result.stderr, /\(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\(line 9\)/);
+});
+
+test('keeps detecting dynamic EXECUTE in plpgsql IF and CASE statement branches', () => {
+  const sql =
+    "DO $$ BEGIN IF x THEN EXECUTE 'ALTER TABLE a RENAME TO b'; END IF; END $$;\n" +
+    "DO $$ BEGIN IF x THEN NULL; ELSE EXECUTE 'ALTER TABLE c RENAME TO d'; END IF; END $$;\n" +
+    "DO $$ BEGIN CASE WHEN x THEN EXECUTE 'ALTER TABLE e RENAME TO f'; ELSE NULL; END CASE; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+});
+
+test('flags renames built by EXECUTE format with non-ASCII dollar-quote tags containing commas', () => {
+  // Regression for KAN-2662: skipQuotedOrComment used its own Unicode-letter
+  // tag pattern, so splitArgumentSpans split a format() argument at a comma
+  // inside a symbol-tag literal and only scanned the truncated first span.
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `DO $$ BEGIN EXECUTE format(${tag}SELECT 1, 2; ALTER TABLE x RENAME TO y${tag}); END $$;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\]/, `${kind} tag`);
+  }
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token
@@ -893,6 +1232,35 @@ test('does not flag EXECUTE parameters, INTO targets or RAISE messages', () => {
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not consume a loop body after FOR ... IN EXECUTE', () => {
+  // Regression for KAN-2660: the FOR ... IN EXECUTE header ends at its LOOP
+  // keyword, so a static rename as the first statement of the loop body must
+  // stay visible to the guard.
+  const sql =
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'SELECT 1' LOOP\n" +
+    '    ALTER TABLE x RENAME TO y;\n' +
+    '  END LOOP;\n' +
+    'END $$;\n' +
+    'CREATE FUNCTION f() RETURNS void AS $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'SELECT 1' LOOP\n" +
+    '    ALTER TABLE x RENAME COLUMN a TO b;\n' +
+    '  END LOOP;\n' +
+    'END $$ LANGUAGE plpgsql;\n' +
+    "DO $$ BEGIN FOR r IN EXECUTE 'ALTER TABLE a RENAME TO b' LOOP NULL; END LOOP; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 13\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
 });
 
 test('reports an E-string body escape on its original line', () => {

@@ -49,6 +49,8 @@ vi.mock('googleapis', () => ({
 
 process.env.FRONTEND_URL = 'http://localhost:5000';
 
+import { SocialCommentAmbiguousError } from '@postmill-ai/provider-kernel';
+import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { YoutubeProvider } from './youtube.provider';
 
 const mockIntegration = {
@@ -334,9 +336,37 @@ describe('YouTube - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('throws on API error', async () => {
+    it('treats a status-less API error as an ambiguous write outcome', async () => {
       mockCommentsInsert.mockRejectedValueOnce(new Error('API error'));
-      await expect(provider.replyToComment('channel-1', 'tok', 'video-1', 'parent-1', 'Thanks!', mockIntegration)).rejects.toThrow('API error');
+      const error = await provider
+        .replyToComment('channel-1', 'tok', 'video-1', 'parent-1', 'Thanks!', mockIntegration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error.message).toBe(
+        'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.'
+      );
+    });
+
+    it('throws a definite provider error for an HTTP 400 rejection', async () => {
+      mockCommentsInsert.mockRejectedValueOnce(
+        Object.assign(new Error('Bad Request'), {
+          response: {
+            status: 400,
+            data: { error: { message: 'bad content' } },
+          },
+        })
+      );
+      const error = await provider
+        .replyToComment('channel-1', 'tok', 'video-1', 'parent-1', 'Thanks!', mockIntegration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(BadBodyError);
+      expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error.status).toBe(400);
+      expect(error.message).toBe(
+        'YouTube rejected the comment. Check the comment content and the channel permissions, then try again.'
+      );
     });
 
     it('calls comments.insert with correct args', async () => {

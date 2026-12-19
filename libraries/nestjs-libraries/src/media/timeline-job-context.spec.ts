@@ -16,6 +16,18 @@ describe('timeline job context', () => {
     expect(parseTimelineDesignTarget(serializeTimelineDesignTarget(target))).toEqual(target);
   });
 
+  it('round-trips the originating source identity', () => {
+    const withSource = {
+      ...target,
+      sourceFingerprint: '0123456789abcdef',
+      sourceSrc: '/uploads/clip.mp4',
+      sourceFileId: 'file-1',
+    };
+    expect(parseTimelineDesignTarget(serializeTimelineDesignTarget(withSource))).toEqual(
+      withSource
+    );
+  });
+
   it('serializes only the recognised fields', () => {
     expect(
       JSON.parse(
@@ -33,5 +45,15 @@ describe('timeline job context', () => {
     expect(parseTimelineDesignTarget(JSON.stringify({ ...target, outputIndex: -1 }))).toBeNull();
     expect(parseTimelineDesignTarget(JSON.stringify({ ...target, trackId: '' }))).toBeNull();
     expect(parseTimelineDesignTarget(JSON.stringify({ ...target, clipId: '' }))).toBeNull();
+    expect(
+      parseTimelineDesignTarget(JSON.stringify({ ...target, sourceFingerprint: '' }))
+    ).toBeNull();
+    expect(
+      parseTimelineDesignTarget(JSON.stringify({ ...target, sourceFingerprint: 7 }))
+    ).toBeNull();
+    expect(parseTimelineDesignTarget(JSON.stringify({ ...target, sourceSrc: '' }))).toBeNull();
+    expect(
+      parseTimelineDesignTarget(JSON.stringify({ ...target, sourceFileId: 'x'.repeat(201) }))
+    ).toBeNull();
   });
 });

@@ -102,6 +102,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     resolveAdapterForFolder: vi.fn(async () => local),
     resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
     resolveAdapterForFile: vi.fn(async () => ({ adapter: local, configId: null })),
+    getBaseAdapterForOrg: vi.fn(async () => local),
     getAdapter: vi.fn(async () => bound),
     getOrgStoragePublicPrefixes: vi.fn(async () => [
       '/uploads/org-1/',
@@ -540,6 +541,73 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     expect(f.store.request).not.toHaveBeenCalled();
   });
 
+  it('does not infer a destination or upload a legacy submission after a re-pair', async () => {
+    const f = fixture({ storeOrigin: null, storeAccountId: null });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.local.readFile).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('does not enrich a legacy accepted listing with no recorded destination', async () => {
+    const f = fixture({
+      storeTemplateId: 'store-1',
+      status: 'live',
+      storeOrigin: null,
+      storeAccountId: null,
+    });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationMismatch).toBe(true);
+    expect(result.destinationUnbound).toBe(true);
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(f.submission.status).toBe('live');
+  });
+
+  it('marks legacy unbound active submissions in the API presentation', async () => {
+    const f = fixture({ status: 'ready', storeOrigin: null, storeAccountId: null });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationUnbound).toBe(true);
+    expect(result.destinationMismatch).toBeUndefined();
+    expect(result.destinationUnboundDuplicateRisk).toBeUndefined();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('flags legacy unbound uploads whose store outcome may already exist as duplicate risk', async () => {
+    const f = fixture({ status: 'uncertain', storeOrigin: null, storeAccountId: null });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationUnboundDuplicateRisk).toBe(true);
+  });
+
+  it('requires explicit reconciliation before resuming a legacy submission with no destination', async () => {
+    const f = fixture({ status: 'uncertain', storeOrigin: null, storeAccountId: null });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(f.submission.status).toBe('uncertain');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
   it('replays the stable idempotency key after the same account reconnects', async () => {
     const f = fixture();
     f.store.request
@@ -625,6 +693,60 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     });
     expect(allowance).not.toHaveBeenCalled();
     expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy unbound destination', { storeOrigin: null, storeAccountId: null }],
+    ['mismatched bound destination', { storeAccountId: 'store-account-2' }],
+  ])('refuses a failed handler_unavailable resume with a %s before queueing or reserving renders', async (_label, destination) => {
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: 'output-1', durationMs: 1000, tracks: [] }],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [{ outputId: 'output-1', status: 'pending' }],
+      ...destination,
+    });
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+    const allowance = vi.fn(async () => undefined);
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+    expect(f.repository.activeArtifactSubmissions).not.toHaveBeenCalled();
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+    expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('resumes a failed handler_unavailable submission after its destination reconnects', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'destination_mismatch',
+      errorMessage: 'The submission belongs to another store account.',
+      archivePath: null,
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('queued');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(inngestState.sent).toHaveLength(1);
   });
 });
 
@@ -772,13 +894,67 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
 
     expect(f.submission.errorCode).toBeNull();
     expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
-    expect(f.submission.renders[0].status).toBe('deleted');
+    expect(f.submission.renders[0]).toMatchObject({
+      outputId: 'output-1',
+      status: 'deleted',
+    });
+    expect(f.submission.renders[0].storagePath).toBeUndefined();
+    expect(f.submission.renders[0].storageProviderId).toBeUndefined();
   });
 
   it('refuses cancellation while upload is in flight', async () => {
     const f = fixture({ status: 'uploading' });
     await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('in flight');
     expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+  });
+
+  it.each(['uploading', 'uncertain'])('allows cancelling a legacy unbound %s submission for reconciliation', async (status) => {
+    const f = fixture({ status, storeOrigin: null, storeAccountId: null });
+
+    await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).resolves.toEqual({ cancelled: true });
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('upload_outcome_unknown');
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnbound).toBe(true);
+    expect(presented.destinationUnboundDuplicateRisk).toBe(true);
+  });
+
+  it('keeps duplicate-risk state when a cancelled legacy upload still needs cleanup', async () => {
+    const f = fixture({
+      status: 'uncertain',
+      storeOrigin: null,
+      storeAccountId: null,
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-old', status: 'rendering' }],
+    });
+    f.video.getJob.mockResolvedValue({ id: 'job-old', status: 'processing' });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    expect(f.submission.cleanupErrorCode).toBe('upload_outcome_unknown');
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnboundDuplicateRisk).toBe(true);
+  });
+
+  it('does not mark a cancelled legacy submission that never uploaded as duplicate risk', async () => {
+    const f = fixture({ status: 'ready', storeOrigin: null, storeAccountId: null });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBeNull();
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnboundDuplicateRisk).toBeUndefined();
+  });
+
+  it('still refuses to cancel an accepted legacy submission locally', async () => {
+    const f = fixture({ status: 'live', storeTemplateId: 'store-1', storeOrigin: null, storeAccountId: null });
+
+    await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('cannot be cancelled locally');
+    expect(f.submission.status).toBe('live');
   });
 
   it('returns an unfinished intent for the same design', async () => {
@@ -851,6 +1027,56 @@ describe('TemplateStoreSubmissionService reviewer regressions', () => {
     await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
     expect(f.local.removeFile).toHaveBeenCalledWith('missing-current.mp4');
     expect(f.bound.removeFile).toHaveBeenCalledWith('bound.mp4');
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+  });
+
+  it('falls back to the recorded platform render path when its live File row moved to BYO storage', async () => {
+    const f = fixture({
+      mode: 'video',
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: null, storagePath: 'platform/render.mp4',
+      }],
+    });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'byo/current.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+    f.storage.resolveAdapterForFile.mockResolvedValue({ adapter: f.bound, configId: 'bound-provider' });
+    f.storage.getBaseAdapterForOrg.mockResolvedValue(f.local);
+    f.bound.readFile.mockRejectedValue(Object.assign(new Error('missing key'), { code: 'NoSuchKey' }));
+    f.local.readFile.mockImplementation(async (path: string) =>
+      path === 'platform/render.mp4' ? renderBytes : archive
+    );
+    f.store.request.mockResolvedValue(response(202, { id: 'store-template-2', status: 'submitted', processingError: null }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.storage.getBaseAdapterForOrg).toHaveBeenCalledWith('org-1');
+    expect(f.local.readFile).toHaveBeenCalledWith('platform/render.mp4');
+    expect(f.submission.status).not.toBe('failed');
+  });
+
+  it('removes the recorded platform render path after its live File row moved to BYO storage', async () => {
+    const f = fixture({
+      mode: 'video', status: 'ready', archivePath: null,
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: null, storagePath: 'platform/render.mp4',
+      }],
+    });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'byo/current.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+    f.storage.resolveAdapterForFile.mockResolvedValue({ adapter: f.bound, configId: 'bound-provider' });
+    f.storage.getBaseAdapterForOrg.mockResolvedValue(f.local);
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.storage.getBaseAdapterForOrg).toHaveBeenCalledWith('org-1');
+    expect(f.bound.removeFile).toHaveBeenCalledWith('byo/current.mp4');
+    expect(f.local.removeFile).toHaveBeenCalledWith('platform/render.mp4');
     expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
   });
 
@@ -1723,6 +1949,29 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
     expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your Sell Design submission failed'));
     expect(f.notifications.notify.mock.calls[0][0].message).toMatch(/did not start in time/);
     expect(f.notifications.notify.mock.calls[0][0].message).not.toMatch(/re-sync/);
+  });
+
+  it('directs a stalled legacy unbound submission to start a new submission instead of resuming it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      storeOrigin: null,
+      storeAccountId: null,
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your Sell Design submission failed'));
+    const message = f.notifications.notify.mock.calls[0][0].message;
+    expect(message).toMatch(/did not start in time/);
+    expect(message).toMatch(/Open Sell Design and start a new submission/);
+    expect(message).not.toMatch(/resume/i);
   });
 
   it('notifies the submitter when an expired submission needs reconciliation', async () => {

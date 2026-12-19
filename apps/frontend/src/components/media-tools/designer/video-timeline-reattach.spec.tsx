@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
-import type { TimelineDesignTarget } from './timeline-job-reattach';
+import { timelineTargetSourceFields, type TimelineDesignTarget } from './timeline-job-reattach';
 import { applyRemoteDoc } from './collaboration';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
@@ -93,7 +93,16 @@ const makeStore = () => {
     src: '/old.mp4',
   } as VideoClip);
   store.getState().loadDesign(store.getState().doc, 'design-a', 'A');
-  return { store, target: { kind: 'clip' as const, outputIndex: 0, trackId, clipId: 'clip-1' } };
+  return {
+    store,
+    target: {
+      kind: 'clip' as const,
+      outputIndex: 0,
+      trackId,
+      clipId: 'clip-1',
+      ...timelineTargetSourceFields({ src: '/old.mp4' }),
+    },
+  };
 };
 
 const clipSrc = (store: ReturnType<typeof createDesignerStore>) => {
@@ -204,6 +213,62 @@ describe('VideoTimeline timeline job re-attach', () => {
     });
 
     await waitFor(() => expect(clipSrc(store)).toBe('/replaced.mp4'));
+  });
+
+  it('does not overwrite media replaced before the design is remounted', async () => {
+    const { store, target } = makeStore();
+    const gate = deferred();
+    mockReattachFetch(target, gate);
+
+    act(() => {
+      const current = store.getState();
+      current.updateClipSilent(0, target.trackId, target.clipId, { src: '/replaced.mp4' });
+      current.pushHistory();
+    });
+
+    render(<VideoTimeline store={store} />);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/dashboard/media-jobs'))
+      ).toHaveLength(2)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gate.resolve(okJson({ status: 'completed', artifactUrl: '/upscaled.mp4' }));
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/media/jobs/job-1');
+    expect(clipSrc(store)).toBe('/replaced.mp4');
+  });
+
+  it('does not adopt a target job with no recorded source identity', async () => {
+    const { store, target } = makeStore();
+    const gate = deferred();
+    mockReattachFetch(
+      {
+        kind: target.kind,
+        outputIndex: target.outputIndex,
+        trackId: target.trackId,
+        clipId: target.clipId,
+      },
+      gate
+    );
+
+    render(<VideoTimeline store={store} />);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/dashboard/media-jobs'))
+      ).toHaveLength(2)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gate.resolve(okJson({ status: 'completed', artifactUrl: '/upscaled.mp4' }));
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/media/jobs/job-1');
+    expect(clipSrc(store)).toBe('/old.mp4');
   });
 
   it('does not mutate a design opened after the job was resumed', async () => {

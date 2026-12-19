@@ -1372,8 +1372,65 @@ describe('discounts, add-ons, charges', () => {
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       { customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } },
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
+  });
+
+  it('keeps the add-on create idempotency key stable across retries and rotates it after cancellation', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    let terminalSubscriptions: any[] = [];
+    mockStripe.subscriptions.list.mockImplementation(async (params: { status?: string }) => {
+      if (params.status === 'all') return { data: terminalSubscriptions };
+      return { data: [] };
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      await adapter.upsertAddon('cus_1', addon, 1);
+      // A retry after the lock's 120s TTL crosses a minute boundary; the key must not.
+      now.mockReturnValue(1_700_000_600_000);
+      await adapter.upsertAddon('cus_1', addon, 1);
+      expect(
+        mockStripe.subscriptions.create.mock.calls.map((call: any[]) => call[1].idempotencyKey),
+      ).toEqual([
+        'postmill-addon:cus_1:storage:initial',
+        'postmill-addon:cus_1:storage:initial',
+      ]);
+
+      terminalSubscriptions = [
+        {
+          id: 'sub_old',
+          status: 'canceled',
+          created: 1_699_999_000,
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [] },
+        },
+      ];
+      await adapter.upsertAddon('cus_1', addon, 1);
+      expect(mockStripe.subscriptions.create).toHaveBeenLastCalledWith(expect.anything(), {
+        idempotencyKey: 'postmill-addon:cus_1:storage:sub_old',
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('cancelAddon schedules every matching subscription for cancellation', async () => {
@@ -1388,6 +1445,195 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(2);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', { cancel_at_period_end: true, metadata: { service: 'postmill', addon: 'storage' } });
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a2', { cancel_at_period_end: true, metadata: { service: 'postmill', addon: 'storage' } });
+  });
+
+  it('updates an existing past_due add-on instead of creating a duplicate subscription', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'a1',
+          status: 'past_due',
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [{ id: 'si_a1', quantity: 2 }] },
+        },
+      ],
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', {
+      cancel_at_period_end: false,
+      items: [{ id: 'si_a1', quantity: 3 }],
+      metadata: { service: 'postmill', addon: 'storage' },
+    });
+    expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+  });
+
+  it('cancels an existing incomplete add-on and creates a fresh subscription with a non-replaying key', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'a_incomplete',
+          status: 'incomplete',
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [{ id: 'si_inc', quantity: 1 }] },
+        },
+      ],
+    });
+    mockStripe.subscriptions.update.mockImplementation(async (id: string, params: any) => {
+      if (
+        id === 'a_incomplete' &&
+        ('cancel_at_period_end' in params || 'items' in params)
+      ) {
+        throw new Error(
+          'Stripe rejects cancel_at_period_end/item updates on incomplete subscriptions',
+        );
+      }
+      return {};
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('a_incomplete', expect.anything());
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('a_incomplete');
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      {
+        customer: 'cus_1',
+        items: [{ price: 'price_addon', quantity: 3 }],
+        metadata: { service: 'postmill', addon: 'storage' },
+      },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:a_incomplete' },
+    );
+    expect(mockStripe.subscriptions.cancel.mock.invocationCallOrder[0]).toBeLessThan(
+      mockStripe.subscriptions.create.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('shares one replacement idempotency key across a lock-expiry retry after cancelling an incomplete add-on', async () => {
+    let incompleteStatus = 'incomplete';
+    mockStripe.subscriptions.list.mockImplementation(async (params: { status?: string }) => {
+      if (params.status !== 'all') return { data: [] };
+      return {
+        data: [
+          {
+            id: 'a_incomplete',
+            status: incompleteStatus,
+            created: 1_700_000_000,
+            metadata: { service: 'postmill', addon: 'storage' },
+            items: { data: [{ id: 'si_inc', quantity: 1 }] },
+          },
+        ],
+      };
+    });
+    mockStripe.subscriptions.cancel.mockImplementation(async () => {
+      incompleteStatus = 'canceled';
+      return {};
+    });
+    const createdByKey = new Map<string, string>();
+    mockStripe.subscriptions.create.mockImplementation(async (_params: any, opts: any) => {
+      const key = opts.idempotencyKey;
+      if (!createdByKey.has(key)) {
+        createdByKey.set(key, `sub_replacement_${createdByKey.size + 1}`);
+      }
+      return { id: createdByKey.get(key) };
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    // Attempt 1 cancels the incomplete row; attempt 2 is a lock-expiry retry
+    // that now sees the row as canceled instead of incomplete.
+    await adapter.upsertAddon('cus_1', addon, 3);
+    expect(incompleteStatus).toBe('canceled');
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    const keys = mockStripe.subscriptions.create.mock.calls.map(
+      (call: any[]) => call[1].idempotencyKey,
+    );
+    expect(keys).toEqual([
+      'postmill-addon:cus_1:storage:a_incomplete',
+      'postmill-addon:cus_1:storage:a_incomplete',
+    ]);
+    // Stripe dedupes one idempotency key to a single subscription.
+    expect(createdByKey.size).toBe(1);
+  });
+
+  it('cancelAddon schedules past_due matching subscriptions and cancels incomplete ones', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'a_past', status: 'past_due', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'a_incomplete', status: 'incomplete', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'a_canceled', status: 'canceled', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'b_other', status: 'past_due', metadata: { service: 'postmill', addon: 'channels' }, items: { data: [{ quantity: 1 }] } },
+      ],
+    });
+
+    await adapter.cancelAddon('cus_1', 'storage');
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a_past', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill', addon: 'storage' },
+    });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('a_incomplete');
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('a_canceled', expect.anything());
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('b_other', expect.anything());
   });
 
   it('does not reuse a same-amount add-on price in another currency', async () => {
@@ -1421,7 +1667,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_usd', quantity: 1 }] }),
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
   });
 
@@ -1462,7 +1708,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_new', quantity: 1 }] }),
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
   });
 
@@ -1778,6 +2024,97 @@ describe('discounts, add-ons, charges', () => {
     expect((await adapter.listCharges('cus_shared')).map((charge) => charge.id)).toEqual(['ch_own']);
   });
 
+  it('listCharges shares payment-intent and invoice-payment lookups across a multi-charge history (KAN-2508)', async () => {
+    const charges = Array.from({ length: 100 }, (_, i) =>
+      stripeCharge({ id: `ch_${i}`, payment_intent: `pi_${i % 10}` }),
+    );
+    mockStripe.charges.list.mockResolvedValue({ data: charges });
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      metadata: {},
+    }));
+    mockStripe.invoicePayments.list.mockImplementation(async ({ payment }: any) => {
+      const index = Number(payment.payment_intent.split('_')[1]);
+      return {
+        data: [
+          {
+            invoice: {
+              id: `in_${index}`,
+              object: 'invoice',
+              invoice_pdf: `pdf-${index}`,
+              parent: {
+                subscription_details: {
+                  metadata: { service: index % 2 === 0 ? 'postmill' : 'other-app' },
+                },
+              },
+            },
+          },
+        ],
+      };
+    });
+
+    const result = await adapter.listCharges('cus_shared');
+
+    expect(result).toHaveLength(50);
+    expect(result.map((charge) => charge.id)).toEqual(
+      charges.filter((_, i) => i % 2 === 0).map((charge) => charge.id),
+    );
+    expect(result.every((charge, i) => charge.invoicePdfUrl === `pdf-${(i * 2) % 10}`)).toBe(true);
+    expect(mockStripe.paymentIntents.retrieve).toHaveBeenCalledTimes(10);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(10);
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('listCharges caches invoice and subscription ownership across charges (KAN-2508)', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_1', invoice: 'in_1' }),
+        stripeCharge({ id: 'ch_2', invoice: 'in_2' }),
+        stripeCharge({ id: 'ch_3', invoice: 'in_1' }),
+      ],
+    });
+    mockStripe.invoices.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      subscription: 'sub_shared',
+      parent: { subscription_details: {} },
+    }));
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_shared',
+      metadata: { service: 'postmill' },
+    });
+
+    const result = await adapter.listCharges('cus_1');
+
+    expect(result.map((charge) => charge.id)).toEqual(['ch_1', 'ch_2', 'ch_3']);
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('listCharges bounds concurrent vendor lookups for large histories (KAN-2508)', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockStripe.charges.list.mockResolvedValue({
+      data: Array.from({ length: 12 }, (_, i) =>
+        stripeCharge({ id: `ch_${i}`, payment_intent: `pi_${i}` }),
+      ),
+    });
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      return { id, metadata: { service: 'postmill' } };
+    });
+    mockStripe.invoicePayments.list.mockResolvedValue({ data: [] });
+
+    const result = await adapter.listCharges('cus_1');
+
+    expect(result).toHaveLength(12);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    expect(mockStripe.paymentIntents.retrieve).toHaveBeenCalledTimes(12);
+  });
+
   it('refuses to refund a foreign-tagged charge on a shared customer', async () => {
     mockStripe.charges.retrieve.mockResolvedValue(
       stripeCharge({ id: 'ch_foreign', customer: 'cus_shared', invoice: 'in_foreign' }),
@@ -1844,6 +2181,186 @@ describe('discounts, add-ons, charges', () => {
     });
     expect(await adapter.checkDiscount('cus_shared')).toBe(true);
   });
+
+  it.each(['failed', 'pending'] as const)(
+    'checkDiscount and applyDiscount refuse the coupon when the only owned charge is %s',
+    async (status) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      mockStripe.paymentIntents.retrieve.mockResolvedValue({
+        id: 'pi_own',
+        metadata: { service: 'postmill' },
+      });
+      mockStripe.subscriptions.list.mockResolvedValue({
+        data: [
+          {
+            id: 'sub_1',
+            status: 'active',
+            discounts: [],
+            items: { data: [{ price: { recurring: { interval: 'month' } } }] },
+            metadata: { service: 'postmill' },
+          },
+        ],
+      });
+      mockStripe.charges.list.mockResolvedValue({
+        data: [
+          stripeCharge({
+            id: `ch_${status}`,
+            status,
+            amount: 2900,
+            payment_intent: 'pi_own',
+          }),
+        ],
+      });
+
+      expect(await adapter.checkDiscount('cus_1')).toBe(false);
+      expect(await adapter.applyDiscount('cus_1')).toBe(false);
+      expect(mockStripe.paymentIntents.retrieve).not.toHaveBeenCalled();
+      expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('charge ownership lookup failures', () => {
+  const timeoutError = () =>
+    Object.assign(new Error('Request timed out'), {
+      type: 'StripeConnectionError',
+      statusCode: 504,
+    });
+  const notFoundError = () =>
+    Object.assign(new Error('No such resource'), {
+      statusCode: 404,
+      code: 'resource_missing',
+    });
+
+  const lookupCases: Array<{
+    name: string;
+    arrange: (error: Error) => void;
+  }> = [
+    {
+      name: 'invoice retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', invoice: 'in_1', payment_intent: null })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({
+            id: 'ch_lookup',
+            customer: 'cus_1',
+            invoice: 'in_1',
+            payment_intent: null,
+          }),
+        );
+        mockStripe.invoices.retrieve.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'payment intent retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', payment_intent: 'pi_lookup' })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({ id: 'ch_lookup', customer: 'cus_1', payment_intent: 'pi_lookup' }),
+        );
+        mockStripe.paymentIntents.retrieve.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'invoice payment listing',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', payment_intent: 'pi_lookup' })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({ id: 'ch_lookup', customer: 'cus_1', payment_intent: 'pi_lookup' }),
+        );
+        mockStripe.paymentIntents.retrieve.mockResolvedValue({
+          id: 'pi_lookup',
+          metadata: {},
+        });
+        mockStripe.invoicePayments.list.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'subscription retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', invoice: 'in_1', payment_intent: null })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({
+            id: 'ch_lookup',
+            customer: 'cus_1',
+            invoice: 'in_1',
+            payment_intent: null,
+          }),
+        );
+        mockStripe.invoices.retrieve.mockResolvedValue({
+          id: 'in_1',
+          parent: { subscription_details: { subscription: 'sub_lookup', metadata: {} } },
+        });
+        mockStripe.subscriptions.retrieve.mockRejectedValue(error);
+      },
+    },
+  ];
+
+  it.each(lookupCases)(
+    'listCharges propagates a transient $name failure',
+    async ({ arrange }) => {
+      arrange(timeoutError());
+      await expect(adapter.listCharges('cus_1')).rejects.toThrow('Request timed out');
+    },
+  );
+
+  it.each(lookupCases)(
+    'checkDiscount propagates a transient $name failure',
+    async ({ arrange }) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      arrange(timeoutError());
+      await expect(adapter.checkDiscount('cus_1')).rejects.toThrow('Request timed out');
+    },
+  );
+
+  it.each(lookupCases)(
+    'listCharges omits a charge when $name proves the resource missing',
+    async ({ arrange }) => {
+      arrange(notFoundError());
+      await expect(adapter.listCharges('cus_1')).resolves.toEqual([]);
+    },
+  );
+
+  it.each(lookupCases)(
+    'checkDiscount does not count a charge when $name proves the resource missing',
+    async ({ arrange }) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      arrange(notFoundError());
+      await expect(adapter.checkDiscount('cus_1')).resolves.toBe(false);
+    },
+  );
+
+  it.each(lookupCases)(
+    'refund fails closed on a transient $name failure',
+    async ({ arrange }) => {
+      arrange(timeoutError());
+      await expect(adapter.refund('cus_1', ['ch_lookup'])).resolves.toEqual({
+        refunded: [],
+        failed: ['ch_lookup'],
+      });
+      expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(lookupCases)(
+    'refund fails closed when $name proves the resource missing',
+    async ({ arrange }) => {
+      arrange(notFoundError());
+      await expect(adapter.refund('cus_1', ['ch_lookup'])).resolves.toEqual({
+        refunded: [],
+        failed: ['ch_lookup'],
+      });
+      expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('orchestrator hooks', () => {

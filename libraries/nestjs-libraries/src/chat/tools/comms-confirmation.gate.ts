@@ -20,6 +20,13 @@ export type PendingAction = {
   summary: string;
   createdAt: number;
   expiresAt: number;
+  /**
+   * True when the tool prepared `args` for approval before they were
+   * summarized/persisted (for example, the schedule tool applied its output
+   * guardrails). Confirmed execution must not re-apply a non-idempotent
+   * transformation to content the user already approved.
+   */
+  approvalPrepared?: boolean;
 };
 
 export type ParkedToolResult = {
@@ -28,6 +35,38 @@ export type ParkedToolResult = {
   summary: string;
   instructions: string;
 };
+
+/**
+ * Outcome of an approved browser-UI action, persisted under the confirmation
+ * id so a retry (ambiguous timeout, provider error, double click) replays the
+ * original result instead of hitting a consumed-and-deleted record (404).
+ */
+export type UiExecutionError = {
+  statusCode: number;
+  message: string;
+};
+
+export type UiOutcomeRecord = {
+  confirmationId: string;
+  orgId: string;
+  userId: string;
+  toolId: string;
+  status: 'executing' | 'completed' | 'failed';
+  idempotencyKey?: string;
+  startedAt: number;
+  finishedAt?: number;
+  expiresAt: number;
+  result?: unknown;
+  error?: UiExecutionError;
+};
+
+export type UiPendingClaim =
+  | { state: 'new'; pending: PendingAction }
+  | { state: 'executing' }
+  | { state: 'completed'; result: unknown }
+  | { state: 'failed'; error: UiExecutionError }
+  | { state: 'conflict' }
+  | { state: 'missing' };
 
 const PARKED_INSTRUCTIONS =
   'This action has NOT been executed. Do not call this tool again. Tell the user exactly what will happen (use the summary) and end your reply with: "Reply YES to confirm or NO to cancel."';
@@ -61,6 +100,18 @@ export const UI_TYPED_DRAFT_TOOL_IDS = new Set([
 
 type WrappedExecute = (inputData: any, context: any) => Promise<any>;
 
+export type ApprovalPreparation = {
+  args: unknown;
+  approvalPrepared: boolean;
+};
+
+type ApprovalPreparableTool = {
+  prepareApprovalArgs?: (
+    inputData: any,
+    context: any,
+  ) => Promise<ApprovalPreparation>;
+};
+
 /**
  * The human-approval gate for every non-UI agent surface, and the structural
  * backstop for the browser agent's outward/destructive tools.
@@ -91,6 +142,10 @@ type WrappedExecute = (inputData: any, context: any) => Promise<any>;
 @Injectable()
 export class CommsConfirmationGate {
   static readonly TTL_SECONDS = 15 * 60;
+  /** While a confirmed action is running; short so a crashed worker never blocks retries forever. */
+  static readonly UI_EXECUTING_TTL_SECONDS = 5 * 60;
+  /** Completed/failed outcomes stay replayable across an ambiguous client retry. */
+  static readonly UI_OUTCOME_TTL_SECONDS = 24 * 60 * 60;
   private readonly _logger = new Logger(CommsConfirmationGate.name);
   // toolId → fully wrapped execute (gate → firewall → Tool.execute), so a
   // confirmed run still goes through the firewall and schema validation.
@@ -107,10 +162,22 @@ export class CommsConfirmationGate {
     return `ui:pending:${confirmationId}`;
   }
 
-  wrap<T extends { id?: string; mcp?: any; execute?: (...args: any[]) => any }>(
-    name: string,
-    tool: T,
-  ): T {
+  /** Redis key for a browser-UI confirmation's execution outcome (replay record). */
+  static uiOutcomeKey(confirmationId: string): string {
+    return `ui:confirmation:${confirmationId}`;
+  }
+
+  wrap<
+    T extends {
+      id?: string;
+      mcp?: any;
+      execute?: (...args: any[]) => any;
+      prepareApprovalArgs?: (
+        inputData: any,
+        context: any,
+      ) => Promise<ApprovalPreparation>;
+    },
+  >(name: string, tool: T): T {
     if (!tool || typeof tool.execute !== 'function') return tool;
     if (tool.mcp?.annotations?.readOnlyHint === true) return tool;
 
@@ -144,14 +211,18 @@ export class CommsConfirmationGate {
         // so this branch is never reached by a confirmed action. Reaching it
         // again means a fresh, model-initiated call — always park it.
         const confirmationId = randomBytes(6).toString('hex');
+        // Prepare the exact payload that confirmation will run (for schedule
+        // posts this applies output guardrails) BEFORE summarizing/persisting
+        // it, so the card cannot show text different from what gets published.
+        const prepared = await this._prepareArgsForApproval(tool, inputData, context);
         // Full, untruncated summary: the browser card is the human's only view
         // of what will run, so it must not hide a long post body's tail.
-        const summary = summarizeToolCall(toolId, inputData);
+        const summary = summarizeToolCall(toolId, prepared.args);
         const now = Date.now();
         const action: PendingAction = {
           confirmationId,
           toolId,
-          args: inputData,
+          args: prepared.args,
           orgId: parseOrg(context).id,
           userId: parseUser(context).id,
           linkId: '',
@@ -159,6 +230,7 @@ export class CommsConfirmationGate {
           summary,
           createdAt: now,
           expiresAt: now + CommsConfirmationGate.TTL_SECONDS * 1000,
+          approvalPrepared: prepared.approvalPrepared,
         };
         await this._redis.set(
           CommsConfirmationGate.uiKey(confirmationId),
@@ -173,7 +245,7 @@ export class CommsConfirmationGate {
           // The non-executing draft the acceptance criteria require. The args
           // are informational for the card; only the server-held record is
           // authoritative for execution.
-          draft: { toolId, args: inputData },
+          draft: { toolId, args: prepared.args },
           instructions: UI_PARKED_INSTRUCTIONS,
         };
       }
@@ -201,6 +273,16 @@ export class CommsConfirmationGate {
         return original(inputData, context);
       }
 
+      let prepared: ApprovalPreparation;
+      try {
+        prepared = await this._prepareArgsForApproval(tool, inputData, context);
+      } catch (error) {
+        // A refused replacement must not leave an older parked action live: a
+        // later YES would execute the previous action instead of the one the
+        // user was told failed.
+        await this.clearPending(threadId);
+        throw error;
+      }
       const pending = await this.getPending(threadId);
 
       // Same tool + same args as the parked action (the model retried) keeps
@@ -208,7 +290,7 @@ export class CommsConfirmationGate {
       const sameCall =
         pending &&
         pending.toolId === toolId &&
-        JSON.stringify(pending.args) === JSON.stringify(inputData);
+        JSON.stringify(pending.args) === JSON.stringify(prepared.args);
       const confirmationId = sameCall
         ? pending!.confirmationId
         : randomBytes(6).toString('hex');
@@ -217,7 +299,7 @@ export class CommsConfirmationGate {
       // CommsInboundService splits it across messages when the provider's
       // limit requires it; past the hard ceiling, refuse rather than park an
       // action the user cannot inspect.
-      const summary = summarizeToolCall(toolId, inputData);
+      const summary = summarizeToolCall(toolId, prepared.args);
       if (summary.length > COMMS_APPROVAL_MAX_CHARS) {
         // Drop any older parked action too: the model has moved on to a
         // different call, and a stale YES must not run the previous one.
@@ -235,7 +317,7 @@ export class CommsConfirmationGate {
       const action: PendingAction = {
         confirmationId,
         toolId,
-        args: inputData,
+        args: prepared.args,
         orgId: parseOrg(context).id,
         userId: parseUser(context).id,
         linkId: context?.requestContext?.get?.('linkId') ?? '',
@@ -243,6 +325,7 @@ export class CommsConfirmationGate {
         summary,
         createdAt: now,
         expiresAt: now + CommsConfirmationGate.TTL_SECONDS * 1000,
+        approvalPrepared: prepared.approvalPrepared,
       };
       await this._redis.set(
         CommsConfirmationGate.key(threadId),
@@ -262,6 +345,21 @@ export class CommsConfirmationGate {
     const wrapped = { ...tool, execute: gated } as T;
     this._registry.set(toolId, gated);
     return wrapped;
+  }
+
+  private async _prepareArgsForApproval(
+    tool: ApprovalPreparableTool,
+    inputData: any,
+    context: any,
+  ): Promise<ApprovalPreparation> {
+    if (typeof tool.prepareApprovalArgs !== 'function') {
+      return { args: inputData, approvalPrepared: false };
+    }
+    const prepared = await tool.prepareApprovalArgs(inputData, context);
+    return {
+      args: prepared.args,
+      approvalPrepared: prepared.approvalPrepared === true,
+    };
   }
 
   async getPending(threadId: string): Promise<PendingAction | null> {
@@ -313,33 +411,225 @@ export class CommsConfirmationGate {
     return action;
   }
 
+  private parseUiOutcome(raw: string): UiOutcomeRecord | null {
+    try {
+      const record = JSON.parse(raw) as UiOutcomeRecord;
+      if (
+        !record ||
+        !record.expiresAt ||
+        record.expiresAt <= Date.now() ||
+        !['executing', 'completed', 'failed'].includes(record.status)
+      ) {
+        return null;
+      }
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Atomically consume a UI-parked action: only the owning org/user can take
-   * it, and the record is deleted via compare-and-delete BEFORE execution so
-   * two approve clicks (or a retried request) cannot run the mutation twice.
-   * A concurrent consumer that loses the race sees the value changed/gone and
-   * is refused, on real Redis and on the in-process MockRedis fallback alike.
+   * Read a confirmation's persisted outcome for the owning org/user. Returns
+   * null when absent/expired/malformed or owned by someone else (never leak a
+   * result across identities). A key mismatch on the optional idempotency key
+   * is surfaced as a conflict instead of replaying another caller's outcome.
+   */
+  private async readUiOutcome(
+    confirmationId: string,
+    orgId: string,
+    userId: string,
+    idempotencyKey?: string,
+  ): Promise<UiPendingClaim | null> {
+    const key = CommsConfirmationGate.uiOutcomeKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) return null;
+    const rawString = String(raw);
+    const record = this.parseUiOutcome(rawString);
+    if (!record) {
+      await this._redis.compareAndDelete(key, rawString);
+      return null;
+    }
+    if (record.orgId !== orgId || record.userId !== userId) {
+      return null;
+    }
+    if (
+      idempotencyKey &&
+      record.idempotencyKey &&
+      record.idempotencyKey !== idempotencyKey
+    ) {
+      return { state: 'conflict' };
+    }
+    if (record.status === 'executing') return { state: 'executing' };
+    if (record.status === 'completed') {
+      return { state: 'completed', result: record.result };
+    }
+    return {
+      state: 'failed',
+      error: record.error ?? {
+        statusCode: 400,
+        message: 'The approved action failed',
+      },
+    };
+  }
+
+  /**
+   * Atomically claim a UI-parked action for execution. Only the owning
+   * org/user can claim it. Claiming writes a confirmation-scoped `executing`
+   * outcome with SET NX BEFORE the parked record is removed, so a concurrent
+   * or retried approval sees `executing`/`completed`/`failed` instead of a
+   * 404, and the mutation can never run twice. On real Redis and on the
+   * in-process MockRedis fallback alike, exactly one caller wins `new`.
+   */
+  async claimUiPending(
+    confirmationId: string,
+    orgId: string,
+    userId: string,
+    idempotencyKey?: string,
+  ): Promise<UiPendingClaim> {
+    const normalizedKey = idempotencyKey?.trim() || undefined;
+
+    // Prefer a persisted outcome: a successful call whose response was lost
+    // must replay even though its parked record is already gone.
+    const existing = await this.readUiOutcome(
+      confirmationId,
+      orgId,
+      userId,
+      normalizedKey,
+    );
+    if (existing) return existing;
+
+    const key = CommsConfirmationGate.uiKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) {
+      // A concurrent claimant may have transitioned between the two reads.
+      const raced = await this.readUiOutcome(
+        confirmationId,
+        orgId,
+        userId,
+        normalizedKey,
+      );
+      return raced ?? { state: 'missing' };
+    }
+    const rawString = String(raw);
+    const action = this.parseUiPending(rawString);
+    if (!action) {
+      await this._redis.compareAndDelete(key, rawString);
+      return { state: 'missing' };
+    }
+    if (action.orgId !== orgId || action.userId !== userId) {
+      return { state: 'missing' };
+    }
+
+    const now = Date.now();
+    // The executing outcome must never expire before the parked record it
+    // shadows: if deleting the parked record fails, an expired outcome would
+    // let a retry re-claim and execute the same action twice.
+    const executingTtl = Math.max(
+      CommsConfirmationGate.UI_EXECUTING_TTL_SECONDS,
+      Math.ceil((action.expiresAt - now) / 1000),
+    );
+    const outcomeKey = CommsConfirmationGate.uiOutcomeKey(confirmationId);
+    const executing: UiOutcomeRecord = {
+      confirmationId,
+      orgId,
+      userId,
+      toolId: action.toolId,
+      status: 'executing',
+      ...(normalizedKey ? { idempotencyKey: normalizedKey } : {}),
+      startedAt: now,
+      expiresAt: now + executingTtl * 1000,
+    };
+    const claimed = await this._redis.setIfAbsent(
+      outcomeKey,
+      JSON.stringify(executing),
+      executingTtl,
+    );
+    if (!claimed) {
+      const raced = await this.readUiOutcome(
+        confirmationId,
+        orgId,
+        userId,
+        normalizedKey,
+      );
+      return raced ?? { state: 'missing' };
+    }
+
+    // The executing outcome is visible now; removing the parked record cannot
+    // open a 404 window for retries because they read the outcome first.
+    await this._redis.compareAndDelete(key, rawString);
+    return { state: 'new', pending: action };
+  }
+
+  /**
+   * Compatibility wrapper for callers that only need the one-shot action and
+   * do not replay outcomes. A retry after the claim returns null.
    */
   async consumeUiPending(
     confirmationId: string,
     orgId: string,
     userId: string,
   ): Promise<PendingAction | null> {
-    const key = CommsConfirmationGate.uiKey(confirmationId);
-    const raw = await this._redis.get(key);
-    if (!raw) return null;
-    const rawString = String(raw);
-    const action = this.parseUiPending(rawString);
-    if (!action) {
-      await this._redis.compareAndDelete(key, rawString);
-      return null;
+    const claim = await this.claimUiPending(confirmationId, orgId, userId);
+    return claim.state === 'new' ? claim.pending : null;
+  }
+
+  private async persistUiOutcome(
+    pending: PendingAction,
+    outcome:
+      | { status: 'completed'; result: unknown }
+      | { status: 'failed'; error: UiExecutionError },
+    idempotencyKey?: string,
+  ): Promise<void> {
+    const key = CommsConfirmationGate.uiOutcomeKey(pending.confirmationId);
+    const normalizedKey = idempotencyKey?.trim() || undefined;
+    const now = Date.now();
+    const record: UiOutcomeRecord = {
+      confirmationId: pending.confirmationId,
+      orgId: pending.orgId,
+      userId: pending.userId,
+      toolId: pending.toolId,
+      status: outcome.status,
+      ...(normalizedKey ? { idempotencyKey: normalizedKey } : {}),
+      startedAt: now,
+      finishedAt: now,
+      expiresAt: now + CommsConfirmationGate.UI_OUTCOME_TTL_SECONDS * 1000,
+      ...(outcome.status === 'completed'
+        ? { result: outcome.result }
+        : { error: outcome.error }),
+    };
+    try {
+      await this._redis.set(
+        key,
+        JSON.stringify(record),
+        CommsConfirmationGate.UI_OUTCOME_TTL_SECONDS,
+      );
+    } catch (err) {
+      // The mutation already ran; failing to persist the replay record must
+      // not turn a success into an error. Log and let the response through.
+      this._logger.warn(
+        `UI confirmation ${pending.confirmationId}: failed to persist ${outcome.status} outcome: ${(err as Error)?.message}`,
+      );
     }
-    if (action.orgId !== orgId || action.userId !== userId) {
-      return null;
-    }
-    const consumed = await this._redis.compareAndDelete(key, rawString);
-    if (!consumed) return null;
-    return action;
+  }
+
+  async completeUiPending(
+    pending: PendingAction,
+    result: unknown,
+    idempotencyKey?: string,
+  ): Promise<void> {
+    await this.persistUiOutcome(
+      pending,
+      { status: 'completed', result },
+      idempotencyKey,
+    );
+  }
+
+  async failUiPending(
+    pending: PendingAction,
+    error: UiExecutionError,
+    idempotencyKey?: string,
+  ): Promise<void> {
+    await this.persistUiOutcome(pending, { status: 'failed', error }, idempotencyKey);
   }
 
   /** Re-invoke a parked call through the full wrapped chain (gate → firewall → tool). */

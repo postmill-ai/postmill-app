@@ -94,8 +94,12 @@ describe('DigestActivity — instant leftover sweep (KAN-1598)', () => {
       expect(
         await prisma.notificationDigestQueue.count({ where: { userId } }),
       ).toBe(0);
+      expect(
+        await prisma.notificationDigestDelivery.count({ where: { userId } }),
+      ).toBe(0);
     } finally {
       await prisma.notificationDigestQueue.deleteMany({ where: { userId } });
+      await prisma.notificationDigestDelivery.deleteMany({ where: { userId } });
       await prisma.notificationPreference.deleteMany({ where: { userId } });
       await prisma.userOrganization.deleteMany({ where: { userId } });
       await prisma.user

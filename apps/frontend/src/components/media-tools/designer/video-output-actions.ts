@@ -1,6 +1,7 @@
 import type { VideoClip, VideoOutput } from './designer.store';
 import {
   sourceTimeForClipTime,
+  splitSourceForClip,
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
@@ -12,9 +13,119 @@ import {
 import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { splitTimedText } from '@postmill-ai/nestjs-libraries/media/designer-doc/timed-text-split';
 import { withCaptionClips } from './captions';
-import { canSplitClipAt } from './timeline-split';
+import {
+  canSplitClipAt,
+  splitClipAnimation,
+  splitClipBeats,
+  splitClipTransitions,
+} from './timeline-split';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
+
+/**
+ * Split a clip that straddles the Freeze Frame cut on another track. The
+ * first half keeps its original timing; the second half is delayed by the
+ * inserted hold so its content resumes aligned with the edited track. The
+ * source mapping, animation, timed text, beats and transitions split through
+ * the same helpers as the timeline's Split action, leaving the hold's 2 s
+ * window empty on the other track instead of stretching the clip.
+ */
+const splitClipAcrossHold = (
+  clip: VideoClip,
+  splitPoint: number,
+  freezeDuration: number
+): [VideoClip, VideoClip] => {
+  const cutOffsetMs = splitPoint - clip.startMs;
+  const durationMs = clip.endMs - clip.startMs;
+  const sourceSplit = splitSourceForClip(clip, cutOffsetMs);
+  const curveSplit = splitSpeedCurveForClip(clip, cutOffsetMs);
+  const motionSplit = splitMotionPath(clip.motionPath, cutOffsetMs, durationMs);
+  const animationSplit = splitClipAnimation(clip, cutOffsetMs);
+  const transitions = splitClipTransitions(clip, splitPoint);
+  const {
+    fadeInMs: _fadeInMs,
+    fadeOutMs: _fadeOutMs,
+    keyframes: _keyframes,
+    transitionIn: _transitionIn,
+    transitionOut: _transitionOut,
+    textReveal: _textReveal,
+    words: _words,
+    wordsOffsetMs: _wordsOffsetMs,
+    beats: _beats,
+    ...baseClip
+  } = clip;
+  const first: VideoClip = {
+    ...baseClip,
+    ...animationSplit.first,
+    id: genId(),
+    endMs: splitPoint,
+    freezeAtMs: undefined,
+    motionPath: motionSplit.first,
+    trimInMs: sourceSplit.first.trimInMs,
+    ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
+    ...transitions.first,
+  };
+  const second: VideoClip = {
+    ...baseClip,
+    ...animationSplit.second,
+    id: genId(),
+    startMs: splitPoint + freezeDuration,
+    endMs: clip.endMs + freezeDuration,
+    jobId: undefined,
+    motionPath: motionSplit.second,
+    trimInMs: sourceSplit.second.trimInMs,
+    ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
+    ...transitions.second,
+  };
+  return [first, second];
+};
+
+/**
+ * Ripple one track's clips around a hold inserted at `splitPoint`. Clips at
+ * or after the cut shift by the hold length; clips spanning it are split so
+ * their pre-cut portion stays put and their post-cut remainder moves with the
+ * timeline; a hold tail crossing the cut extends so its release stays aligned.
+ */
+const rippleTrackClips = (
+  clips: VideoClip[],
+  splitPoint: number,
+  freezeDuration: number,
+  replacement?: { index: number; clips: VideoClip[] }
+): VideoClip[] => {
+  let changed = false;
+  const result: VideoClip[] = [];
+  clips.forEach((clip, index) => {
+    if (replacement && index === replacement.index) {
+      changed = true;
+      result.push(...replacement.clips);
+      return;
+    }
+    if (clip.startMs >= splitPoint) {
+      changed = true;
+      result.push({
+        ...clip,
+        startMs: clip.startMs + freezeDuration,
+        endMs: clip.endMs + freezeDuration,
+      });
+      return;
+    }
+    const effectiveEnd = clip.endMs + (clip.freezeAtMs || 0);
+    if (effectiveEnd <= splitPoint) {
+      result.push(clip);
+      return;
+    }
+    if (clip.endMs <= splitPoint) {
+      // The cut lands inside this clip's freeze tail: keep the held frame on
+      // screen through the inserted hold so its release shifts by the same 2 s.
+      changed = true;
+      result.push({ ...clip, freezeAtMs: (clip.freezeAtMs || 0) + freezeDuration });
+      return;
+    }
+    changed = true;
+    result.push(...splitClipAcrossHold(clip, splitPoint, freezeDuration));
+  });
+  return changed ? result : clips;
+};
 
 export const freezeFrameAt = (
   store: StoreApi,
@@ -40,8 +151,6 @@ export const freezeFrameAt = (
   const durationMs = original.endMs - original.startMs;
   const cutOffsetMs = splitPoint - original.startMs;
 
-  (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
-  const counter = (globalThis as any)._clipCounter;
   // Both halves split at the CUT, not at a later resume point: the inserted
   // hold replays no source, so the resumed half continues from the cut and
   // keeps the whole remaining source window.
@@ -62,15 +171,23 @@ export const freezeFrameAt = (
   const frozenAppearance = original.keyframes?.length || original.motionPath
     ? interpolateClipWithMotionPath(original, cutOffsetMs)
     : undefined;
+  // Beats are clip-local too: destructure them so the spreads cannot copy the
+  // original grid onto the hold, then give the first and resumed parts their
+  // own windows through the same rule Split uses.
+  const beatSplit = Array.isArray(original.beats)
+    ? splitClipBeats(original.beats, cutOffsetMs)
+    : undefined;
+  const { beats: _beats, ...clipWithoutBeats } = original;
 
   // One timed-text rule for Split and Freeze Frame: the first segment is
   // Split's first half, the hold keeps the cut's reveal/caption state for its
   // whole length (a speed-0 clip samples timed text at 0 plus wordsOffsetMs),
   // and the resumed segment continues from the cut like a split continuation.
   const first: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).first,
-    id: `el-${Date.now()}-${counter}`,
+    ...(beatSplit ? { beats: beatSplit.first } : {}),
+    id: genId(),
     endMs: splitPoint,
     keyframes: firstKeyframes,
     motionPath: motionSplit.first,
@@ -90,9 +207,12 @@ export const freezeFrameAt = (
         : {}),
   };
   const freeze: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).second,
-    id: `el-${Date.now()}-${counter + 1}`,
+    id: genId(),
+    // Only the first half keeps the generating job's id; collaboration dedupes
+    // landed clips per job id, so the hold and resumed tail must not collide.
+    jobId: undefined,
     startMs: splitPoint,
     endMs: splitPoint + freezeDuration,
     ...(frozenAppearance
@@ -118,9 +238,11 @@ export const freezeFrameAt = (
     freezeAtMs: undefined,
   };
   const resumed: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).second,
-    id: `el-${Date.now()}-${counter + 2}`,
+    ...(beatSplit ? { beats: beatSplit.second } : {}),
+    id: genId(),
+    jobId: undefined,
     startMs: splitPoint + freezeDuration,
     endMs: original.endMs + freezeDuration,
     keyframes: resumedKeyframes,
@@ -142,23 +264,24 @@ export const freezeFrameAt = (
         : { trimInMs: frozenSourceMs }),
   };
 
-  // Inserting the hold grows this track's timeline by the hold length. Ripple
-  // every clip from the cut onward so a successor that was flush with the old
-  // end stays flush with the new one instead of overlapping the resumed half.
-  const clips = track.clips.map((clip, index) =>
-    index === clipIndex || clip.startMs < splitPoint
-      ? clip
-      : {
-          ...clip,
-          startMs: clip.startMs + freezeDuration,
-          endMs: clip.endMs + freezeDuration,
-        }
-  );
-  clips.splice(clipIndex, 1, first, freeze, resumed);
-
-  const tracks = output.tracks.map((candidate) =>
-    candidate.id === trackId ? { ...candidate, clips } : candidate
-  );
+  // Inserting the hold grows the timeline by the hold length. Ripple every
+  // track — not just the edited one — so aligned narration/music and other
+  // successor clips stay in sync with the resumed video instead of playing
+  // two seconds early.
+  const tracks = output.tracks.map((candidate) => {
+    // Locked tracks refuse clip edits (drag, trim, split, delete), so the
+    // ripple skips them entirely rather than splitting or shifting their clips.
+    if (candidate.locked) return candidate;
+    const clips = rippleTrackClips(
+      candidate.clips,
+      splitPoint,
+      freezeDuration,
+      candidate.id === trackId
+        ? { index: clipIndex, clips: [first, freeze, resumed] }
+        : undefined
+    );
+    return clips === candidate.clips ? candidate : { ...candidate, clips };
+  });
   // The hold can push the composition past its current duration; grow it so
   // the resumed half is inside the rendered window. At the hard cap there is
   // no room for the hold, so leave the document untouched rather than save an

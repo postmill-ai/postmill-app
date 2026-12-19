@@ -63,7 +63,15 @@ export const createDigestEmailDaily = (digestActivity: DigestActivity) =>
 
 export const createDigestSendOne = (digestActivity: DigestActivity) =>
   inngest.createFunction(
-    { id: 'digest-send-one', triggers: [digestSendOneEvent] },
+    {
+      id: 'digest-send-one',
+      // The 09:00 daily/weekly crons fan out every target at once. Bound
+      // simultaneous SMTP/API sends so a large installation cannot burst the
+      // provider into throttling and retries. Inngest queues the remaining
+      // events; do not add a function rateLimit, which drops excess events.
+      concurrency: 5,
+      triggers: [digestSendOneEvent],
+    },
     async ({ step, event }) => {
       const result = await step.run('send-one-digest', () =>
         digestActivity.sendOneDigest(event.data)

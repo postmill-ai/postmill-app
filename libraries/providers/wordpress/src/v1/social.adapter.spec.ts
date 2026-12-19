@@ -5,6 +5,26 @@ import {
 } from '@postmill-ai/provider-kernel';
 import { WordpressProvider } from './social.adapter';
 
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: BodyInit,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
+
+class TestRefreshTokenError extends Error {
+  constructor(message = '') {
+    super(message);
+    this.name = 'RefreshTokenError';
+  }
+}
+
 const encodeCallback = (payload: Record<string, string>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
 
@@ -19,8 +39,8 @@ beforeEach(() => {
     getVpnDispatcher: () => undefined,
     ssrfSafeDispatcher: {},
     undiciFetch: vi.fn(),
-    RefreshTokenError: Error,
-    BadBodyError: Error,
+    RefreshTokenError: TestRefreshTokenError,
+    BadBodyError: TestBadBodyError,
     timer: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     sharp: vi.fn(),
     readOrFetch: vi.fn(),
@@ -28,6 +48,12 @@ beforeEach(() => {
 });
 
 describe('WordpressProvider.createComment', () => {
+  const token = encodeCallback({
+    domain: 'https://example.com',
+    username: 'admin',
+    password: 'secret',
+  });
+
   it('posts a root comment with the post id and no parent field', async () => {
     const provider = new WordpressProvider();
     const fetchMock = vi.fn(async () => ({
@@ -35,11 +61,6 @@ describe('WordpressProvider.createComment', () => {
     }));
     (provider as any).fetch = fetchMock;
 
-    const token = encodeCallback({
-      domain: 'https://example.com',
-      username: 'admin',
-      password: 'secret',
-    });
     const result = await provider.createComment(
       'id',
       token,
@@ -51,9 +72,296 @@ describe('WordpressProvider.createComment', () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       'https://example.com/wp-json/wp/v2/comments'
     );
+    expect(fetchMock.mock.calls[0][2]).toBe('wordpress');
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body).toEqual({ post: 123, content: 'hello' });
     expect(result.platformCommentId).toBe('42');
+  });
+
+  it('rejects a 2xx response without a valid comment id as a non-retryable ambiguous outcome', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({ success: true }),
+    }));
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err.message).toContain('Check WordPress before retrying');
+  });
+
+  it('rejects a 2xx response with a missing, empty, or invalid id', async () => {
+    for (const id of [undefined, null, '', '   ', 0, 'undefined', 'abc']) {
+      const provider = new WordpressProvider();
+      (provider as any).fetch = vi.fn(async () => ({
+        json: async () => ({ id }),
+      }));
+
+      const err = await provider
+        .createComment('id', token, '123', 'hello', {
+          internalId: 'i',
+          name: 'N',
+          profile: 'p',
+        } as any)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(err.message).toContain('Check WordPress before retrying');
+    }
+  });
+
+  it('rejects a malformed 2xx response as a non-retryable ambiguous outcome', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+    }));
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err.message).toContain('Check WordPress before retrying');
+  });
+
+  it('converts a transport timeout after the POST into a non-retryable ambiguous outcome', async () => {
+    const provider = new WordpressProvider();
+    const timeout = Object.assign(new Error('The operation was aborted'), {
+      name: 'TimeoutError',
+    });
+    (provider as any).fetch = vi.fn(async () => {
+      throw timeout;
+    });
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err.message).toContain('Check WordPress before retrying');
+  });
+
+  it('converts an HTTP 5xx BadBodyError after the POST into ambiguous check-before-retrying guidance and preserves status', async () => {
+    const provider = new WordpressProvider();
+    const upstream = new TestBadBodyError(
+      'wordpress',
+      '{"error":"upstream"}',
+      '{}',
+      'Unknown Error',
+      503,
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw upstream;
+    });
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err).not.toBe(upstream);
+    expect(err.message).toContain('Check WordPress before retrying');
+    expect(err.status).toBe(503);
+  });
+
+  it('propagates a definitive provider API rejection unchanged', async () => {
+    const provider = new WordpressProvider();
+    const rejection = new TestBadBodyError(
+      'wordpress',
+      '{"code":"rest_cannot_create"}',
+      '{}',
+      'The connect user has insufficient permissions to create posts',
+      401
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rejection;
+    });
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBe(rejection);
+    expect(err.message).toBe(
+      'The connect user has insufficient permissions to create posts'
+    );
+  });
+
+  it('propagates credential parsing errors before issuing a request', async () => {
+    const provider = new WordpressProvider();
+    const fetchMock = vi.fn();
+    (provider as any).fetch = fetchMock;
+
+    await expect(
+      provider.createComment('id', 'bad-token', '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+    ).rejects.toThrow('Invalid credentials');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('WordpressProvider.replyToComment', () => {
+  const token = encodeCallback({
+    domain: 'https://example.com',
+    username: 'admin',
+    password: 'secret',
+  });
+  const integration = {
+    internalId: 'i',
+    name: 'N',
+    profile: 'p',
+    picture: 'pic',
+  } as any;
+
+  it('posts a nested reply and returns the normalized comment id', async () => {
+    const provider = new WordpressProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({ id: 77 }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.replyToComment(
+      'id',
+      token,
+      '123',
+      '55',
+      'hello',
+      integration
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://example.com/wp-json/wp/v2/comments'
+    );
+    expect(fetchMock.mock.calls[0][2]).toBe('wordpress');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      post: 123,
+      parent: 55,
+      content: 'hello',
+    });
+    expect(result).toMatchObject({
+      platformCommentId: '77',
+      parentPlatformCommentId: '55',
+    });
+  });
+
+  it('throws typed ambiguity for a nested reply whose 2xx response has no valid id', async () => {
+    for (const id of [undefined, null, '', 'abc']) {
+      const provider = new WordpressProvider();
+      (provider as any).fetch = vi.fn(async () => ({
+        json: async () => ({ id }),
+      }));
+
+      const err = await provider
+        .replyToComment('id', token, '123', '55', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(err.message).toContain('Check WordPress before retrying');
+    }
+  });
+
+  it('throws typed ambiguity for a nested reply with a malformed JSON response', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+    }));
+
+    const err = await provider
+      .replyToComment('id', token, '123', '55', 'hello', integration)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err.message).toContain('Check WordPress before retrying');
+  });
+
+  it('converts a nested reply transport failure or 5xx into typed ambiguity preserving status', async () => {
+    const timeoutProvider = new WordpressProvider();
+    const timeout = Object.assign(new Error('The operation was aborted'), {
+      name: 'TimeoutError',
+    });
+    (timeoutProvider as any).fetch = vi.fn(async () => {
+      throw timeout;
+    });
+    const timeoutErr = await timeoutProvider
+      .replyToComment('id', token, '123', '55', 'hello', integration)
+      .catch((e) => e);
+    expect(timeoutErr).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(timeoutErr.message).toContain('Check WordPress before retrying');
+
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new TestBadBodyError(
+        'wordpress',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        502
+      );
+    });
+    const err = await provider
+      .replyToComment('id', token, '123', '55', 'hello', integration)
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(err.message).toContain('Check WordPress before retrying');
+    expect(err.status).toBe(502);
+  });
+
+  it('preserves a definitive nested-reply provider rejection unchanged', async () => {
+    const provider = new WordpressProvider();
+    const rejection = new TestBadBodyError(
+      'wordpress',
+      '{"code":"rest_cannot_create"}',
+      '{}',
+      'The connect user has insufficient permissions to create posts',
+      401
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rejection;
+    });
+
+    await expect(
+      provider.replyToComment('id', token, '123', '55', 'hello', integration)
+    ).rejects.toBe(rejection);
+  });
+
+  it('propagates credential parsing errors before issuing a nested-reply request', async () => {
+    const provider = new WordpressProvider();
+    const fetchMock = vi.fn();
+    (provider as any).fetch = fetchMock;
+
+    await expect(
+      provider.replyToComment('id', 'bad-token', '123', '55', 'hello', integration)
+    ).rejects.toThrow('Invalid credentials');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

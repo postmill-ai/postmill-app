@@ -65,7 +65,12 @@ import {
 
 import {
   generatedPosterUrlFromMetadata,
+  storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
+  unresolvedStorageIdentityKey,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 
 const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -1162,12 +1167,113 @@ export class OrgImportService {
         const stage = maps.files.get(source.id)!;
         row.path = stage.path;
         row.fileSize = Number(extraction.manifest.assets[source.id].size);
-        row.storageIdentityKeys = storedFileStorageIdentityKeys(
-          maps.organizationId,
-          stage.path,
-          typeof row.thumbnail === 'string' ? row.thumbnail : null,
-          generatedPosterUrlFromMetadata(row.metadata),
-        );
+        const primaryProviderId =
+          typeof row.storageProviderId === 'string'
+            ? row.storageProviderId
+            : null;
+        const thumbnail =
+          typeof row.thumbnail === 'string' ? row.thumbnail : null;
+        const poster = generatedPosterUrlFromMetadata(row.metadata);
+        const secondaryPaths = [
+          ...new Set([thumbnail, poster].filter((path): path is string => !!path)),
+        ].filter((path) => path !== stage.path);
+        let owners = new Map<string, string | null>();
+        let unresolvedIdentity = false;
+        if (
+          secondaryPaths.length &&
+          typeof this._storage?.resolveStorageConfigIdsForPaths === 'function'
+        ) {
+          try {
+            owners = await this._storage.resolveStorageConfigIdsForPaths(
+              maps.organizationId,
+              secondaryPaths,
+            );
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve secondary storage owners; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
+          }
+        }
+        const entryProvider = (path: string | null | undefined): string | null => {
+          if (!path) return null;
+          if (path === stage.path) return primaryProviderId;
+          return owners.has(path) ? owners.get(path) ?? null : primaryProviderId;
+        };
+        const providerIds = [
+          ...new Set(
+            [stage.path, thumbnail, poster]
+              .filter((path): path is string => typeof path === 'string' && !!path)
+              .map((path) => entryProvider(path))
+              .filter((id): id is string => typeof id === 'string' && !!id),
+          ),
+        ];
+        let metadataMap = new Map<string, StorageConfigIdentityMetadata>();
+        if (
+          !unresolvedIdentity &&
+          providerIds.length &&
+          typeof this._storage?.getStorageIdentityMetadataForConfigs ===
+            'function'
+        ) {
+          try {
+            metadataMap =
+              await this._storage.getStorageIdentityMetadataForConfigs(
+                maps.organizationId,
+                providerIds,
+              );
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve storage identity metadata; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
+          }
+          if (
+            !unresolvedIdentity &&
+            providerIds.some((id) => !metadataMap.has(id))
+          ) {
+            unresolvedIdentity = true;
+          }
+        }
+        if (unresolvedIdentity) {
+          row.storageIdentityKeys = [unresolvedStorageIdentityKey()];
+        } else {
+          const makeOptions = (
+            providerId: string | null,
+          ): StoredStorageObjectIdentityOptions => {
+            const config = providerId ? metadataMap.get(providerId) ?? null : null;
+            return {
+              storageProviderId: providerId,
+              storageConfig: config,
+              ...(providerId
+                ? {
+                    flatKey: storageProviderTypeUsesFlatKey(
+                      config?.type,
+                      providerId,
+                    ),
+                  }
+                : {}),
+            };
+          };
+          const objectOptions = new Map<
+            string,
+            StoredStorageObjectIdentityOptions
+          >();
+          objectOptions.set(stage.path, makeOptions(primaryProviderId));
+          for (const path of secondaryPaths) {
+            objectOptions.set(path, makeOptions(entryProvider(path)));
+          }
+          const identityOptions: StoredStorageIdentityOptions = {
+            ...makeOptions(primaryProviderId),
+            objectOptions,
+          };
+          row.storageIdentityKeys = storedFileStorageIdentityKeys(
+            maps.organizationId,
+            stage.path,
+            thumbnail,
+            poster,
+            identityOptions,
+          );
+        }
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {
         try {
@@ -1255,19 +1361,21 @@ export class OrgImportService {
     // Legacy imported Notifications have recipientScoped=false, so a notification
     // with no read row for the destination owner is visible and unread through
     // the legacy fallback. Every archive member maps to the destination owner:
-    // collapse rows onto that key, prefer a real read/deleted marker over an
-    // unread placeholder, and skip placeholders entirely.
+    // collapse rows onto that key, keep the notification visible if any
+    // recipient kept it live, preserve a tombstone when every recipient deleted
+    // it, prefer a real read/deleted marker over an unread placeholder, and skip
+    // placeholders entirely when they are the only rows.
     const collapsedNotificationReads = new Map<string, {
       id: string;
       notificationId: string | undefined;
       userId: string;
       readAt: Date | undefined;
       deletedAt: Date | undefined;
+      hasLiveRow: boolean;
     }>();
     for (const source of await readOrgDomainRows(extraction, 'notificationRead')) {
       const readAt = source.readAt ? new Date(source.readAt) : undefined;
       const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
-      if (!readAt && !deletedAt) continue;
       const notificationId = maps.ids.Notifications.get(source.notificationId);
       const userId = maps.users.get(source.userId) || maps.ownerId;
       const key = `${notificationId}:${userId}`;
@@ -1279,13 +1387,20 @@ export class OrgImportService {
           userId,
           readAt,
           deletedAt,
+          hasLiveRow: !deletedAt,
         });
         continue;
       }
       if (!existing.readAt && readAt) existing.readAt = readAt;
       if (!existing.deletedAt && deletedAt) existing.deletedAt = deletedAt;
+      if (!deletedAt) existing.hasLiveRow = true;
     }
-    const notificationReads = [...collapsedNotificationReads.values()];
+    const notificationReads = [...collapsedNotificationReads.values()]
+      .filter((row) => row.readAt || row.deletedAt)
+      .map(({ hasLiveRow, ...row }) => ({
+        ...row,
+        deletedAt: hasLiveRow ? undefined : row.deletedAt,
+      }));
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }
