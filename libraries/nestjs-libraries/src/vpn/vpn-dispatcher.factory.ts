@@ -71,7 +71,13 @@ export function resolveSafeVpnDestination(host: string): Promise<string> {
   return new Promise((resolve, reject) => {
     ssrfLookup(host, { all: true } as any, (err, address: any) => {
       if (err) return reject(err);
-      const first = Array.isArray(address) ? address[0]?.address : address;
+      const entries = Array.isArray(address) ? address : [{ address }];
+      // ssrfLookup already validated every entry. Prefer IPv4 when the host is
+      // dual-stack: host DNS order is verbatim, and an IPv4-only VPN proxy
+      // cannot CONNECT/SOCKS to an IPv6 literal.
+      const chosen =
+        entries.find((entry) => net.isIP(entry?.address) === 4) ?? entries[0];
+      const first = chosen?.address;
       if (!first) {
         return reject(new Error(`VPN destination did not resolve: ${host}`));
       }
