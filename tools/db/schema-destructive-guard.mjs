@@ -2119,11 +2119,10 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
   }
 }
 
-// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
+// Undo E'...' escapes: `\'`, `\\`, `''`, simple escapes, octal/hex byte
+// escapes, and Unicode escapes.
 function unescapeE(text) {
-  return text.replace(/\\(.)|''/gs, (match, c) =>
-    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
-  );
+  return unescapeEWithMap(text).code;
 }
 
 // Map from each decoded character of an E-string body back to its offset in the
@@ -2132,19 +2131,59 @@ function unescapeE(text) {
 function unescapeEWithMap(text) {
   let code = '';
   const map = [];
+  const appendChar = (decoded, at) => {
+    for (let unit = 0; unit < decoded.length; unit++) {
+      code += decoded[unit];
+      map.push(at);
+    }
+  };
   for (let i = 0; i < text.length; ) {
     if (text[i] === '\\' && i + 1 < text.length) {
       const c = text[i + 1];
-      code += ({ n: '\n', t: '\t', r: '\r' })[c] ?? c;
-      map.push(i);
+      if (c >= '0' && c <= '7') {
+        let digits = '';
+        let j = i + 1;
+        while (j < text.length && j < i + 4 && text[j] >= '0' && text[j] <= '7') {
+          digits += text[j];
+          j++;
+        }
+        appendChar(String.fromCharCode(parseInt(digits, 8) & 0xff), i);
+        i = j;
+        continue;
+      }
+      if (c === 'x') {
+        let digits = '';
+        let j = i + 2;
+        while (j < text.length && j < i + 4 && /[0-9A-Fa-f]/.test(text[j])) {
+          digits += text[j];
+          j++;
+        }
+        if (digits.length > 0) {
+          appendChar(String.fromCharCode(parseInt(digits, 16)), i);
+          i = j;
+          continue;
+        }
+      }
+      if (c === 'u' || c === 'U') {
+        const length = c === 'u' ? 4 : 8;
+        const digits = text.slice(i + 2, i + 2 + length);
+        if (digits.length === length && /^[0-9A-Fa-f]+$/.test(digits)) {
+          const codePoint = parseInt(digits, 16);
+          if (codePoint <= 0x10ffff) {
+            appendChar(String.fromCodePoint(codePoint), i);
+            i += 2 + length;
+            continue;
+          }
+        }
+      }
+      const decoded = ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' })[c] ?? c;
+      appendChar(decoded, i);
       i += 2;
     } else if (text[i] === "'" && text[i + 1] === "'") {
-      code += "'";
-      map.push(i);
+      appendChar("'", i);
       i += 2;
     } else {
-      code += text[i];
-      map.push(i);
+      appendChar(text[i], i);
       i++;
     }
   }
