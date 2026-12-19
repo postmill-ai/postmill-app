@@ -1385,6 +1385,27 @@ test('recognizes Unicode-escaped quoted schema and function qualifiers on format
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped format qualifiers', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
+  // strings (`$$!$$` and `$q$!$q$`). Consume the whole clause on both function
+  // and schema qualifiers so the qualifier stays call syntax.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $$!$$('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"format\" UESCAPE $$!$$(' TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $q$!$q$('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE $$!$$.format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg_catalog\" UESCAPE $q$!$q$.format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\" UESCAPE $$!$$.format(' TO %I', 'y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 6; line++) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
 test('maps split EXECUTE keywords across expression whitespace to the source line', () => {
   const sql =
     "DO $$\n" +

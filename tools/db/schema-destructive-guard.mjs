@@ -142,6 +142,23 @@ function dollarTagAt(sql, index) {
   return DOLLAR_QUOTE_TAG.exec(sql);
 }
 
+// The offset of the `$tag$` that closes a dollar-quoted body starting at
+// `bodyStart`, or -1 when it is unterminated. A `UESCAPE` clause may itself use
+// the same dollar-quote delimiter (`DO $$ ... UESCAPE $$!$$ ... END $$` in
+// malformed-but-guarded input); skip that clause's literal instead of ending
+// the body at its opening delimiter.
+function dollarQuoteClose(sql, bodyStart, tagText) {
+  let close = sql.indexOf(tagText, bodyStart);
+  while (close !== -1) {
+    const before = sql.slice(Math.max(0, close - 128), close).trimEnd();
+    if (!/(?:^|[^\p{L}\p{N}_$])UESCAPE$/iu.test(before)) return close;
+    close = sql.indexOf(tagText, close + tagText.length);
+    if (close === -1) return -1;
+    close = sql.indexOf(tagText, close + tagText.length);
+  }
+  return -1;
+}
+
 /**
  * Replace the contents of SQL comments and quoted string literals/identifiers
  * with spaces, preserving newlines so findings still report the original line.
@@ -701,6 +718,163 @@ function readQuotedIdentifierName(sql, start, limit) {
   return null;
 }
 
+// Decode PostgreSQL `E'...'` string escapes in `body` (without the enclosing
+// quotes) to its runtime value, used to validate a `UESCAPE` clause.
+function decodeEStringBody(body) {
+  const simpleEscapes = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  let value = '';
+  for (let i = 0; i < body.length; ) {
+    if (body[i] === "'" && body[i + 1] === "'") {
+      value += "'";
+      i += 2;
+      continue;
+    }
+    if (body[i] !== '\\') {
+      value += body[i];
+      i++;
+      continue;
+    }
+    const c = body[i + 1];
+    if (c === undefined) {
+      value += '\\';
+      i++;
+      continue;
+    }
+    if (c === 'x') {
+      const hex = /^[0-9a-fA-F]{1,2}/.exec(body.slice(i + 2));
+      if (hex) {
+        value += String.fromCodePoint(parseInt(hex[0], 16));
+        i += 2 + hex[0].length;
+        continue;
+      }
+    } else if (c === 'u' || c === 'U') {
+      const len = c === 'u' ? 4 : 8;
+      const hex = /^[0-9a-fA-F]+/.exec(body.slice(i + 2));
+      if (hex && hex[0].length >= len) {
+        value += String.fromCodePoint(parseInt(hex[0].slice(0, len), 16));
+        i += 2 + len;
+        continue;
+      }
+    } else if (/[0-7]/.test(c)) {
+      const octal = /^[0-7]{1,3}/.exec(body.slice(i + 1))[0];
+      value += String.fromCodePoint(parseInt(octal, 8));
+      i += 1 + octal.length;
+      continue;
+    }
+    value += simpleEscapes[c] ?? c;
+    i += 2;
+  }
+  return value;
+}
+
+// Read a PostgreSQL string constant (Sconst) starting at `start` — `'...'`,
+// `E'...'`, `U&'...'` or a dollar-quoted `$$...$$`/`$tag$...$tag$` — returning
+// its decoded value and the offset just past the token, or null when it is not
+// closed within `limit`.
+function readStringConstant(sql, start, limit) {
+  const char = sql[start];
+  const next = sql[start + 1];
+  if (char === "'" || (/[Ee]/.test(char ?? '') && next === "'")) {
+    const escapes = char !== "'";
+    const bodyStart = start + (escapes ? 2 : 1);
+    let j = bodyStart;
+    let closed = false;
+    while (j < limit) {
+      if (escapes && sql[j] === '\\') {
+        j += 2;
+      } else if (sql[j] === "'") {
+        if (j + 1 < limit && sql[j + 1] === "'") {
+          j += 2;
+        } else {
+          j++;
+          closed = true;
+          break;
+        }
+      } else {
+        j++;
+      }
+    }
+    if (!closed) return null;
+    const body = sql.slice(bodyStart, j - 1);
+    const value = escapes ? decodeEStringBody(body) : body.replaceAll("''", "'");
+    return { value, end: j };
+  }
+  if (
+    (char === 'U' || char === 'u') &&
+    next === '&' &&
+    sql[start + 2] === "'"
+  ) {
+    let raw = '';
+    let j = start + 3;
+    let closed = false;
+    while (j < limit) {
+      if (sql[j] === "'") {
+        if (j + 1 < limit && sql[j + 1] === "'") {
+          raw += "'";
+          j += 2;
+        } else {
+          j++;
+          closed = true;
+          break;
+        }
+      } else {
+        raw += sql[j];
+        j++;
+      }
+    }
+    if (!closed) return null;
+    return { value: decodeUnicodeIdentifierBody(raw, '\\'), end: j };
+  }
+  const tag = dollarTagAt(sql, start);
+  if (tag) {
+    const close = sql.indexOf(tag[0], start + tag[0].length);
+    if (close === -1 || close + tag[0].length > limit) return null;
+    return {
+      value: sql.slice(start + tag[0].length, close),
+      end: close + tag[0].length,
+    };
+  }
+  return null;
+}
+
+// Decode a Unicode-escaped quoted identifier/string body (`U&"..."`/`U&'...'`)
+// with `escapeChar` (backslash by default, or a custom `UESCAPE` character).
+function decodeUnicodeIdentifierBody(raw, escapeChar) {
+  let name = '';
+  for (let k = 0; k < raw.length; ) {
+    if (raw[k] === escapeChar) {
+      if (raw[k + 1] === escapeChar) {
+        name += escapeChar;
+        k += 2;
+        continue;
+      }
+      const hexLen = raw[k + 1] === '+' ? 6 : 4;
+      const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
+      const hex = raw.slice(hexStart, hexStart + hexLen);
+      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+        const codePoint = parseInt(hex, 16);
+        if (codePoint <= 0x10ffff) {
+          name += String.fromCodePoint(codePoint);
+          k = hexStart + hexLen;
+          continue;
+        }
+      }
+    }
+    name += raw[k];
+    k++;
+  }
+  return name;
+}
+
+// PostgreSQL requires a `UESCAPE` value to be a single character other than a
+// hexadecimal digit, `+`, a quote, or whitespace.
+function isValidUescapeCharacter(value) {
+  return (
+    Array.from(value).length === 1 &&
+    !/[0-9a-fA-F+'"\s]/u.test(value)
+  );
+}
+
 // Read a PostgreSQL Unicode-escaped quoted identifier `U&"..."` (with an
 // optional `UESCAPE '...'` clause) starting at `start`, decoding its escapes
 // for comparison with function names. Returns { name, end } or null when the
@@ -738,69 +912,18 @@ function readUnicodeQuotedIdentifierName(sql, start, limit) {
   if (at < limit) {
     const word = IDENTIFIER_WORD.exec(sql.slice(at, Math.min(limit, at + 128)));
     if (word && word[0].toUpperCase() === 'UESCAPE') {
-      let quote = skipWhitespaceAndComments(sql, at + word[0].length);
-      let escapes = false;
-      if (
-        quote < limit &&
-        /[Ee]/.test(sql[quote] ?? '') &&
-        quote + 1 < limit &&
-        sql[quote + 1] === "'"
-      ) {
-        escapes = true;
-        quote++;
-      }
-      if (quote < limit && sql[quote] === "'") {
-        let j = quote + 1;
-        let token = '';
-        while (j < limit) {
-          if (escapes && sql[j] === '\\') {
-            token += sql[j + 1] ?? '';
-            j += 2;
-          } else if (sql[j] === "'") {
-            if (j + 1 < limit && sql[j + 1] === "'") {
-              token += "'";
-              j += 2;
-            } else {
-              j++;
-              break;
-            }
-          } else {
-            token += sql[j];
-            j++;
-          }
-        }
-        if (token.length === 1) {
-          escapeChar = token;
-          i = j;
+      const quote = skipWhitespaceAndComments(sql, at + word[0].length);
+      if (quote < limit) {
+        const constant = readStringConstant(sql, quote, limit);
+        if (constant && isValidUescapeCharacter(constant.value)) {
+          escapeChar = constant.value;
+          i = constant.end;
         }
       }
     }
   }
 
-  let name = '';
-  for (let k = 0; k < raw.length; ) {
-    if (raw[k] === escapeChar) {
-      if (raw[k + 1] === escapeChar) {
-        name += escapeChar;
-        k += 2;
-        continue;
-      }
-      const hexLen = raw[k + 1] === '+' ? 6 : 4;
-      const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
-      const hex = raw.slice(hexStart, hexStart + hexLen);
-      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
-        const codePoint = parseInt(hex, 16);
-        if (codePoint <= 0x10ffff) {
-          name += String.fromCodePoint(codePoint);
-          k = hexStart + hexLen;
-          continue;
-        }
-      }
-    }
-    name += raw[k];
-    k++;
-  }
-  return { name, end: i };
+  return { name: decodeUnicodeIdentifierBody(raw, escapeChar), end: i };
 }
 
 // Parse a possibly schema-qualified function name starting at `start`, where
@@ -1521,7 +1644,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
     const tag = dollarTagAt(sql, i);
     if (tag) {
       const bodyStart = i + tag[0].length;
-      const close = sql.indexOf(tag[0], bodyStart);
+      const close = dollarQuoteClose(sql, bodyStart, tag[0]);
       const bodyEnd = close === -1 ? sql.length : close;
       const endExclusive = close === -1 ? sql.length : close + tag[0].length;
       if (opensCodeBody(chars, i)) {
