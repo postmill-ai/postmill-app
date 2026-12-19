@@ -100,7 +100,12 @@ export class TelemetryService {
     if (this._obsLogger !== null) return this._obsLogger || null;
     try {
       const { createLogger } = await import('@reaatech/a2a-reference-observability');
-      this._obsLogger = createLogger({ name: 'postmill-ai' } as any);
+      // LoggerOptions in @reaatech/a2a-reference-observability 0.2.1 is
+      // `{ name?, level?, correlationId?, transport? }`. Its recursive redaction
+      // only replaces structured fields whose normalized key is a credential
+      // name; logGenAi's fields (domain, providerId, version, ok, latencyMs,
+      // costUsd, error) do not match, so none are dropped.
+      this._obsLogger = createLogger({ name: 'postmill-ai' });
     } catch (err) {
       this._logger.warn(`a2a-reference-observability unavailable: ${(err as Error).message}`);
       this._obsLogger = false;

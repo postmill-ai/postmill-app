@@ -109,7 +109,7 @@ describe('FilesController — writes into an unmounted provider folder', () => {
     expect(adapter.uploadFile).not.toHaveBeenCalled();
   });
 
-  it('preserves the actionable 400 for a content-pack import into an owned unmounted folder', async () => {
+  it('rejects a content-pack import into an unmounted folder without minting a provider download', async () => {
     const importContentPackAsset = vi.fn().mockResolvedValue({
       url: 'https://cdn.r2.example.com/licensed.jpg',
       capability: 'photos',
@@ -138,12 +138,7 @@ describe('FilesController — writes into an unmounted provider folder', () => {
       status: 400,
       message: expect.stringContaining('unmounted'),
     });
-    expect(importContentPackAsset).toHaveBeenCalledWith(
-      'org-1',
-      'magnific',
-      'asset-123',
-      'photo',
-    );
+    expect(importContentPackAsset).not.toHaveBeenCalled();
     expect(adapter.uploadFile).not.toHaveBeenCalled();
   });
 });
