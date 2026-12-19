@@ -654,7 +654,7 @@ function applyTempTableEvents(
 function decodeCodeBody(sql, body) {
   const text = sql.slice(body.start, body.end);
   if (!body.stringLiteral) return text;
-  return body.escapes ? unescapeE(text) : text.replaceAll("''", "'");
+  return decodeStringBodyWithMap(text, body).code;
 }
 
 // Find the `END` that closes a SQL-standard `BEGIN ATOMIC` body starting at
@@ -1226,8 +1226,13 @@ function readExecuteExpression(
       }
     }
   };
-  const appendDecoded = (text, base, escapes) => {
-    const decoded = escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+  const appendDecoded = (text, base, escapeKind, escapeChar = '\\') => {
+    const decoded =
+      escapeKind === 'e'
+        ? decodeEWithMap(text)
+        : escapeKind === 'unicode'
+          ? decodeUnicodeEscapesWithMap(text, escapeChar)
+          : decodeDoubledQuotesWithMap(text);
     appendContent(decoded.code, (k) => base + decoded.map[k]);
   };
   const emitPlaceholder = (sourceIndex) => {
@@ -1272,10 +1277,34 @@ function readExecuteExpression(
       }
       continue;
     }
+    if (
+      (char === 'E' || char === 'e') &&
+      next === "'" &&
+      !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')
+    ) {
+      flush();
+      i += 1;
+      continue;
+    }
+    if (
+      (char === 'U' || char === 'u') &&
+      next === '&' &&
+      sql[i + 2] === "'" &&
+      !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')
+    ) {
+      flush();
+      i += 2;
+      continue;
+    }
     if (char === "'") {
       flush();
+      const previous = sql[i - 1] ?? '';
       const escapes =
-        /[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '');
+        /[Ee]/.test(previous) && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '');
+      const unicodeEscapes =
+        previous === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '');
       let j = i + 1;
       while (j < limit) {
         if (escapes && sql[j] === '\\') j += 2;
@@ -1283,8 +1312,22 @@ function readExecuteExpression(
         else if (sql[j] === "'") break;
         else j++;
       }
-      appendDecoded(sql.slice(i + 1, Math.min(j, limit)), i + 1, escapes);
-      i = Math.min(j + 1, limit);
+      let escapeChar = '\\';
+      let clauseEnd = Math.min(j + 1, limit);
+      if (unicodeEscapes && j < limit) {
+        const clause = unicodeEscapeClauseAfter(sql, j + 1);
+        if (clause && clause.end <= limit) {
+          escapeChar = clause.escapeChar;
+          clauseEnd = clause.end;
+        }
+      }
+      appendDecoded(
+        sql.slice(i + 1, Math.min(j, limit)),
+        i + 1,
+        escapes ? 'e' : unicodeEscapes ? 'unicode' : 'plain',
+        escapeChar
+      );
+      i = clauseEnd;
       continue;
     }
     const tag = dollarTagAt(sql, i);
@@ -1704,6 +1747,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
     }
     if (char === "'") {
       let escapes = false;
+      let unicodeEscapes = false;
       let prefixStart = i;
       if (/[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')) {
         escapes = true;
@@ -1713,6 +1757,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '')
       ) {
+        unicodeEscapes = true;
         prefixStart = i - 2;
       }
 
@@ -1729,15 +1774,32 @@ function maskForRenameScan(sql, inCodeBody = false) {
         }
       }
       const bodyEnd = Math.min(j, sql.length);
-      if (opensCodeBody(chars, prefixStart)) {
-        bodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
-      } else if (inCodeBody) {
-        dataBodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
+      let escapeCharacter = '\\';
+      let clauseEnd = bodyEnd + 1;
+      if (unicodeEscapes && j < sql.length) {
+        const clause = unicodeEscapeClauseAfter(sql, j + 1);
+        if (clause) {
+          escapeCharacter = clause.escapeChar;
+          clauseEnd = clause.end;
+        }
       }
-      for (let k = prefixStart; k <= bodyEnd && k < sql.length; k++) {
+      const body = {
+        start: i + 1,
+        end: bodyEnd,
+        stringLiteral: true,
+        escapes,
+        unicodeEscapes,
+        escapeCharacter,
+      };
+      if (opensCodeBody(chars, prefixStart)) {
+        bodies.push(body);
+      } else if (inCodeBody) {
+        dataBodies.push(body);
+      }
+      for (let k = prefixStart; k < clauseEnd && k < sql.length; k++) {
         if (sql[k] !== '\n') chars[k] = ' ';
       }
-      i = bodyEnd + 1;
+      i = clauseEnd;
       if (inCodeBody) {
         atStatementStart = false;
         previousWord = '';
@@ -1886,10 +1948,10 @@ function collectRenameFindings(code, lineOf, inCodeBody = false) {
     let bodyCode = text;
     let offsetMap = null;
     if (body.stringLiteral) {
-      // `E'...'` escapes and doubled quotes change the text length; keep the map
-      // from each decoded character back to its source offset so the reported
-      // line still matches the original one-line statement.
-      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      // `E'...'` and `U&'...'` escapes and doubled quotes change the text
+      // length; keep the map from each decoded character back to its source
+      // offset so the reported line still matches the original statement.
+      const decoded = decodeStringBodyWithMap(text, body);
       bodyCode = decoded.code;
       offsetMap = decoded.map;
     }
@@ -1989,7 +2051,7 @@ function collectDropFindings(
     let bodyCode = text;
     let offsetMap = null;
     if (body.stringLiteral) {
-      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      const decoded = decodeStringBodyWithMap(text, body);
       bodyCode = decoded.code;
       offsetMap = decoded.map;
     }
@@ -2175,45 +2237,202 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
 
     const text = sql.slice(body.start, body.end);
     const code = body.stringLiteral
-      ? body.escapes
-        ? unescapeE(text)
-        : text.replaceAll("''", "'")
+      ? decodeStringBodyWithMap(text, body).code
       : text;
     if (code.length === 0) continue;
     findClauseFindings(code, findings, true);
   }
 }
 
-// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
-function unescapeE(text) {
-  return text.replace(/\\(.)|''/gs, (match, c) =>
-    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
-  );
+// Read an optional `UESCAPE 'c'` clause following a U&'...' literal starting at
+// `afterQuote`, returning the escape character and the offset after the clause.
+function unicodeEscapeClauseAfter(sql, afterQuote) {
+  let i = skipWhitespaceAndComments(sql, afterQuote);
+  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16));
+  if (!word || word[0].toUpperCase() !== 'UESCAPE') return null;
+  i = skipWhitespaceAndComments(sql, i + word[0].length);
+  if (sql[i] !== "'") return null;
+  if (sql[i + 1] === "'" && sql[i + 2] === "'") return null;
+  const cp = sql.codePointAt(i + 1);
+  if (cp === undefined) return null;
+  const escapeChar = String.fromCodePoint(cp);
+  const charEnd = i + 1 + escapeChar.length;
+  if (sql[charEnd] !== "'") return null;
+  return { escapeChar, end: charEnd + 1 };
 }
 
-// Map from each decoded character of an E-string body back to its offset in the
-// source body, so a `\n` escape that decodes to a real newline does not shift the
-// line reported for a finding.
-function unescapeEWithMap(text) {
+// Decode a PostgreSQL E'...' string body. Returns the decoded text plus a map
+// from each decoded UTF-16 code unit back to its source offset, so a `\n` or
+// `\u0020` escape does not shift the line reported for a finding.
+function decodeEWithMap(text) {
   let code = '';
   const map = [];
-  for (let i = 0; i < text.length; ) {
-    if (text[i] === '\\' && i + 1 < text.length) {
-      const c = text[i + 1];
-      code += ({ n: '\n', t: '\t', r: '\r' })[c] ?? c;
-      map.push(i);
-      i += 2;
-    } else if (text[i] === "'" && text[i + 1] === "'") {
-      code += "'";
-      map.push(i);
-      i += 2;
-    } else {
-      code += text[i];
-      map.push(i);
-      i++;
+  const append = (value, sourceIndex) => {
+    for (let k = 0; k < value.length; k++) {
+      code += value[k];
+      map.push(sourceIndex);
     }
+  };
+  const simple = {
+    b: '\b',
+    f: '\f',
+    n: '\n',
+    r: '\r',
+    t: '\t',
+    v: '\v',
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i];
+    if (char === "'" && text[i + 1] === "'") {
+      append("'", i);
+      i += 2;
+      continue;
+    }
+    if (char !== '\\' || i + 1 >= text.length) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === '\n') {
+      // Backslash-newline is a line continuation.
+      i += 2;
+      continue;
+    }
+    if (next === '\r') {
+      i += text[i + 2] === '\n' ? 3 : 2;
+      continue;
+    }
+    if (Object.hasOwn(simple, next)) {
+      append(simple[next], i);
+      i += 2;
+      continue;
+    }
+    if (next === 'x') {
+      let j = i + 2;
+      let hex = '';
+      while (j < text.length && hex.length < 2 && /[0-9A-Fa-f]/.test(text[j])) {
+        hex += text[j];
+        j++;
+      }
+      if (hex.length > 0) {
+        append(String.fromCharCode(parseInt(hex, 16)), i);
+        i = j;
+        continue;
+      }
+      append('x', i);
+      i += 2;
+      continue;
+    }
+    if (/[0-7]/.test(next)) {
+      let j = i + 1;
+      let octal = '';
+      while (j < text.length && octal.length < 3 && /[0-7]/.test(text[j])) {
+        octal += text[j];
+        j++;
+      }
+      append(String.fromCharCode(parseInt(octal, 8) & 0xff), i);
+      i = j;
+      continue;
+    }
+    if (next === 'u' || next === 'U') {
+      const digits = next === 'u' ? 4 : 8;
+      const hex = text.slice(i + 2, i + 2 + digits);
+      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          append(String.fromCodePoint(cp), i);
+          i += 2 + digits;
+          continue;
+        }
+      }
+      append(next, i);
+      i += 2;
+      continue;
+    }
+    append(next, i);
+    i += 2;
   }
   return { code, map };
+}
+
+// Decode a PostgreSQL U&'...' string body (default escape character `\`):
+// `\\` for the escape character itself, `\XXXX` or `\+XXXXXX` Unicode escapes,
+// and doubled quotes. Returns the same `{ code, map }` shape as decodeEWithMap.
+function decodeUnicodeEscapesWithMap(text, escapeChar = '\\') {
+  let code = '';
+  const map = [];
+  const append = (value, sourceIndex) => {
+    for (let k = 0; k < value.length; k++) {
+      code += value[k];
+      map.push(sourceIndex);
+    }
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i];
+    if (char === "'" && text[i + 1] === "'") {
+      append("'", i);
+      i += 2;
+      continue;
+    }
+    if (char !== escapeChar) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    if (i + 1 >= text.length) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === escapeChar) {
+      append(escapeChar, i);
+      i += 2;
+      continue;
+    }
+    let digits = 0;
+    let start = i + 1;
+    if (next === '+') {
+      digits = 6;
+      start = i + 2;
+    } else if (/[0-9A-Fa-f]/.test(next)) {
+      digits = 4;
+    }
+    if (digits > 0) {
+      const hex = text.slice(start, start + digits);
+      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          append(String.fromCodePoint(cp), i);
+          i = start + digits;
+          continue;
+        }
+      }
+    }
+    // Not a valid escape sequence; keep the escape character so no text hides.
+    append(char, i);
+    i++;
+  }
+  return { code, map };
+}
+
+// Decode any string-literal body collected by maskForRenameScan according to its
+// PostgreSQL escape kind (E-string, U& Unicode string, or ordinary string).
+function decodeStringBodyWithMap(text, body) {
+  if (body.escapes) return decodeEWithMap(text);
+  if (body.unicodeEscapes) {
+    return decodeUnicodeEscapesWithMap(text, body.escapeCharacter ?? '\\');
+  }
+  return decodeDoubledQuotesWithMap(text);
+}
+
+function unescapeE(text) {
+  return decodeEWithMap(text).code;
+}
+
+function unescapeEWithMap(text) {
+  return decodeEWithMap(text);
 }
 
 function decodeDoubledQuotesWithMap(text) {

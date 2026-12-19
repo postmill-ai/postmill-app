@@ -869,6 +869,80 @@ test('consumes temporary tables dropped by dynamic DROP TABLE inside DO', () => 
   }
 });
 
+test('decodes E-string escapes in DO bodies so dynamic drops consume temporary tables', () => {
+  const variants = [
+    String.raw`DO E'BEGIN EXECUTE \'DROP\x20TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\040TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\u0020TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\U00000020TABLE gone\'; END';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const uncalled = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO E'BEGIN EXECUTE \'DROP\040TABLE gone\'; END';` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(uncalled.status, 1, uncalled.stderr);
+  assert.match(uncalled.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const untouched = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO E'BEGIN NULL; END';\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(untouched.status, 0, untouched.stderr);
+  assert.match(untouched.stdout, /no destructive statements found/);
+});
+
+test('decodes E-string escapes in DO bodies so dynamic DISCARD clears temporary tables', () => {
+  const variants = [
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\040TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\u0020TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\U00000020TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20TEMPORARY\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20ALL\'; END';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('decodes U& Unicode escape string bodies and UESCAPE clauses in DO blocks', () => {
+  const variants = [
+    String.raw`DO U&'BEGIN EXECUTE ''DROP\0020TABLE gone''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP\+000020TABLE gone''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE '!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD\0020TEMP''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD\+000020TEMP''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE '!';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +
