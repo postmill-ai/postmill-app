@@ -1,9 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 
+const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => fetchMock,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -55,11 +57,68 @@ const setErrorState = (error: string, budgetExceeded: boolean) => {
 
 beforeEach(() => {
   useReplicateStore.getState().reset();
+  fetchMock.mockReset();
 });
+
+const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+const wrap = (ui: React.ReactElement) =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>{ui}</SWRConfig>
+  );
 
 afterEach(() => {
   cleanup();
   useReplicateStore.getState().reset();
+});
+
+
+describe('ResultPanel completed transcript loading', () => {
+  const setRunningJob = (category: string, jobId: string) => {
+    useReplicateStore.setState({
+      selectedModel: MODEL,
+      selectedCategory: category,
+      runState: 'running',
+      result: { kind: 'text', urls: [], jobId },
+      error: null,
+      budgetExceeded: false,
+    });
+  };
+
+  it('KAN-2579: shows an error and retry when a completed transcript could not be loaded', async () => {
+    fetchMock.mockResolvedValue(
+      ok({
+        status: 'completed',
+        result: { kind: 'text', urls: [] },
+        error: 'Transcript could not be loaded. Please try again.',
+      })
+    );
+    setRunningJob('stt', 'job-stt-error');
+
+    wrap(<ResultPanel medium="audio" />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Transcript could not be loaded. Please try again.')).toBeTruthy()
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+  });
+
+  it('KAN-2579: renders a genuinely empty transcript instead of a blank success result', async () => {
+    fetchMock.mockResolvedValue(
+      ok({
+        status: 'completed',
+        result: { kind: 'text', urls: [], text: '' },
+        error: null,
+      })
+    );
+    setRunningJob('stt', 'job-stt-empty');
+
+    wrap(<ResultPanel medium="audio" />);
+
+    expect(await screen.findByText('No speech was detected.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
+  });
 });
 
 describe('ResultPanel budget refusal', () => {

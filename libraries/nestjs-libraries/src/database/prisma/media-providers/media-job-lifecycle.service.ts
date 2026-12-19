@@ -1436,7 +1436,11 @@ export class MediaJobLifecycleService {
       );
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
-        reverseSpend: false,
+        // A paid STT transcript that could not be stored (e.g. a storage quota
+        // refusal racing the admission gate) was never delivered, so refund its
+        // charge instead of keeping it. Other artifact failures keep the charge
+        // because the provider completed the work and the caller may retry.
+        reverseSpend: current.operation === 'stt',
       });
       return 'failed';
     }

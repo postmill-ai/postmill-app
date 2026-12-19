@@ -734,19 +734,51 @@ describe('ReplicateRunnerService', () => {
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });
 
-    it('KAN-2579: releases the reservation when the provider fails an STT prediction', async () => {
-      mockSafeFetch.mockResolvedValue(
-        jsonResponse({ id: 'pred-stt', status: 'failed', error: 'bad audio' }),
-      );
+    it.each([
+      ['failed', 'bad audio', 'bad audio'],
+      ['canceled', undefined, 'Transcription failed'],
+    ])(
+      'KAN-2579: returns the structured provider failure for a %s STT prediction',
+      async (status, providerError, expectedError) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({
+            id: 'pred-stt',
+            status,
+            ...(providerError ? { error: providerError } : {}),
+          }),
+        );
 
-      await expect(
-        runner.runSync('org1', 'user-1', {
+        const result = await runner.runSync('org1', 'user-1', {
           modelId: 'openai/whisper',
           input: { audio: 'https://example.com/a.mp3' },
           operation: 'stt',
-        }),
-      ).rejects.toThrow('bad audio');
+        });
 
+        expect(result).toEqual({
+          status: 'error',
+          kind: 'text',
+          error: expectedError,
+        });
+        expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+        expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
+
+    it('KAN-2579: returns a structured error when a nonterminal STT response has no prediction id', async () => {
+      mockSafeFetch.mockResolvedValue(jsonResponse({ status: 'processing' }));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'error',
+        kind: 'text',
+        error: 'Replicate returned no prediction id',
+      });
       expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
       expect(mockBudget.recordSpend).not.toHaveBeenCalled();
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
@@ -1629,6 +1661,63 @@ describe('ReplicateRunnerService', () => {
         },
         error: null,
       });
+    });
+
+    it('KAN-2579: surfaces an explicit error when a completed STT transcript file is missing', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue(null);
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(result.status).toBe('completed');
+      expect(result.result).toEqual({
+        kind: 'text',
+        urls: [],
+        text: undefined,
+        fileId: null,
+        fileType: null,
+        metadata: null,
+      });
+      expect(result.error).toBe('Transcript could not be loaded. Please try again.');
+    });
+
+    it('KAN-2579: surfaces an explicit error when reading a completed STT transcript fails', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue({
+        id: 'file-t',
+        type: 'document',
+        path: '/uploads/org1/transcript.txt',
+        folderId: 'folder-docs',
+        storageProviderId: null,
+        metadata: { mime: 'text/plain' },
+      });
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockRejectedValue(new Error('storage unavailable')),
+        },
+        configId: null,
+      });
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(result.status).toBe('completed');
+      expect(result.result?.kind).toBe('text');
+      expect(result.result?.text).toBeUndefined();
+      expect(result.error).toBe('Transcript could not be loaded. Please try again.');
     });
   });
 

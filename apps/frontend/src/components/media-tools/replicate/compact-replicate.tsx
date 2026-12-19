@@ -132,6 +132,25 @@ export const CompactReplicate: FC<{
   // Identifies the current run so a late response from a superseded run can
   // never write its result over a newer selection (KAN-1716 review).
   const runTokenRef = useRef(0);
+  const handledJobRef = useRef<string | null>(null);
+  // Captures the selection that started a polled job so its completion can be
+  // ignored if the shared store selection changes while it is pending.
+  const pendingJobRef = useRef<{
+    jobId: string;
+    runToken: number;
+    category: string;
+    modelId: string;
+  } | null>(null);
+  const isCurrentJobSelection = useCallback((jobIdToCheck: string) => {
+    const pending = pendingJobRef.current;
+    if (!pending || pending.jobId !== jobIdToCheck) return false;
+    const current = useReplicateStore.getState();
+    return (
+      runTokenRef.current === pending.runToken &&
+      current.selectedCategory === pending.category &&
+      current.selectedModel?.id === pending.modelId
+    );
+  }, []);
   const [budgetExceeded, setBudgetExceeded] = useState(false);
   const fail = useCallback(
     (message: string, budget = false) => {
@@ -144,9 +163,21 @@ export const CompactReplicate: FC<{
 
   // A transcript belongs to one model/category run — clear it when either
   // changes so a stale result can't be mistaken for the current selection.
+  // A pending job started for the old selection is cancelled/ignored too.
   useEffect(() => {
     setTranscript(null);
-  }, [selectedCategory, selectedModel?.id]);
+    const pending = pendingJobRef.current;
+    if (
+      pending &&
+      (pending.category !== selectedCategory || pending.modelId !== selectedModel?.id)
+    ) {
+      pendingJobRef.current = null;
+      if (jobId === pending.jobId) {
+        handledJobRef.current = jobId;
+        setJobId(null);
+      }
+    }
+  }, [selectedCategory, selectedModel?.id, jobId]);
 
   const schema = selectedModel?.inputSchema as InputSchema | null | undefined;
   const sharedReferences = useMemo(
@@ -219,7 +250,6 @@ export const CompactReplicate: FC<{
 
   // Async runs poll the shared job endpoint to completion.
   const { data: jobData } = useReplicateJobPoll(jobId);
-  const handledJobRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jobId) return;
     // Bound the poll: without it a wedged job spins the dialog forever. 20 min
@@ -241,31 +271,49 @@ export const CompactReplicate: FC<{
   }, [jobId, fail, t]);
   useEffect(() => {
     if (!jobId || !jobData || handledJobRef.current === jobId) return;
-    if (
-      jobData.status === 'completed' &&
-      jobData.result &&
-      (jobData.result.kind === 'text' || typeof jobData.result.text === 'string')
-    ) {
-      // A slow STT run completes asynchronously with inline transcript text.
+    if (jobData.status === 'completed') {
+      const result = jobData.result;
+      const isTextResult =
+        !!result &&
+        (result.kind === 'text' || typeof result.text === 'string');
       handledJobRef.current = jobId;
       setJobId(null);
-      setTranscript(jobData.result.text ?? '');
-    } else if (jobData.status === 'completed' && jobData.result?.urls?.[0]) {
-      handledJobRef.current = jobId;
-      setJobId(null);
-      onGenerated({
-        operation,
-        artifactUrl: jobData.result.urls[0],
-        fileId: jobData.result.fileId ?? '',
-        fileType: jobData.result.fileType,
-        metadata: jobData.result.metadata,
-      });
+      if (!isCurrentJobSelection(jobId)) return;
+      if (jobData.error || (isTextResult && typeof result?.text !== 'string')) {
+        // A missing/unreadable transcript must not render as an empty one
+        // ("No speech was detected"); surface the failure with a retry path.
+        fail(
+          jobData.error
+            ? presentJobError(t, jobData.error).message
+            : t(
+                'transcript_unavailable',
+                'Transcript could not be loaded. Please try again.'
+              )
+        );
+        return;
+      }
+      if (isTextResult) {
+        // A slow STT run completes asynchronously with inline transcript text.
+        // An empty string is a genuine empty transcript and renders as such.
+        setTranscript(result!.text!);
+        return;
+      }
+      if (result?.urls?.[0]) {
+        onGenerated({
+          operation,
+          artifactUrl: result.urls[0],
+          fileId: result.fileId ?? '',
+          fileType: result.fileType,
+          metadata: result.metadata,
+        });
+      }
     } else if (jobData.status === 'failed') {
       handledJobRef.current = jobId;
       setJobId(null);
+      if (!isCurrentJobSelection(jobId)) return;
       fail(presentJobError(t, jobData.error).message);
     }
-  }, [jobData, jobId, operation, onGenerated, fail, t]);
+  }, [jobData, jobId, operation, onGenerated, fail, t, isCurrentJobSelection]);
 
   const onGenerate = useCallback(async () => {
     if (submitDisabled || !selectedModel || !categoryDef) return;
@@ -364,6 +412,12 @@ export const CompactReplicate: FC<{
         });
       } else if (data.jobId) {
         // Async (or a sync run that timed out server-side): poll to completion.
+        pendingJobRef.current = {
+          jobId: data.jobId,
+          runToken,
+          category: startedCategory,
+          modelId: startedModelId,
+        };
         setJobId(data.jobId);
       } else {
         throw new Error(presentJobError(t, data.error).message);

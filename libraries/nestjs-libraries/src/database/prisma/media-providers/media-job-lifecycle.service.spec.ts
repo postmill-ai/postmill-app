@@ -4021,6 +4021,36 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
+    it('KAN-2579: reverses the charge when a paid STT transcript cannot be stored', async () => {
+      const { service, job, jobs, storageService, budget, storageAdapter, mediaRepository } =
+        bufferCtx({ operation: 'stt' });
+      storageService.assertWithinQuota.mockRejectedValue(
+        new HttpException('Hosted storage limit reached.', 402),
+      );
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('hello world', 'utf-8'),
+        'text/plain',
+        { provider: 'replicate', source: 'stt', mime: 'text/plain' },
+        undefined,
+        job.folderId,
+      );
+
+      expect(ok).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('Hosted storage limit reached.');
+      expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+      expect(budget.creditSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          chargeId: 'media-charge-job-1',
+          idempotencyKey: 'media-refund-job-1',
+        }),
+      );
+    });
+
     it('fails the job and reports failure when storage throws', async () => {
       const { service, job, jobs, mediaRepository } = bufferCtx();
       mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('disk full'));

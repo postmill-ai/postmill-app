@@ -704,11 +704,22 @@ export class ReplicateRunnerService {
           }
 
           if (pred.status === 'failed' || pred.status === 'canceled') {
-            throw new Error(pred.error || 'Transcription failed');
+            // Preserve the structured sync error contract: routine provider
+            // rejections must reach the studio without becoming a 500/Sentry
+            // exception, and the finally block releases the reservation.
+            return {
+              status: 'error',
+              kind: 'text',
+              error: pred.error || 'Transcription failed',
+            };
           }
 
           if (!pred.id) {
-            throw new Error('Replicate returned no prediction id');
+            return {
+              status: 'error',
+              kind: 'text',
+              error: 'Replicate returned no prediction id',
+            };
           }
 
           const job = await persistPending(pred, 'stt');
@@ -940,9 +951,27 @@ export class ReplicateRunnerService {
       job.status === 'completed' && job.artifactUrl && !isText
         ? [job.artifactUrl]
         : [];
-    const file = job.status === 'completed' && job.artifactUrl
-      ? await this._fileService.getFileByPath(orgId, job.artifactUrl).catch(() => null)
-      : null;
+    let file: Awaited<ReturnType<typeof this._fileService.getFileByPath>> = null;
+    let transcriptError: string | null = null;
+    if (job.status === 'completed' && job.artifactUrl) {
+      try {
+        file = await this._fileService.getFileByPath(orgId, job.artifactUrl);
+      } catch (err) {
+        if (isText) {
+          this._logger.warn(
+            `Replicate transcript file lookup failed job=${job.id}: ${redactErrorForTelemetry(err, 500)}`,
+          );
+          transcriptError = 'Transcript could not be loaded. Please try again.';
+        }
+      }
+      if (isText && !file && !transcriptError) {
+        this._logger.warn(`Replicate transcript file is missing job=${job.id}`);
+        transcriptError = 'Transcript could not be loaded. Please try again.';
+      }
+    } else if (isText && job.status === 'completed') {
+      this._logger.warn(`Replicate transcript job has no stored file job=${job.id}`);
+      transcriptError = 'Transcript could not be loaded. Please try again.';
+    }
     const metadata = presentMediaMetadata(file?.metadata);
     let text: string | undefined;
     let segments: Array<{ text: string; start?: number; end?: number }> | undefined;
@@ -962,6 +991,7 @@ export class ReplicateRunnerService {
         this._logger.warn(
           `Replicate transcript read failed job=${job.id}: ${redactErrorForTelemetry(err, 500)}`,
         );
+        transcriptError = 'Transcript could not be loaded. Please try again.';
       }
     }
 
@@ -977,7 +1007,7 @@ export class ReplicateRunnerService {
             metadata,
           }
         : null,
-      error: job.error ?? null,
+      error: job.error ?? transcriptError,
     };
   }
 

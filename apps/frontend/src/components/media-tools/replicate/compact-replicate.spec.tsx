@@ -299,6 +299,100 @@ describe('CompactReplicate', () => {
     expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
   });
 
+  it('KAN-2579: ignores a timed-out STT transcript when the selection changed while pending', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    let resolveJob!: (value: Response) => void;
+    const jobResponse = new Promise<Response>((resolve) => {
+      resolveJob = resolve;
+    });
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(MODEL_DETAIL));
+      if (url.includes('/media/replicate/run/sync')) return Promise.resolve(ok(syncPayload));
+      if (url.includes('/media/replicate/jobs/')) return jobResponse;
+      return Promise.resolve(ok({}));
+    });
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1));
+
+    // Selection changes while the server job is still pending.
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        ...MODEL_DETAIL,
+        id: 'other/transcriber',
+        name: 'Other transcriber',
+      });
+    });
+    await waitFor(() =>
+      expect(useReplicateStore.getState().selectedModel?.id).toBe('other/transcriber')
+    );
+
+    await act(async () => {
+      resolveJob(
+        ok({
+          status: 'completed',
+          result: {
+            kind: 'text',
+            urls: [],
+            text: 'previous model transcript',
+          },
+          error: null,
+        })
+      );
+    });
+
+    await waitFor(() => expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1));
+    expect(screen.queryByText('previous model transcript')).toBeNull();
+    expect(screen.queryByText('Transcript')).toBeNull();
+  });
+
+  it('KAN-2579: shows an error instead of an empty transcript when the transcript could not be loaded', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: { kind: 'text', urls: [] },
+      error: 'Transcript could not be loaded. Please try again.',
+    };
+    const onError = vi.fn();
+    wrap(
+      <CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} onError={onError} />
+    );
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Transcript could not be loaded. Please try again.'
+      )
+    );
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+    expect(onError).toHaveBeenCalledWith('Transcript could not be loaded. Please try again.');
+    // The form is no longer busy, keeping the Generate retry path available.
+    expect((screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('KAN-2579: renders a genuinely empty transcript as no speech detected', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: { kind: 'text', urls: [], text: '' },
+      error: null,
+    };
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(await screen.findByText('No speech was detected.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('polls async jobs and hands back file type and media metadata', async () => {
     jobPayload = {
       status: 'completed',
