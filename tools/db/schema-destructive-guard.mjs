@@ -462,11 +462,13 @@ function isIdentifierToken(token) {
 }
 
 // The normalized name of the identifier token at `token`: unquoted names fold
-// to lowercase while quoted names keep their case with doubled quotes undone.
+// only ASCII letters to lowercase (as PostgreSQL does, leaving non-ASCII code
+// points unchanged) while quoted names keep their case with doubled quotes
+// undone.
 function normalizedIdentifier(sql, token) {
   const raw = sql.slice(token.start, token.end);
   if (token.token === '"') return raw.slice(1, -1).replaceAll('""', '"');
-  return raw.toLowerCase();
+  return raw.replace(/[A-Z]/g, (char) => char.toLowerCase());
 }
 
 // Skip an optional `IF [NOT] EXISTS` clause at `index`, returning the offset of
@@ -498,51 +500,145 @@ function relationNameAt(sql, index) {
   return { parts, end };
 }
 
-// Collect normalized names of temporary tables created in the migration. A
-// TEMP table is session-local, so dropping it in the same script is safe.
-function findTemporaryTableNames(sql, maskedUpper) {
-  const names = new Set();
-  const pattern = /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+TABLE\b/g;
-  let match;
-  while ((match = pattern.exec(maskedUpper))) {
-    if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
-    const afterClause = skipIfExistsClause(sql, match.index + match[0].length);
-    const name = relationNameAt(sql, afterClause);
-    if (name) names.add(JSON.stringify(name.parts));
-  }
-  return names;
-}
-
-// True when the relation named by `parts` is one of the temporary tables
-// created in the script. An unqualified TEMP table can also be dropped through
-// its `pg_temp` schema qualifier.
-function isTemporaryTable(parts, temporaryTables) {
-  if (temporaryTables.has(JSON.stringify(parts))) return true;
-  if (parts.length === 2 && parts[0] === 'pg_temp') {
-    return temporaryTables.has(JSON.stringify([parts[1]]));
-  }
-  if (parts.length === 1) {
-    return temporaryTables.has(JSON.stringify(['pg_temp', parts[0]]));
-  }
-  return false;
-}
-
-// True when a `DROP TABLE` at `index` only drops temporary tables created in
-// the same migration; returns false when a persistent relation is targeted or
-// the target list cannot be parsed (in which case the guard stays conservative).
-function dropsOnlyTemporaryTables(sql, index, keywordLength, temporaryTables) {
-  if (temporaryTables.size === 0) return false;
+// Parse the comma-separated target list of a `DROP TABLE` whose keyword starts
+// at `index`; returns null when the list cannot be parsed.
+function dropTableTargetsAt(sql, index, keywordLength) {
   let cursor = skipIfExistsClause(sql, index + keywordLength);
   const targets = [];
   for (;;) {
     const name = relationNameAt(sql, cursor);
-    if (!name) return false;
+    if (!name) return null;
     targets.push(name.parts);
     const next = tokenAt(sql, name.end);
     if (next.token !== ',') break;
     cursor = next.end;
   }
-  return targets.length > 0 && targets.every((parts) => isTemporaryTable(parts, temporaryTables));
+  return targets.length > 0 ? targets : null;
+}
+
+// Keys of the live temporary tables denoted by `parts`. An unqualified TEMP
+// table can also be dropped through its `pg_temp` schema qualifier, and a
+// `pg_temp`-qualified reference names the same relation as the unqualified one.
+function matchingTemporaryTableKeys(parts, liveTemporaryTables) {
+  const keys = new Set();
+  const add = (candidate) => {
+    const key = JSON.stringify(candidate);
+    if (liveTemporaryTables.has(key)) keys.add(key);
+  };
+  add(parts);
+  if (parts.length === 2 && parts[0] === 'pg_temp') add([parts[1]]);
+  if (parts.length === 1) add(['pg_temp', parts[0]]);
+  return keys;
+}
+
+// Collect `CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY] TABLE` and `DROP TABLE`
+// events in executable masked SQL, in source order. Comments, quoted strings
+// and quoted identifiers are already blanked in `maskedScope`.
+function collectTempTableEvents(maskedScope) {
+  const scan = maskQuotedIdentifiers(maskedScope);
+  const events = [];
+  const createPattern =
+    /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+TABLE\b/gi;
+  let match;
+  while ((match = createPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'CREATE', index: match.index, length: match[0].length });
+  }
+  const dropPattern = /\bDROP\s+TABLE\b/gi;
+  while ((match = dropPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'DROP', index: match.index, length: match[0].length });
+  }
+  events.sort((a, b) => a.index - b.index);
+  return events;
+}
+
+// Apply executable CREATE/DROP TABLE events to the live temporary-table set in
+// statement order. `source` is the text the offsets refer to, shifted by
+// `sourceOffset`; `exemptTemporaryDrops` collects top-level drop offsets when
+// `allowExempt` is true and every target is a temporary table that was created
+// earlier and is still live. A consumed temporary name leaves the set, so a
+// second drop of the same name stays flagged.
+function applyTempTableEvents(
+  source,
+  sourceOffset,
+  maskedScope,
+  { liveTemporaryTables, exemptTemporaryDrops, allowExempt, allowCreate = true }
+) {
+  for (const event of collectTempTableEvents(maskedScope)) {
+    const keywordStart = sourceOffset + event.index;
+    if (event.kind === 'CREATE') {
+      if (!allowCreate) continue;
+      const afterClause = skipIfExistsClause(source, keywordStart + event.length);
+      const name = relationNameAt(source, afterClause);
+      if (name) liveTemporaryTables.add(JSON.stringify(name.parts));
+      continue;
+    }
+    const targets = dropTableTargetsAt(source, keywordStart, event.length);
+    if (!targets) {
+      // An unparseable target list might consume any live temporary relation;
+      // clear the set so a later drop is checked conservatively.
+      liveTemporaryTables.clear();
+      continue;
+    }
+    const matchedKeys = targets.map((parts) =>
+      matchingTemporaryTableKeys(parts, liveTemporaryTables)
+    );
+    const allTemporary = matchedKeys.every((keys) => keys.size > 0);
+    for (const keys of matchedKeys) {
+      for (const key of keys) liveTemporaryTables.delete(key);
+    }
+    if (allowExempt && allTemporary) exemptTemporaryDrops.add(keywordStart);
+  }
+}
+
+// Decode the text of an executable code body.
+function decodeCodeBody(sql, body) {
+  const text = sql.slice(body.start, body.end);
+  if (!body.stringLiteral) return text;
+  return body.escapes ? unescapeE(text) : text.replaceAll("''", "'");
+}
+
+// Offsets of top-level DROP TABLE statements that only drop session-local
+// temporary tables created earlier in the same migration. Evaluate executable
+// statements in order: comments and dollar-quoted data are masked out, CREATE
+// FUNCTION bodies are not executed by the migration and are ignored, and a DO
+// block contributes the temporary tables it creates. Drops inside code bodies
+// stay flagged conservatively.
+function findTemporaryTableDropExemptions(sql) {
+  const exemptTemporaryDrops = new Set();
+  const liveTemporaryTables = new Set();
+  const { masked, bodies } = maskForRenameScan(sql, false);
+  for (const span of splitTopLevelSpans(masked, ';')) {
+    const stmtMasked = masked.slice(span.start, span.end);
+    const scannable = maskQuotedIdentifiers(stmtMasked);
+    if (/^\s*DO\b/i.test(scannable)) {
+      for (const body of bodies) {
+        if (body.start < span.start || body.end > span.end) continue;
+        const code = decodeCodeBody(sql, body);
+        if (code.length === 0) continue;
+        const nested = maskForRenameScan(code, true);
+        // A conditional or dynamic DO body may not create a temporary table on
+        // every path; keep drops conservative by not registering its CREATEs.
+        const flowControl =
+          /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|EXECUTE|PERFORM)\b/i;
+        const ambiguous = flowControl.test(maskQuotedIdentifiers(nested.masked));
+        applyTempTableEvents(code, 0, nested.masked, {
+          liveTemporaryTables,
+          exemptTemporaryDrops,
+          allowExempt: false,
+          allowCreate: !ambiguous,
+        });
+      }
+      continue;
+    }
+    applyTempTableEvents(sql, span.start, stmtMasked, {
+      liveTemporaryTables,
+      exemptTemporaryDrops,
+      allowExempt: true,
+    });
+  }
+  return exemptTemporaryDrops;
 }
 
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
@@ -1484,12 +1580,12 @@ function findDestructive(sql) {
   // newlines, so the reported line is still the line where the keyword starts.
   // Deduplicate per line and kind to keep one finding per statement line.
   const seen = new Set();
-  const temporaryTables = findTemporaryTableNames(sql, maskedUpper);
+  const exemptTemporaryDrops = findTemporaryTableDropExemptions(sql);
   const dropPatterns = [
     [
       /\bDROP\s+TABLE\b/g,
       'DROP TABLE',
-      (index, length) => !dropsOnlyTemporaryTables(sql, index, length, temporaryTables),
+      (index) => !exemptTemporaryDrops.has(index),
     ],
     [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
     // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP

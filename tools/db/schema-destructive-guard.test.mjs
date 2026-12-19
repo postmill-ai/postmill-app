@@ -531,6 +531,101 @@ test('still flags persistent DROP TABLE when a temporary table exists', () => {
   assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/);
 });
 
+test('does not treat non-executed data or function bodies as temporary-table creations', () => {
+  const sql =
+    'COMMENT ON SCHEMA public IS $$CREATE TEMP TABLE "Gone" (id int)$$;\n' +
+    'DROP TABLE "Gone";\n' +
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN CREATE TEMP TABLE gone (id int); END $$;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('keeps DROP TABLE inside a function body flagged even when a temporary table exists', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'CREATE FUNCTION drop_it() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DROP TABLE gone; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stderr, /\(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('flags a second DROP TABLE after the temporary table was consumed', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'DROP TABLE gone;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stderr, /\(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('does not let a later CREATE TEMP TABLE excuse an earlier DROP TABLE', () => {
+  const sql = 'DROP TABLE "Gone";\nCREATE TEMP TABLE "Gone" (id int);';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('folds only ASCII letters when matching temporary table names', () => {
+  const unquotedCreated = runGuard(
+    'CREATE TEMP TABLE Ä (id int);\nDROP TABLE "ä";'
+  );
+  assert.equal(unquotedCreated.status, 1, unquotedCreated.stderr);
+  assert.match(unquotedCreated.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const quotedCreated = runGuard(
+    'CREATE TEMP TABLE "ä" (id int);\nDROP TABLE Ä;'
+  );
+  assert.equal(quotedCreated.status, 1, quotedCreated.stderr);
+  assert.match(quotedCreated.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('allows a top-level DROP TABLE after an unconditional DO block creates the temporary table', () => {
+  const sql =
+    'DO $$ BEGIN CREATE TEMP TABLE gone (id int); END $$;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not let a conditional DO body excuse a persistent DROP TABLE', () => {
+  const sql =
+    'DO $$ BEGIN IF true THEN CREATE TEMP TABLE "Gone" (id int); END IF; END $$;\n' +
+    'DROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('keeps a DROP TABLE inside a DO body flagged even for a live temporary table', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'DO $$ BEGIN DROP TABLE gone; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +
