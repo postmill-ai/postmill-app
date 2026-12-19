@@ -19,7 +19,10 @@
  * It also reports "needs a data pre-check" findings when a statement can fail
  * on existing production data even though it is not immediate data loss:
  *
- *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates)
+ *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates).
+ *     Partial unique indexes (`... WHERE ...`) are exempt because PostgreSQL
+ *     has no equivalent ALTER TABLE ... ADD CONSTRAINT UNIQUE form; review
+ *     their cleanup manually in the migration.
  *   - ALTER COLUMN ... SET DATA TYPE / TYPE on an existing table (can fail on
  *     values that do not cast)
  *   - ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY on an existing table
@@ -400,6 +403,16 @@ function isAlterTableStatement(masked) {
 // would treat those names as non-identifiers and miss them. An ASCII digit may
 // not start a name, and `$` may only continue one.
 const IDENTIFIER_WORD = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u;
+const IDENTIFIER_WORD_AT = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
+// Read the full unquoted identifier starting at `index`. PostgreSQL accepts
+// arbitrarily long identifier text in a statement (truncating to 63 bytes
+// server-side), so a capped scan would split one identifier into a word plus a
+// tail that can look like a keyword (e.g. 128 characters followed by `WHERE`).
+function identifierWordAt(sql, index) {
+  IDENTIFIER_WORD_AT.lastIndex = index;
+  const match = IDENTIFIER_WORD_AT.exec(sql);
+  return match ? match[0] : null;
+}
 const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/u;
 // The same classes for text that may also hold whitespace, dots, a quoted
 // identifier or an inheritance `*` (the relation head of an ALTER TABLE).
@@ -684,9 +697,9 @@ function tokenAt(sql, index) {
     // token that follows it (`RENAME "a" TO "b"`).
     return { token: '"', start, end: quotedIdentifierEnd(sql, i) };
   }
-  const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
+  const word = identifierWordAt(sql, i);
   return word
-    ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
+    ? { token: word.toUpperCase(), start, end: i + word.length }
     : { token: sql[i] ?? '', start, end: i + 1 };
 }
 
@@ -2987,6 +3000,21 @@ function alterTableHeadAt(sql, index) {
   return { key: JSON.stringify(name.parts), actionStart: end };
 }
 
+// True when `keyword` appears as a whole token in the statement span
+// [start, end) of `sql`. Tokenizing (rather than an ASCII `\b` regex) keeps
+// identifiers containing keyword text — quoted names or unquoted names with
+// `$` or non-ASCII characters — from being read as the keyword itself.
+function spanHasKeywordToken(sql, start, end, keyword) {
+  let cursor = start;
+  while (cursor < end) {
+    const token = tokenAt(sql, cursor);
+    if (token.start >= end) break;
+    if (token.token === keyword) return true;
+    cursor = token.end > cursor ? token.end : cursor + 1;
+  }
+  return false;
+}
+
 // Parse the table a `CREATE UNIQUE INDEX` at `keywordIndex` builds on
 // (keywordIndex points just after `CREATE UNIQUE INDEX`). Returns null when
 // the statement cannot be parsed; callers treat that as an existing table so
@@ -3277,7 +3305,20 @@ function collectDataPrecheckFindings(
           maskedSql,
           keywordStart + uniqueMatch[0].length
         );
-        if (!table || !createdTables.has(table.key)) {
+        // A partial unique index has no ALTER TABLE ... ADD CONSTRAINT UNIQUE
+        // equivalent, so it cannot be rewritten to satisfy the pre-check; its
+        // migration must do the duplicate cleanup ahead of the build. Keep
+        // flagging full unique indexes, which can be table constraints.
+        const partialIndex = spanHasKeywordToken(
+          maskedSql,
+          keywordStart,
+          stmtEnd,
+          'WHERE'
+        );
+        if (
+          (!table || !createdTables.has(table.key)) &&
+          !(table && partialIndex)
+        ) {
           findings.push({
             line: lineOf(keywordStart),
             kind: 'CREATE UNIQUE INDEX (needs a data pre-check)',

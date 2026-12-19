@@ -3080,6 +3080,94 @@ test('allows a unique index on a table created in the same migration', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('allows a partial unique index on an existing table after cleanup', () => {
+  const sql =
+    'LOCK TABLE "User" IN SHARE ROW EXCLUSIVE MODE;\n' +
+    'UPDATE "User" SET "providerId" = NULL WHERE "providerId" = \'\';\n' +
+    'CREATE UNIQUE INDEX "User_providerName_providerId_key"\n' +
+    'ON "User"("providerName", "providerId")\n' +
+    'WHERE "providerId" IS NOT NULL AND "providerId" <> \'\';';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags full unique indexes with WHERE inside $ or non-ASCII identifiers', () => {
+  const sql =
+    'CREATE UNIQUE INDEX x$WHERE$x ON "User"("email");\n' +
+    'CREATE UNIQUE INDEX x©WHERE©x ON "User"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\).*x\$WHERE\$x/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\).*x©WHERE©x/
+  );
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
+test('flags full unique indexes with WHERE after a long unquoted identifier', () => {
+  const longIdentifier = `${'x'.repeat(128)}WHERE`;
+  const sql =
+    `CREATE UNIQUE INDEX "User_email_key" ON "User"(${longIdentifier});\n` +
+    `CREATE UNIQUE INDEX "User_email_key" ON ${longIdentifier}("email");`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\).*User_email_key/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\).*User_email_key/
+  );
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
+test('does not treat quoted or commented WHERE as a partial index predicate', () => {
+  const sql =
+    'CREATE UNIQUE INDEX "a_where_key" ON "User"("email") /* WHERE "x" IS NOT NULL */;\n' +
+    'CREATE UNIQUE INDEX "User_email_key" ON "WHERE"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
+test('still flags a full unique index beside a partial unique index', () => {
+  const sql =
+    'CREATE UNIQUE INDEX "User_providerName_providerId_key" ON "User"("providerName") WHERE "providerId" IS NOT NULL;\n' +
+    'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /User_email_key/);
+  assert.doesNotMatch(result.stderr, /User_providerName_providerId_key/);
+});
+
 test('flags a unique index on an existing table after an unrelated CREATE TABLE', () => {
   const sql =
     'CREATE TABLE "New" ("id" TEXT NOT NULL);\n' +
@@ -3689,21 +3777,17 @@ test('optional COLUMN support does not change results for committed migrations',
     '20261206210341_add_organization_post_pause',
     '20261206224037_add_campaign_brand',
     '20261207145957_add_design_folders',
-    '20261207210001_post_integration_release_concurrent_idx',
     '20261208222653_inbox_phase1',
     '20261210195000_video_render_idempotency',
     '20261211120000_used_codes_unique_code',
-    '20261212000000_reconcile_system_roles',
     '20261212000004_user_provider_identity_unique',
     '20261212000005_add_file_storage_provider',
-    '20261212020000_provider_config_single_active',
     '20261212091500_instance_identity_singleton',
     '20261212120000_analytics_org_cascade',
     '20261213120000_campaign_copy_idempotency',
     '20261215000000_media_job_credit_metering',
     '20261218150000_email_log_delivery_identity_unique_idx',
     '20261219000000_file_save_attempt_key_concurrent_idx',
-    '20261219120000_user_provider_identity_partial_unique',
   ]);
 });
 
