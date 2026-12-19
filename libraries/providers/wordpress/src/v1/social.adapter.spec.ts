@@ -582,8 +582,38 @@ describe('WordpressProvider.replyToComment invalid id regression', () => {
     picture: 'pic',
   } as any;
 
+  it('accepts a positive numeric-string reply comment id', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({ id: ' 77 ' }),
+    }));
+
+    const result = await provider.replyToComment(
+      'id',
+      token,
+      '123',
+      '55',
+      'hello',
+      integration
+    );
+
+    expect(result.platformCommentId).toBe('77');
+    expect(result.parentPlatformCommentId).toBe('55');
+  });
+
   it('rejects a 2xx reply response with a missing or invalid comment id', async () => {
-    for (const id of [undefined, null, '', '   ', 0, 'undefined', 'abc']) {
+    for (const id of [
+      undefined,
+      null,
+      '',
+      '   ',
+      0,
+      '0',
+      -1,
+      1.5,
+      'undefined',
+      'abc',
+    ]) {
       const provider = new WordpressProvider();
       (provider as any).fetch = vi.fn(async () => ({
         json: async () => ({ id }),
