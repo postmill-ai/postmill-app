@@ -507,6 +507,54 @@ describe('FileRepository refusal reference lookup (integration)', () => {
     }
   });
 
+  it('finds a generated poster reference on a marker-bearing row through persisted identities', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `marker-poster-org-${suffix}`;
+    const fileId = `marker-poster-file-${suffix}`;
+    const video = `https://app.example.com/uploads/${org}/video.mp4`;
+    const poster = `https://app.example.com/uploads/${org}/2026/01/15/poster.jpg`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: org, name: 'Marker poster org' },
+      });
+      await prisma.file.create({
+        data: {
+          id: fileId,
+          organizationId: org,
+          name: 'video.mp4',
+          path: video,
+          metadata: { generatedPosterUrl: poster },
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            org,
+            video,
+            null,
+            poster,
+          ),
+        },
+      });
+
+      await expect(
+        repository.findStorageReference({
+          identityKeys: [`path:${poster}`],
+          rawPaths: [],
+        }),
+      ).resolves.toEqual({ id: fileId, matched: true });
+      await expect(
+        repository.findReferencedStoragePaths(org, 'another-file', [poster]),
+      ).resolves.toEqual({ referencedPaths: new Set([poster]), guard: null });
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('keeps equal basenames in different directories and organizations disjoint in the indexed guard', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new FileRepository(
