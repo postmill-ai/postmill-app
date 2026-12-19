@@ -516,11 +516,17 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
     settings read but not member read lose the roster (and the teammate email/account metadata it
     returns); `members:manage` still implies read access.
-  - Public API API-key and OAuth credentials now enforce the granting member's current RBAC
-    permissions (and OAuth scopes) on every route that declares one; role changes apply without
-    reissuing credentials. Every `/public/v1` route outside `/public/v1/analytics/*` requires the
-    plan's API entitlement, as do API-key creation and rotation; keys remain listable and revocable.
-    Analytics keeps its throttled read parity with entitlement waived on reads.
+  - Public API breaking status-code changes. API-key and OAuth credentials now enforce the granting
+    member's current RBAC permissions (and OAuth scopes) on every permission-gated public route;
+    credentials created by a viewer or custom role without the required permission return `403`
+    (v1.6.0 only role-gated cookie sessions and allowed non-cookie credentials through), and role
+    changes apply without reissuing credentials. Every `/public/v1` route outside
+    `/public/v1/analytics/*` — including its GET/read routes — now requires the plan's API
+    entitlement, so existing Starter API keys and OAuth tokens return `402` on those reads as well
+    as writes (v1.6.0 gated only `POST /posts`, `GET /social/:integration` and
+    `PUT /posts/:id/status`). API-key creation and rotation require the same entitlement; keys
+    remain listable and revocable. Analytics keeps its throttled read parity with entitlement waived
+    on reads, while every mutating analytics route returns `402` without the entitlement.
   - Media Defaults and Content Packs require `media-config:manage`; stock-import controls require
     `media:create`; campaign Files controls and Designer brand overrides enforce their resource
     permissions, and agent/comms tools enforce per-tool RBAC.
