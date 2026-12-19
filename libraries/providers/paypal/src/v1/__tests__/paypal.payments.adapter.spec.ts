@@ -279,7 +279,7 @@ describe('webhooks', () => {
       eventType: 'BILLING.SUBSCRIPTION.ACTIVATED',
       events: [{ type: 'subscription.activated', customerRef: 'I-ABC', orgIdHint: 'org-1', state: expect.objectContaining({ tier: 'PRO', period: 'MONTHLY', identifier: 'uid-1' }) }],
     });
-    // Only activation carries the org hint; everything else resolves by ref.
+    // Cancel/past-due/payment events resolve by ref; recovery updates carry the hint too.
     expect((await deliver({ id: 'E2', event_type: 'BILLING.SUBSCRIPTION.SUSPENDED', resource: sub() })).events).toEqual([{ type: 'subscription.past_due', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC' }]);
     expect((await deliver({ id: 'E3', event_type: 'BILLING.SUBSCRIPTION.EXPIRED', resource: sub() })).events).toEqual([
       { type: 'subscription.canceled', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC', identifier: 'uid-1' },
@@ -288,7 +288,7 @@ describe('webhooks', () => {
     expect((await deliver({ id: 'E5', event_type: 'BILLING.SUBSCRIPTION.CREATED', resource: sub() })).events).toEqual([]);
   });
 
-  it('RE-ACTIVATED is a recovery update (not a fresh activation), resolved by ref alone', async () => {
+  it('RE-ACTIVATED is a recovery update (not a fresh activation) that carries the org hint', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub() }));
     const reactivated = await deliver({ id: 'E1b', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() });
@@ -299,6 +299,7 @@ describe('webhooks', () => {
         {
           type: 'subscription.updated',
           customerRef: 'I-ABC',
+          orgIdHint: 'org-1',
           state: expect.objectContaining({
             tier: 'PRO',
             period: 'MONTHLY',
@@ -309,7 +310,29 @@ describe('webhooks', () => {
         },
       ],
     });
-    expect(reactivated.events[0]).not.toHaveProperty('orgIdHint');
+  });
+
+  it('UPDATED carries the org hint so a missed activation can still resolve a duplicate checkout (KAN-2712)', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    const updated = await deliver({
+      id: 'E1u',
+      event_type: 'BILLING.SUBSCRIPTION.UPDATED',
+      resource: sub({ id: 'I-B', custom_id: 'org-1|uid-2' }),
+    });
+    expect(updated.events).toEqual([
+      {
+        type: 'subscription.updated',
+        customerRef: 'I-B',
+        orgIdHint: 'org-1',
+        state: expect.objectContaining({
+          tier: 'PRO',
+          period: 'MONTHLY',
+          status: 'active',
+          identifier: 'uid-2',
+          providerSubscriptionRef: 'I-B',
+        }),
+      },
+    ]);
   });
 
   it('RE-ACTIVATED reads the LIVE subscription: a late delivery after a new suspension is not a recovery', async () => {

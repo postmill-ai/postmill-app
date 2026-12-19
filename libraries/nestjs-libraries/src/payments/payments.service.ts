@@ -2540,18 +2540,25 @@ export class PaymentsService {
 
   /**
    * Which org a vendor event belongs to. By customer ref (scoped to the
-   * provider) first. Otherwise, and only for `subscription.activated`, by the
-   * org id the vendor echoed back — which binds the org to this ref.
+   * provider) first. Otherwise by the org id the vendor echoed back — which
+   * binds the org to this ref on `subscription.activated`. PayPal recovery
+   * updates (`subscription.updated`) also carry the hint, but a hint on an
+   * update only resolves a same-provider live-row collision for the stale
+   * guard; it never binds or re-points the org.
    *
    * Rules (documented in agents/providers/payments.md):
    * - An org is LOCKED to the provider it first subscribed through, even after
    *   lapsing; a hint from another provider is refused (an operator clears
    *   `Organization.paymentProvider`/`paymentId` to let it switch).
-   * - A same-provider re-bind is refused only while the org has a LIVE row on
-   *   that provider (`isSubscriptionLive`) with a different ref, unless the
-   *   vendor asserts the rotation (`previousCustomerRef`). A lapsed org (torn
-   *   down, lapsed grace, or a missed teardown past `cancelAt`) re-binds freely —
-   *   a fresh Google token or a new Apple ID is the ordinary resubscribe.
+   * - A same-provider re-bind is refused while the org has a LIVE row on that
+   *   provider (`isSubscriptionLive`) with a different ref, unless the vendor
+   *   asserts the rotation (`previousCustomerRef`). On a collision whose stored
+   *   ref differs from the event, the hinted org is returned with `rebound:false`
+   *   so `applyEvent`'s stale guard can verify the event's own subscription at
+   *   the vendor and cancel a live duplicate; the org's binding is untouched.
+   *   A lapsed org (torn down, lapsed grace, or a missed teardown past
+   *   `cancelAt`) re-binds freely — a fresh Google token or a new Apple ID is
+   *   the ordinary resubscribe.
    * Org ids are not secret, so anything looser lets a stranger's cheap purchase
    * re-bind and downgrade an actively billed org.
    */
@@ -2560,8 +2567,13 @@ export class PaymentsService {
     event: NormalizedPaymentEvent
   ): Promise<{ org: Organization | null; rebound: boolean }> {
     const byRef = await this._organizationService.getOrgByCustomerId(event.customerRef, providerId);
-    if (byRef || !event.orgIdHint || event.type !== 'subscription.activated') {
+    if (byRef || !event.orgIdHint) {
       return { org: byRef, rebound: false };
+    }
+    // Hints resolve activation and update snapshots only; cancel/past-due/
+    // payment events must be emitted by ref alone.
+    if (event.type !== 'subscription.activated' && event.type !== 'subscription.updated') {
+      return { org: null, rebound: false };
     }
     const hinted = await this._organizationService.getOrgById(event.orgIdHint);
     if (!hinted) {
@@ -2592,9 +2604,28 @@ export class PaymentsService {
       !!hinted.paymentId &&
       hinted.paymentId !== event.customerRef;
     if (livelyBoundHere && hinted.paymentId !== event.previousCustomerRef) {
+      // A mismatched ref over a live same-provider row is either a delayed
+      // snapshot for a replaced subscription or a duplicate from a second
+      // completed checkout. Pass the hinted org (without rebinding it) to the
+      // stale guard so it verifies the event's own ref at the vendor and
+      // cancels it when still live. A row with no stored ref/identifier cannot
+      // be matched by that guard, so keep refusing it here.
+      if (
+        this._isStaleSubscriptionEvent(
+          subscription,
+          event.state.providerSubscriptionRef,
+          event.state.identifier
+        )
+      ) {
+        return { org: hinted, rebound: false };
+      }
       this._logger.warn(
         `Ignoring ${providerId} activation for org ${hinted.id}: it has a live ${providerId} subscription on another ref and the event does not supersede it`
       );
+      return { org: null, rebound: false };
+    }
+    // Updates never bind or re-point an org from a hint; only activation does.
+    if (event.type !== 'subscription.activated') {
       return { org: null, rebound: false };
     }
     await this._subscriptionService.updateCustomerId(hinted.id, event.customerRef, providerId);

@@ -36,10 +36,14 @@ native receipt verification (`POST /billing/native/verify`), post-checkout polli
 (`pullSubscription`) and the expiry cron all end there.
 
 Org resolution inside `applyEvent`: by `customerRef` scoped to the provider; else by `orgIdHint`
-(Apple `appAccountToken`, Google `obfuscatedExternalAccountId`, PayPal `custom_id`) which binds the
-org to that ref (`updateCustomerId`) — this is also how Google's rotated `linkedPurchaseToken` and
-PayPal's first activation attach. A hint can never steal an org whose live subscription belongs to
-a different provider; the adapter's signature verification is what makes a hint trustworthy.
+(Apple `appAccountToken`, Google `obfuscatedExternalAccountId`, PayPal `custom_id`), which binds the
+org to that ref (`updateCustomerId`) on `subscription.activated` — this is also how Google's rotated
+`linkedPurchaseToken` and PayPal's first activation attach. PayPal also carries the hint on its
+recovery `subscription.updated` events; on an update the hint never binds or re-points the org, it
+only resolves a same-provider live-row collision so the stale guard can verify the event's own
+subscription at the vendor and cancel a duplicate (or ignore a delayed event). A hint can never
+steal an org whose live subscription belongs to a different provider; the adapter's signature
+verification is what makes a hint trustworthy.
 
 Operator plan grants (`POST /billing/add-subscription`) go through
 `PaymentsService.grantSubscription`: it reads the bound provider's live state and calls the
@@ -115,11 +119,14 @@ open dunning grace window and restores the paid tier without payment.
 
 PayPal's `BILLING.SUBSCRIPTION.RE-ACTIVATED` (a suspended subscription restored) normalizes to
 `subscription.updated`, **not** `subscription.activated`: it is dunning recovery for the org's
-already-bound subscription ref, so it clears that ref's grace marker. It carries no `orgIdHint`, so
-a re-activation for a different subscription id resolves to no org and leaves the original
-subscription's state untouched. Because it clears the marker, the adapter reads the **live**
-subscription rather than trusting the payload: a late `RE-ACTIVATED` delivered after a newer
-suspension reports `past_due`, so it is not treated as a recovery.
+already-bound subscription ref, so it clears that ref's grace marker. Like `UPDATED` it carries the
+`orgIdHint` from `custom_id` so a missed activation's duplicate checkout can still reach the stale
+guard and be cancelled at the vendor. The hint never rebinds an org: a re-activation for a different
+subscription id leaves the original subscription's state untouched, and is ignored as stale unless
+the vendor reports that other subscription still live, in which case it is cancelled as a duplicate.
+Because it clears the marker, the adapter reads the **live** subscription rather than trusting the
+payload: a late `RE-ACTIVATED` delivered after a newer suspension reports `past_due`, so it is not
+treated as a recovery.
 
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes). A signature only proves vendor origin,
@@ -159,7 +166,7 @@ have no kernel access. Never read a vendor key anywhere else.
 
 `Subscription.providerSubscriptionRef` stores the vendor subscription the live row represents (Stripe `sub_…`, PayPal `I-…`, Apple `originalTransactionId`, Google `purchaseToken`). Cancel/update/sale events carry it, and `PaymentsService` ignores one whose ref (or, for legacy rows without a stored ref, whose `identifier`) differs from the live row as a delayed event for a replaced subscription. For subscription updates only a row billed by the same provider is compared, so an update over a manual (admin-granted) or lifetime row applies as the checkout that supersedes it. PayPal/Apple/Google rows were backfilled from `Organization.paymentId`; Stripe's customer ref is shared across subscriptions, so its legacy rows learn the ref on their next event and fall back to `identifier` until then.
 
-Org binding rules (`PaymentsService._resolveEventOrg`): by `(customerRef, provider)` first. A vendor `orgIdHint` binds an org **only on `subscription.activated`** and never re-points an org bound to a *different* provider (the locked rule — logged at `warn` with the operator escape hatch). A same-provider re-bind is refused only while the org has a **live** row on that provider — `isSubscriptionLive` in `database/prisma/subscriptions/subscription.liveness.ts`: exists, not deleted, dunning grace not lapsed, `cancelAt` not more than a day in the past — unless the event carries `previousCustomerRef` equal to the org's current ref (Google `linkedPurchaseToken`). A lapsed org (torn down, lapsed grace, or a missed teardown webhook past `cancelAt`) re-binds freely, and the re-bind clears the row's stale `gracePeriodEnd`/pending tier and approval markers (the upsert never touches them). Cancel/past-due/payment events must be emitted by ref alone. Support signature of a grace-lapsed re-bind: if the *old* store subscription later recovers at the vendor, the vendor keeps billing the dead ref while Postmill tracks the new one — its events resolve by ref to nothing and no-op; the customer should cancel the old subscription in the store.
+Org binding rules (`PaymentsService._resolveEventOrg`): by `(customerRef, provider)` first. A vendor `orgIdHint` binds an org **only on `subscription.activated`** and never re-points an org bound to a *different* provider (the locked rule — logged at `warn` with the operator escape hatch). On `subscription.updated` (PayPal's recovery updates) the hint never binds: when it names an org with a **live** same-provider row whose stored ref/identifier differs from the event's, the resolver returns the hinted org with `rebound: false` so the stale guard can verify the event's subscription at the vendor and cancel it if still live; otherwise the update resolves no org. A same-provider re-bind is refused while the org has a **live** row on that provider — `isSubscriptionLive` in `database/prisma/subscriptions/subscription.liveness.ts`: exists, not deleted, dunning grace not lapsed, `cancelAt` not more than a day in the past — unless the event carries `previousCustomerRef` equal to the org's current ref (Google `linkedPurchaseToken`). A lapsed org (torn down, lapsed grace, or a missed teardown webhook past `cancelAt`) re-binds freely, and the re-bind clears the row's stale `gracePeriodEnd`/pending tier and approval markers (the upsert never touches them). Cancel/past-due/payment events must be emitted by ref alone. Support signature of a grace-lapsed re-bind: if the *old* store subscription later recovers at the vendor, the vendor keeps billing the dead ref while Postmill tracks the new one — its events resolve by ref to nothing and no-op; the customer should cancel the old subscription in the store.
 
 Flag matrix as shipped:
 
@@ -229,8 +236,10 @@ env table and `docs/operations-guide/subscriptions.md`.
   the org's current subscription. When the vendor confirms a mismatched activation/update
   subscription is itself still live, it is a duplicate from a second checkout: cancel that
   specific subscription at the vendor (`cancelSubscription`, when supported) and keep the stored
-  row. Only a live row blocks replacement: a lapsed row re-binds freely, and a vendor-asserted
-  rotation (`previousCustomerRef` matching the stored ref) supersedes it.
+  row. PayPal activation and recovery-update snapshots carry the org hint so a hinted duplicate
+  collision resolves to the org without rebinding it and still reaches this check. Only a live row
+  blocks replacement: a lapsed row re-binds freely, and a vendor-asserted rotation
+  (`previousCustomerRef` matching the stored ref) supersedes it.
 - `finishTrial` is idempotent: when the customer has no trialing base subscription (the trial ended
   at the vendor before the webhook cleared the org's trial flag), the adapter no-ops. A repeated
   `/billing/finish-trial` must never 500.

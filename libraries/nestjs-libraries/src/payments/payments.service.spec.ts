@@ -1240,6 +1240,147 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     warn.mockRestore();
   });
 
+  it('resolves a hinted PayPal activation for a duplicate checkout and cancels the second live subscription (KAN-2712)', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ name: 'paypal' }),
+      { paymentId: 'I-A', paymentProvider: 'paypal' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'I-B', identifier: 'B', status: 'active' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const duplicate = activated(
+      { customerRef: 'I-B', orgIdHint: 'org-1' },
+      { providerSubscriptionRef: 'I-B', identifier: 'B', tier: 'PRO' }
+    );
+    expect(await service.applyEvent('paypal', duplicate)).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'I-B',
+      providerSubscriptionRef: 'I-B',
+    });
+    expect(capability.cancelSubscription).toHaveBeenCalledWith('I-B', 'I-B');
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Cancelled duplicate paypal[\s\S]*I-B[\s\S]*I-A/)
+    );
+    warn.mockRestore();
+  });
+
+  it('resolves a hinted PayPal recovery update for a duplicate checkout and cancels the second live subscription (KAN-2712)', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ name: 'paypal' }),
+      { paymentId: 'I-A', paymentProvider: 'paypal' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'I-B', identifier: 'B', status: 'trialing' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const duplicate = activated(
+      { type: 'subscription.updated', customerRef: 'I-B', orgIdHint: 'org-1', requiresCardCheck: false },
+      { providerSubscriptionRef: 'I-B', identifier: 'B', status: 'trialing' }
+    );
+    expect(await service.applyEvent('paypal', duplicate)).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'I-B',
+      providerSubscriptionRef: 'I-B',
+    });
+    expect(capability.cancelSubscription).toHaveBeenCalledWith('I-B', 'I-B');
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Cancelled duplicate paypal[\s\S]*I-B[\s\S]*I-A/)
+    );
+    warn.mockRestore();
+  });
+
+  it('ignores a hinted duplicate PayPal activation the vendor reports canceled — only ignores it', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ name: 'paypal' }),
+      { paymentId: 'I-A', paymentProvider: 'paypal' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'I-B', identifier: 'B', status: 'canceled' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      { customerRef: 'I-B', orgIdHint: 'org-1' },
+      { providerSubscriptionRef: 'I-B', identifier: 'B' }
+    );
+    expect(await service.applyEvent('paypal', stale)).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'I-B',
+      providerSubscriptionRef: 'I-B',
+    });
+    expect(capability.cancelSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/stale[\s\S]*I-B[\s\S]*I-A[\s\S]*replaced subscription/)
+    );
+    warn.mockRestore();
+  });
+
+  it('keeps the hinted-org no-op for a live-row collision when the provider cannot cancel server-side (KAN-2712)', async () => {
+    const cap = fakeCapability({ name: 'google', cancelSubscription: undefined });
+    const { service, capability, subscriptionService } = build(cap, {
+      paymentId: 'tok_A',
+      paymentProvider: 'google',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      providerSubscriptionRef: 'tok_A',
+      identifier: 'order_A',
+      cancelAt: null,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      { customerRef: 'tok_B', orgIdHint: 'org-1' },
+      { providerSubscriptionRef: 'tok_B', identifier: 'order_B' }
+    );
+    expect(await service.applyEvent('google', stale)).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/stale[\s\S]*tok_B[\s\S]*tok_A/)
+    );
+    warn.mockRestore();
+  });
+
   it('does not cancel a delayed subscription the vendor reports canceled — only ignores it', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({

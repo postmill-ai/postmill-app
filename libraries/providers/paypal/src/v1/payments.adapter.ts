@@ -673,7 +673,12 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return { eventId: event.id, eventType: event.event_type, events };
   }
 
-  /** Activation refs carry the org hint from `custom_id`; every other event resolves by ref alone. */
+  /**
+   * Activation and recovery-update refs carry the org hint from `custom_id`.
+   * The orchestrator only binds from an activation; on an update the hint lets
+   * a duplicate checkout's snapshot reach the stale guard and be cancelled.
+   * Cancel/past-due/payment events resolve by ref alone.
+   */
   private _activationRefs(sub: PaypalSubscription): { customerRef: string; orgIdHint?: string } {
     const orgIdHint = sub.custom_id?.split('|')[0] || undefined;
     return { customerRef: sub.id, ...(orgIdHint ? { orgIdHint } : {}) };
@@ -767,14 +772,15 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         // A suspended subscription coming back is recovery, not a fresh
         // activation. `subscription.updated` is the event the orchestrator
         // treats as dunning recovery (it clears the bound subscription's
-        // grace marker); a re-activation resolves by ref alone, so a different
-        // subscription id can never clear this org's state.
+        // grace marker). Carry the org hint on both recovery and activation so
+        // a duplicate checkout's update can still resolve to its org and be
+        // cancelled when the activation webhook was missed.
         const isRecovery =
           type === 'BILLING.SUBSCRIPTION.UPDATED' ||
           type === 'BILLING.SUBSCRIPTION.RE-ACTIVATED';
         return [
           isRecovery
-            ? { type: 'subscription.updated', ...this._refs(sub), state }
+            ? { type: 'subscription.updated', ...this._activationRefs(sub), state }
             : { type: 'subscription.activated', ...this._activationRefs(sub), state },
         ];
       }
