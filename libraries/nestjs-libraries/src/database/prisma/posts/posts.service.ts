@@ -2507,6 +2507,9 @@ export class PostsService {
     if (!post || post.state !== 'DRAFT') {
       throw new BadRequestException('Draft not found');
     }
+    if (!post.campaignId) {
+      throw new BadRequestException('Draft is not attached to a campaign');
+    }
     await this._postRepository.updateApprovalStatus(postId, orgId, 'approved', approvedById);
 
     if (post.campaignId) {
