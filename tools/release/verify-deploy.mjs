@@ -6,9 +6,9 @@
  * unit tests:
  *
  *   1. The Podman render image exists (optionally build it first).
- *   2. The backend unit is active (running), its process started after the
- *      repo .env and backend dist were last written, and it has SENTRY_RELEASE
- *      set.
+ *   2. Unless --skip-sentry is set, the backend unit is active (running), its
+ *      process started after the repo .env and backend dist were last written,
+ *      and it has SENTRY_RELEASE set.
  *   3. Import chunks up to the DTO's 12 MiB character bound validate cleanly on
  *      this host's Node runtime, through the same ValidationPipe options the
  *      backend uses.
@@ -144,7 +144,7 @@ Options:
   --env-file <path>      Read backend env from a file instead of the running
                          process (skips the unit/process freshness checks).
   --skip-render          Do not check the render image.
-  --skip-sentry          Do not check SENTRY_RELEASE.
+  --skip-sentry          Do not check SENTRY_RELEASE or backend process freshness.
   --skip-import          Do not check import chunk validation.
   --json                 Print a machine-readable summary.
   -h, --help             Show this help.
@@ -355,13 +355,14 @@ async function checkRenderImage(options, deps, backendEnv) {
     return { status: 'skip', detail: 'Render image check skipped (--skip-render).' };
   }
 
+  if (backendEnv.error) {
+    return {
+      status: 'fail',
+      detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
+    };
+  }
+
   if (!options.buildRenderImage) {
-    if (backendEnv.error) {
-      return {
-        status: 'fail',
-        detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
-      };
-    }
     if (!isPodmanRenderEnabled(backendEnv.backend.env)) {
       return {
         status: 'skip',
@@ -586,16 +587,15 @@ function resolveBackendEnv(options, deps) {
     // No readable repo .env; the process environment is the only source.
   }
 
-  const backend = {
+  return {
     source: envFileRead ? `/proc/${pid}/environ + ${envFile}` : `/proc/${pid}/environ`,
     pid: Number(pid),
+    envFile,
+    envFileRead,
     // dotenv does not override the process environment, and dotenv-cli spawns
     // node as a child, so values loaded from .env never appear in /proc.
     env: { ...fileEnv, ...parseEnvBlock(deps.readFile(`/proc/${pid}/environ`)) },
   };
-
-  assertBackendProcessCurrent({ pid: backend.pid, envFile, envFileRead, options, deps });
-  return backend;
 }
 
 async function checkSentryRelease(options, deps, backendEnv) {
@@ -607,6 +607,23 @@ async function checkSentryRelease(options, deps, backendEnv) {
     return { status: 'fail', detail: backendEnv.error.message };
   }
   const backend = backendEnv.backend;
+
+  // This freshness assertion belongs to release verification, not render
+  // configuration: the documented pre-restart render-image build runs while
+  // the previous backend process is still live and the new files are fresh.
+  if (backend.pid) {
+    try {
+      assertBackendProcessCurrent({
+        pid: backend.pid,
+        envFile: backend.envFile,
+        envFileRead: backend.envFileRead,
+        options,
+        deps,
+      });
+    } catch (error) {
+      return { status: 'fail', detail: error.message };
+    }
+  }
 
   const result = evaluateSentryEnv(backend.env, { expectSha: options.expectSha });
   return {

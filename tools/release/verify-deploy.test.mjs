@@ -291,6 +291,8 @@ test('verifyDeploy fails when the render image is missing and no build was reque
 
 test('verifyDeploy rebuilds an existing render image when asked', async () => {
   const deps = fakeDeps();
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0');
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
   deps.responses.set(
     'podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .',
@@ -489,6 +491,101 @@ test('verifyDeploy fails when the backend process predates the backend dist buil
   assert.equal(summary.ok, false);
   assert.equal(summary.checks.sentry.status, 'fail');
   assert.match(summary.checks.sentry.detail, /before apps\/backend\/dist was updated/);
+});
+
+function staleBackendWithConfiguredRenderImage(now) {
+  const deps = fakeDeps({ now: () => now });
+  const repoRoot = '/srv/apps/postmill/postmill-app';
+  const envFile = `${repoRoot}/.env`;
+  deps.files.set(
+    envFile,
+    'NODE_ENV=production\nVIDEO_RENDER_PODMAN_ENABLED=true\n' +
+      'VIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0');
+  deps.files.set('/proc/4321/stat', procStat(4321, (100000 - 7200) * 100));
+  deps.files.set('/proc/uptime', '100000.00 200000.00\n');
+  deps.stats.set(envFile, now - 60 * 1000);
+  deps.stats.set(`${repoRoot}/apps/backend/dist`, now - 30 * 1000);
+  deps.stats.set(`${repoRoot}/apps/backend/dist/apps/backend/src/main.js`, now - 30 * 1000);
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
+  deps.responses.set(
+    'podman image exists localhost/custom-render:release',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+  return deps;
+}
+
+test('verifyDeploy builds the configured render image before restart while the backend process is stale', async () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const deps = staleBackendWithConfiguredRenderImage(now);
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs(['--build-render-image']),
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.ok(
+    deps.calls.includes(
+      'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    ),
+  );
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy render check does not enforce process freshness when Sentry is skipped', async () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const deps = staleBackendWithConfiguredRenderImage(now);
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs([]),
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+});
+
+test('verifyDeploy fails loudly when render config cannot be resolved even with --build-render-image', async () => {
+  const deps = fakeDeps();
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => ({
+    status: 0,
+    stdout: 'MainPID=4321\nActiveState=inactive\nSubState=dead\n',
+  }));
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs(['--build-render-image']),
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /Could not resolve backend render configuration/);
+  assert.ok(!deps.calls.some((call) => call.startsWith('podman ')));
 });
 
 test('verifyDeploy builds when asked even if Podman rendering is disabled', async () => {
