@@ -2630,8 +2630,10 @@ export class PaymentsService {
 
     const now = new Date();
     const existing = await this._paymentEventRepository.getGracePeriod(customerRef, providerId);
-    // Already inside an unexpired grace window — keep it; don't re-notify or tear down.
-    if (existing && existing.getTime() > now.getTime()) {
+    // Any non-null marker means this unpaid episode is already in dunning, even
+    // after the window lapses. A later retry must not re-arm the window or
+    // re-notify; only a null marker (after recovery) opens a new one.
+    if (existing) {
       return { ok: true, grace: true };
     }
     const until = new Date(now.getTime() + this.GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);

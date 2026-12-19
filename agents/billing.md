@@ -165,7 +165,10 @@ self-host deployments skip the lock and the cap.
 immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
 window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
 via `isSubscriptionLive`. Failed add-on invoices notify the billing contact without changing the
-organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`: an
+organization's grace state or tier. Any non-null grace marker means the episode is already in
+dunning, even after its timestamp lapses — a later failed-payment retry does not extend the window
+or re-notify; only a null marker (after recovery) opens a new window. Recovery clears the marker in
+`PaymentsService.applyEvent`: an
 `active` update clears it only after `fetchSubscriptionState` confirms the live vendor subscription
 is still `active`/`trialing` — an older `active` update redelivered after a newer failure must not
 restore access — while a re-bind (a lapsed org's fresh purchase on a new ref) clears it outright. A
