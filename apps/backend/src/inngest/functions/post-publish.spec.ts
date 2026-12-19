@@ -169,8 +169,10 @@ const makeActivity = (over: any = {}) => {
     ]),
     postThreadFinisher: vi.fn(async () => []),
     updatePost: vi.fn(async () => {}),
+    savePartialPost: vi.fn(async () => {}),
     notifyPostPublished: vi.fn(async () => {}),
     notifyPostFailed: vi.fn(async () => {}),
+    notifyPostPublishOutcomeUnknown: vi.fn(async () => {}),
     notifyChannelError: vi.fn(async () => {}),
     changeState: vi.fn(async () => {}),
     refreshTokenWithCause: vi.fn(async () => ({ accessToken: 'new' })),
@@ -495,6 +497,79 @@ describe('runPostPublish handler', () => {
     );
     expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-1']);
     expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2726 — routes outcome_unknown to the neutral review notice instead of a publish failure', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: '',
+          releaseURL: '',
+          status: 'outcome_unknown',
+          error:
+            'Publish outcome unknown: Reddit accepted the submission but did not return a post id. Verify the post on Reddit before rescheduling.',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'X',
+      'post-1',
+      expect.stringContaining('Publish outcome unknown')
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
+    expect(errorCalls[0][3]).toContain('Publish outcome unknown');
+    expect(activity.savePartialPost).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2726 — preserves any already-resolved release ids on a partial outcome_unknown', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'abc123',
+          releaseURL: 'https://www.reddit.com/r/one/comments/abc123/a_title/',
+          status: 'outcome_unknown',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+    expect(activity.savePartialPost).toHaveBeenCalledWith(
+      'post-1',
+      'abc123',
+      releaseURL,
+      'org-1'
+    );
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    const notifyCall =
+      activity.notifyPostPublishOutcomeUnknown.mock.calls[0];
+    expect(notifyCall[3]).toContain('r/one');
+    expect(notifyCall[3]).toContain(releaseURL);
+    expect(notifyCall[4]).toBe(releaseURL);
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][3]).toContain(releaseURL);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
   });
 
   it('0.10 — a step-propagated RefreshTokenError (name only) reaches refresh-token', async () => {

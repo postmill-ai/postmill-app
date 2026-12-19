@@ -11,15 +11,23 @@ import {
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import {
   redactError,
+  SOCIAL_POST_STATUS_OUTCOME_UNKNOWN,
   SocialProvider,
   SocialPostPartialError,
   splitReleaseIds,
 } from '@postmill-ai/provider-kernel';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
 
 const MAX_RETRIES = 5;
+
+const OUTCOME_UNKNOWN_REVIEW_MESSAGE =
+  'Publish outcome unknown: the provider accepted the post without returning a post id. Verify the channel before rescheduling.';
 
 // Internal settings key holding the resumable state of a scheduled comment
 // fan-out that already wrote to some targets before a later target failed.
@@ -469,7 +477,9 @@ const runPostPublish = (postActivity: PostActivity) =>
       // a later bookkeeping failure must never be reported as a publish failure
       // (KAN-938). `update-post` and `notify-published` live outside this try.
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        let handlingOutcomeUnknown = false;
         try {
+          let publishResult: any[] | undefined;
           if (i === 0) {
             // KAN-948: stamp the attempt immediately before the provider call,
             // inside the existing step id so in-flight runs replay their memo.
@@ -495,7 +505,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               result,
               post.integration?.providerIdentifier ?? ''
             );
-            postsResults.push(...result);
+            publishResult = result;
           } else {
             if (postsList[i].delay) {
               await step.sleep(
@@ -601,15 +611,106 @@ const runPostPublish = (postActivity: PostActivity) =>
               };
               result = [merged, ...result.slice(1)];
             }
-            postsResults.push(...result);
+            publishResult = result;
           }
 
+          const outcomeUnknownResponse = (publishResult || []).find(
+            (response: any) =>
+              String(response?.status || '')
+                .trim()
+                .toLowerCase() === SOCIAL_POST_STATUS_OUTCOME_UNKNOWN
+          );
+          if (outcomeUnknownResponse) {
+            // The provider accepted the write but could not confirm the
+            // platform id (e.g. Reddit's submit websocket went silent and the
+            // submitted-listing lookup found nothing). The post may already be
+            // live, so this is not a definite failure: mark it for review and
+            // send the neutral outcome-unknown notice, never the failure notice
+            // or post.failed webhook that invite a duplicate retry. A failure
+            // in these review steps must propagate (Inngest retries them using
+            // the memoized publish result), not fall into the publish-failure
+            // catch below.
+            handlingOutcomeUnknown = true;
+            const baseReviewMessage =
+              typeof outcomeUnknownResponse.error === 'string' &&
+              outcomeUnknownResponse.error.trim()
+                ? redactError(outcomeUnknownResponse.error.trim(), 500)
+                : OUTCOME_UNKNOWN_REVIEW_MESSAGE;
+            const unknownPostId =
+              typeof outcomeUnknownResponse.postId === 'string'
+                ? outcomeUnknownResponse.postId.trim()
+                : '';
+            const unknownReleaseURL =
+              typeof outcomeUnknownResponse.releaseURL === 'string'
+                ? outcomeUnknownResponse.releaseURL.trim()
+                : '';
+            const resolvedSummary =
+              formatReleaseUrlsWithDestinations(unknownReleaseURL);
+            const reviewMessage = resolvedSummary
+              ? `${baseReviewMessage} Already published: ${resolvedSummary}.`
+              : baseReviewMessage;
+            if (unknownPostId) {
+              await step.run('save-partial-outcome-unknown', async () => {
+                if (typeof postActivity.savePartialPost === 'function') {
+                  await postActivity.savePartialPost(
+                    postsList[i].id,
+                    unknownPostId,
+                    unknownReleaseURL,
+                    organizationId
+                  );
+                }
+              });
+            }
+            await step.run('mark-outcome-unknown', () =>
+              postActivity.changeState(
+                postsList[i].id,
+                'ERROR',
+                organizationId,
+                reviewMessage,
+                i === 0 ? postsList : [postsList[i]]
+              )
+            );
+            const integrationName =
+              post?.integration?.name ??
+              capitalize(post?.integration?.providerIdentifier ?? '');
+            if (splitReleaseUrls(unknownReleaseURL).length) {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage,
+                  unknownReleaseURL
+                )
+              );
+            } else {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage
+                )
+              );
+            }
+            if (i === 0) {
+              return;
+            }
+            break postItems;
+          }
+
+          if (publishResult) {
+            postsResults.push(...publishResult);
+          }
           assertPlatformPostId(
             post.integration.providerIdentifier,
             postsResults[i]
           );
           break;
         } catch (err) {
+          if (handlingOutcomeUnknown) {
+            throw err;
+          }
           const rawErrorMessage = (err as any)?.message;
           const safeErrorMessage =
             typeof rawErrorMessage === 'string' && rawErrorMessage
