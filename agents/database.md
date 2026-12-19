@@ -73,20 +73,33 @@ performs this reset + deploy sequence against a temporary database and asserts t
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`, `RENAME CONSTRAINT`, `RENAME TO`),
-`ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL` (a
-nullable-to-required change that fails on existing `NULL` rows). Prisma's diff spells a rename as
-`DROP` + `ADD`, so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and
-SET NOT NULL rules are evaluated per clause, not per statement: Prisma folds many changes into
-one `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
+`DROP CONSTRAINT`, `DROP TYPE`, in-place renames (`RENAME COLUMN`, `RENAME CONSTRAINT`,
+`RENAME TO`), `ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL` (a
+nullable-to-required change that fails on existing `NULL` rows). It also reports **needs a data
+pre-check** findings for `CREATE UNIQUE INDEX`, `ALTER COLUMN ... SET DATA TYPE|TYPE` changes, and
+`ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY` when they target an existing table (a table
+created earlier in the same migration is exempt only when its `CREATE TABLE` is unconditional and
+row-free — `IF NOT EXISTS` and `AS SELECT`/CTAS targets count as existing — and the exemption follows
+migration execution order through executed `DO`/`EXECUTE` bodies (a table created inside a
+conditional, looped or exception-handled DO/EXECUTE body is not exempt) and decoded `U&"..."` relation
+names; SQL-standard `BEGIN ATOMIC` function bodies are not treated as executed). Prisma's diff spells a rename as `DROP` + `ADD`,
+so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and SET NOT NULL
+rules are evaluated per clause, not per statement: Prisma folds many changes into one
+`ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
 `SET NOT NULL` in the same statement, while each `SET NOT NULL` is still reported on its own.
 Commas inside type parentheses (`DECIMAL(10,2)`) or string defaults do not split a clause.
 PostgreSQL also lets `ALTER TABLE` column operations omit the `COLUMN` keyword (`DROP "y"`,
 `ADD "y" ...`, `ALTER "y" ...`, `RENAME "y" TO "z"`); the guard recognises those spellings too,
 without mistaking `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX ... RENAME TO`,
-or `ALTER TYPE ... RENAME VALUE` for a table/column/constraint change.
-Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`;
-`2` = empty input (upstream diff failed).
+or `ALTER TYPE ... RENAME VALUE` for a table/column/constraint change. `ALTER TABLE ... DROP type`
+remains a column drop, not a `DROP TYPE` statement.
+`--ignore-data-prechecks` suppresses only the pre-check findings (used for the
+accumulated `origin/main` schema diff; added migration files run with every finding
+enabled). Exit codes: `1` = findings and no override; `0` = clean or
+`ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input (upstream diff failed). The timestamp guard
+`tools/db/migration-timestamp-guard.mjs` pins the four allowlisted release/v1.7.0 migration names
+instead of allowing any pair under those timestamps; with `--base-ref`/`--base-dir` it also rejects
+a new migration that sorts before the latest base migration.
 
 ## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
 
@@ -102,6 +115,8 @@ Runs against a service container `postgres:17-alpine` (`postmill-local`/`postmil
    - `pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel libraries/.../schema.prisma --exit-code` must exit `0`; exit `2` (divergence) fails the job. A schema edit without a matching migration is caught here.
    - Runtime-only `mastra_*` tables live outside the Prisma schema and cannot appear as drift (app never boots in CI).
 2. **Destructive guard vs origin/main** (step `Destructive schema guard (vs origin/main)`): diffs `origin/main`'s `schema.prisma` against the branch schema, pipes to `tools/db/schema-destructive-guard.mjs --file`, gated by the `ALLOW_DESTRUCTIVE_SCHEMA` repo variable.
+3. **Added migration SQL guard** (step `Destructive schema guard (added migrations)`): resolves the event base ref, checks migration ordering with `migration-timestamp-guard.mjs --base-ref`, and runs `schema-destructive-guard.mjs --file` on every `migration.sql` directory added relative to that ref (hand-written SQL is otherwise invisible to `migrate diff`).
+4. **Upgrade regression runs**: `tools/db/migration-upgrade.test.mjs` applies base migrations then head migrations from both `release/v1.7.0` and `v1.6.0`.
 
 ## migrate-deploy-safe vs postmill-migrate.sh
 
