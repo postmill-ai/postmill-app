@@ -503,13 +503,18 @@ export class PostsRepository {
       PUBLIC_POSTS_MAX_LIMIT
     );
     const rawCursor = query.cursor as string | number | null | undefined;
+    const rawNextCursor = query.nextCursor;
     let afterCursor: PublicPostsCursor | null = null;
     let legacyOffset = 0;
-    const offset = parseLegacyPublicPostsOffset(rawCursor);
-    if (offset != null) {
-      legacyOffset = offset;
+    if (rawNextCursor != null) {
+      afterCursor = decodePublicPostsCursor(String(rawNextCursor));
     } else if (rawCursor != null) {
-      afterCursor = decodePublicPostsCursor(String(rawCursor));
+      const offset = parseLegacyPublicPostsOffset(rawCursor);
+      if (offset != null) {
+        legacyOffset = offset;
+      } else {
+        afterCursor = decodePublicPostsCursor(String(rawCursor));
+      }
     }
 
     const lowerDate = afterCursor

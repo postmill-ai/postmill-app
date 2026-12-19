@@ -143,8 +143,8 @@ describe('Postmill SDK HTTP calls', () => {
     ]);
   });
 
-  it('lists posts with query string, always paged as { posts, cursor }', async () => {
-    mockJsonResponse({ posts: [], cursor: null });
+  it('lists posts with query string, always paged as { posts, cursor, nextCursor }', async () => {
+    mockJsonResponse({ posts: [], cursor: null, nextCursor: null });
 
     const client = new Postmill('pm_live_123');
     const result = await client.postList({
@@ -158,6 +158,25 @@ describe('Postmill SDK HTTP calls', () => {
     expect(url).toContain('endDate=');
     expect(result.posts).toEqual([]);
     expect(result.cursor).toBeNull();
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it('sends both the legacy numeric cursor and the additive nextCursor', async () => {
+    mockJsonResponse({ posts: [], cursor: 200, nextCursor: null });
+
+    const client = new Postmill('pm_live_123');
+    const result = await client.postList({
+      startDate: '2026-01-01T00:00:00.000Z',
+      endDate: '2026-01-31T23:59:59.000Z',
+      cursor: 100,
+      nextCursor: 'opaque-token',
+    });
+
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toContain('cursor=100');
+    expect(url).toContain('nextCursor=opaque-token');
+    expect(result.cursor).toBe(200);
+    expect(result.nextCursor).toBeNull();
   });
 
   it('resolves undefined for a 2xx response with an empty body', async () => {

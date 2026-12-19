@@ -66,14 +66,15 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Pagination
 
-`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; pass the opaque `cursor` from the previous response to fetch the next page. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
+`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor, nextCursor }`; pass the opaque `nextCursor` from the previous response to fetch the next page. Both `cursor` (the legacy numeric offset) and `nextCursor` (the opaque keyset cursor) are `null` on the last page. Legacy callers can keep sending the numeric `cursor` and advancing it by the page size. Channel-less drafts (posts with no integration) are omitted.
 
 A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
 
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
-| `?cursor=` | Opaque keyset cursor returned by the previous page. Legacy numeric offsets are still accepted. |
+| `?nextCursor=` | Opaque keyset cursor returned as `nextCursor` by the previous page. |
+| `?cursor=` | Legacy numeric offset returned as `cursor` by the previous page. |
 
 ## Idempotency
 

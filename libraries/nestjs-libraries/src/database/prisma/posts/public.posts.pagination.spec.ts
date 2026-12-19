@@ -193,11 +193,11 @@ describe('public posts keyset pagination', () => {
     );
     const { repository, findMany, candidateQuery } = makeRepository(rows);
     const cursorPost = rows[3999];
-    const cursor = encodePublicPostsCursor(cursorPost);
+    const nextCursor = encodePublicPostsCursor(cursorPost);
 
     const result = await repository.getPosts(
       'org-1',
-      baseQuery({ limit: 100, cursor }),
+      baseQuery({ limit: 100, nextCursor }),
       undefined,
       { complete: true }
     );
@@ -248,7 +248,7 @@ describe('public posts keyset pagination', () => {
     });
     const deepPage = await repository.getPosts(
       'org-1',
-      baseQuery({ limit: 100, cursor: deepCursor }),
+      baseQuery({ limit: 100, nextCursor: deepCursor }),
       undefined,
       { complete: true }
     );
@@ -288,7 +288,7 @@ describe('public posts keyset pagination', () => {
 
     const { repository } = makeRepository(rows);
     const seen: string[] = [];
-    let cursor: string | undefined;
+    let nextCursor: string | undefined;
 
     for (let pages = 0; pages < 20; pages += 1) {
       const result = await repository.getPosts(
@@ -297,7 +297,7 @@ describe('public posts keyset pagination', () => {
           startDate: '2026-06-01T00:00:00.000Z',
           endDate: '2026-06-03T23:59:59.999Z',
           limit: 1,
-          ...(cursor ? { cursor } : {}),
+          ...(nextCursor ? { nextCursor } : {}),
         } as any,
         undefined,
         { complete: true }
@@ -309,7 +309,7 @@ describe('public posts keyset pagination', () => {
         )
       );
       if (result.length <= 1) break;
-      cursor = encodePublicPostsCursor(page[page.length - 1]);
+      nextCursor = encodePublicPostsCursor(page[page.length - 1]);
     }
 
     expect(seen).toEqual([
@@ -388,13 +388,13 @@ describe('public posts keyset pagination', () => {
     ];
     const { repository } = makeRepository(rows);
     const seen: string[] = [];
-    let cursor: string | undefined;
+    let nextCursor: string | undefined;
     let pages = 0;
 
     while (true) {
       const result = await repository.getPosts(
         'org-1',
-        baseQuery({ limit: 3, ...(cursor ? { cursor } : {}) }),
+        baseQuery({ limit: 3, ...(nextCursor ? { nextCursor } : {}) }),
         undefined,
         { complete: true }
       );
@@ -404,7 +404,7 @@ describe('public posts keyset pagination', () => {
       );
       pages += 1;
       if (result.length <= 3) break;
-      cursor = encodePublicPostsCursor(page[page.length - 1]);
+      nextCursor = encodePublicPostsCursor(page[page.length - 1]);
       expect(pages).toBeLessThan(20);
     }
 
@@ -443,7 +443,21 @@ describe('public posts keyset pagination', () => {
     expect(parseLegacyPublicPostsOffset('not-a-cursor')).toBeNull();
   });
 
-  it('rejects a malformed opaque cursor with 400', async () => {
+  it('rejects a malformed nextCursor with 400', async () => {
+    const { repository, findMany, candidateQuery } = makeRepository([]);
+    await expect(
+      repository.getPosts(
+        'org-1',
+        baseQuery({ nextCursor: 'definitely-not-a-cursor' }),
+        undefined,
+        { complete: true }
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(candidateQuery).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed legacy cursor with 400', async () => {
     const { repository, findMany, candidateQuery } = makeRepository([]);
     await expect(
       repository.getPosts(
