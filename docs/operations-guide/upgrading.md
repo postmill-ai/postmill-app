@@ -117,6 +117,14 @@ deploy boot) so the boot reconciliation materializes delivery rows for legacy ro
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 
+**Provider-identity migration.** Stop all pre-v2.0.0 replicas before applying
+`20261219120000_user_provider_identity_partial_unique`. Pre-v2 binaries write `User.providerId = ''`
+for LOCAL accounts; the migration installs a partial unique `(providerName, providerId)` index that
+ignores blank subjects (replacing the earlier pre-v2 plain unique index), normalizes blank rows to
+`NULL`, and the repeatable boot reconciliation normalizes any blanks written by an old replica.
+Stopping old replicas first prevents them from continuing to serve or write against the new index
+contract.
+
 Digest delivery has its own mixed-version boundary: v2.0.0 moves claimed batches from
 `NotificationDigestQueue` into the additive `NotificationDigestDelivery` table so v1.7.0 workers
 never select a batch a v2.0.0 worker owns. To close the remaining select-before-move window,
@@ -153,7 +161,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-eight migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds ninety-four migrations since v1.6.0. Stop old pre-v2.0.0 replicas
+  before migrating; they write blank `User.providerId` values that
+  `20261219120000_user_provider_identity_partial_unique` normalizes. They are schema-additive or
   scoped data repairs/backfills; none drops tables or columns, adds a required column without a
   default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261220000026_lifetime_code_legacy_receipt`
   itself deletes no rows. The container applies them automatically before it starts serving
@@ -237,10 +247,14 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261220000007_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
     storage-object deletions after organization/account erasure. (Renamed from
     `20261212000000_storage_cleanup_tasks` before release to avoid a timestamp collision.)
-  - `20261220000008_user_provider_identity_unique` normalizes blank `User.providerId` to `NULL`,
-    unlinks duplicate provider identities (keeping the oldest account linked and setting newer
-    duplicates to `NULL`), and adds a unique `(providerName, providerId)` index. (Renamed from
-    `20261212000000_user_provider_identity_unique` before release to avoid a timestamp collision.)
+  - `20261219120000_user_provider_identity_partial_unique` locks `User`, normalizes blank
+    `User.providerId` rows to `NULL`, unlinks duplicate real identities (keeping the oldest linked),
+    and creates a partial unique `(providerName, providerId)` index
+    `WHERE "providerId" IS NOT NULL AND "providerId" <> ''` so pre-v2 replicas writing blank
+    subjects cannot collide. It folds in the earlier pre-v2 provider-identity cleanup so fresh
+    upgrades apply cleanly, and drops any plain unique index left by the earlier migration
+    (`DROP INDEX IF EXISTS`). Stop old pre-v2.0.0 replicas before migrating; the repeatable boot
+    reconciliation also normalizes blank subjects to `NULL`.
   - `20261212020000_provider_config_single_active` locks `AIOrgProviderConfig`, `MediaProviderConfig`,
     and `OrgShortLinkConfig`, deactivates duplicate active configs per organization (keeping the most
     recently updated row), and adds partial unique indexes on active configs for each table.
@@ -311,8 +325,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     crash-recovery of extra-artifact fan-out.
   - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` so a retried
     save-media request reconciles to the same row; the unique `(organizationId, saveAttemptKey)`
-    constraint is attached by `20261220000027_file_save_attempt_key_unique_constraint`. Existing
-    rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
+    constraint is attached by `20261220000027_file_save_attempt_key_unique_constraint`, which
+    builds the index under a blocking table lock on `File` (maintenance window). Existing rows
+    keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
   - `20261217120000_subscription_pending_approval_period` adds nullable
     `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
     revisions wait for the next billing cycle and an abandoned approval is not applied at renewal.
@@ -344,8 +359,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
     so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
     while the permanent tombstone survives cleanup of detached rows.
-  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
-    `DROP INDEX`:
+  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus four concurrent
+    `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
@@ -359,9 +374,21 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`),
     `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`),
     `20261217140200_social_comment_platform_comment_id_idx`
-    (`SocialComment_platformCommentId_idx`) and
-    `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`).
+    (`SocialComment_platformCommentId_idx`), `20261218100000_file_storage_identity_keys_v4_idx`
+    (`File_storageIdentityKeys_v4_current_idx`) and
+    `20261219100000_file_ready_notice_pending_idx`
+    (`File_readyNoticePending_createdAt_idx`). The concurrent drops are
+    `20261218100100_drop_file_storage_identity_keys_legacy_idx`,
+    `20261218100200_drop_file_storage_identity_keys_v3_idx`,
+    `20261218234000_email_log_provider_message_idx_drop` and
+    `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`.
+  - `20261218150000_email_log_delivery_identity_unique_idx` (`EmailLog`) and
+    `20261220000027_file_save_attempt_key_unique_constraint` (`File`) attach unique table
+    constraints rather than standalone `CREATE UNIQUE INDEX` statements because the schema
+    pre-check gate flags standalone unique indexes on existing tables. PostgreSQL builds those
+    unique indexes while holding a table lock that blocks writes to `EmailLog` and `File`; schedule
+    the upgrade in a maintenance window and expect those two migrations to stall writes on their
+    tables while they build.
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -378,17 +405,22 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The fifteen index migrations do not block writes to `Post`, `File`,
-  `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
-  and the new container serves nothing until every migration, including these index builds, has
-  finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
-  each is a single-statement migration that Prisma runs outside a transaction. If a build fails
-  or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
+- **Concurrent index builds.** The fifteen concurrent `CREATE INDEX CONCURRENTLY` migrations do not
+  block writes to `Post`, `File`, `Design`, `SocialComment` or `EmailLog`, but they take longer on
+  large tables (`Post` is usually the largest), and the new container serves nothing until every
+  migration, including these index builds, has finished, so redeploy in a maintenance window.
+  The separate table-constraint migrations `20261218150000_email_log_delivery_identity_unique_idx`
+  and `20261220000027_file_save_attempt_key_unique_constraint` do block writes to `EmailLog` and
+  `File` while they build their unique indexes. `CONCURRENTLY` cannot run inside a transaction, so
+  each concurrent migration is a single-statement migration that Prisma runs outside a transaction.
+  If a build fails or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid
+  indexes with:
   ```sql
   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
   ```
-  Twelve of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
-  other three fail because the index already exists. In either case, drop the index named above,
+  Twelve of the fifteen concurrent migrations use `IF NOT EXISTS`, so a plain retry would keep the
+  invalid index; the other three fail because the index already exists. In either case, drop the
+  index named above,
   mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
@@ -493,6 +525,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.
+- **Legacy TIFF files are converted to PNG on first boot without deleting the originals.** TIFF
+  uploads stored before the upload MIME map learned `.tif` are `document` rows, and legacy inline
+  Designer TIFF assets are `image` rows containing TIFF bytes; the `BackfillService` converts
+  single-page files to PNG so browsers and pickers can display them and updates the rows to the new
+  PNG paths. The original TIFF objects stay in storage, so multi-page scans, layered files and CMYK
+  masters remain recoverable from the uploads volume or bucket. Multi-page document-row TIFFs are
+  left untouched as documents rather than flattened to a first-page image, and TIFFs larger than
+  the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`, default 50 MB) are skipped before reading and
+  left unchanged. No manual step or environment variable is required.
 - **Permission changes.**
   - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
     `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without

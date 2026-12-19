@@ -272,7 +272,7 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-eight since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (ninety-four since v1.6.0) are backward-compatible. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`

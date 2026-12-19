@@ -13,6 +13,7 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { redactSecrets } from '@postmill-ai/provider-kernel';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
@@ -1503,7 +1504,7 @@ export class DesignBulkCreateService extends DesignBulkService {
       userId: userId ?? job.userId ?? undefined,
       jobId: job.id,
       title: 'Bulk Create failed',
-      message: `The Bulk Create batch could not be completed: ${error}`,
+      message: `The Bulk Create batch could not be completed: ${redactSecrets(error)}`,
       metadata: { exportOutcome: 'failed' },
     });
   }
