@@ -760,6 +760,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
+- `TelemetryService.logGenAi` (`ai/governance/telemetry.service.ts`) logs structured
+  provider-call fields through `createLogger` from
+  `@reaatech/a2a-reference-observability`. As of 0.2.1 that logger recursively redacts
+  structured fields whose normalized key is a credential name (`password`,
+  `authorization`, `token`, `accessToken`, `refreshToken`, `idToken`, `apiKey`,
+  `apiKeys`, `apiKeyIdentitiesJson`, `credential`, `credentials`, `clientSecret`,
+  `secret`). Redaction applies to structured fields only, not message strings, so keep
+  credentials out of messages/URLs and do not rely on `logGenAi` to scrub free text.
+  The provider-call fields we log (`domain`, `providerId`, `version`, `ok`,
+  `latencyMs`, `costUsd`, `error`) are unaffected.
 - Short-link failure diagnostics reduce destination URLs — and any URLs echoed in provider
   error bodies — to scheme + host before logging (`short-linking/url-log-sanitizer.ts`).
   Never log the original path, query, fragment or userinfo; they can carry reset tokens,
