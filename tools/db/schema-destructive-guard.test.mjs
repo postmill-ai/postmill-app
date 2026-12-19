@@ -1044,6 +1044,37 @@ test('flags renames on Unicode-escaped quoted identifiers', () => {
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('flags renames and drops after Unicode-escaped identifiers with dollar-quoted UESCAPE', () => {
+  // KAN-2696: UESCAPE takes any PostgreSQL Sconst, including dollar-quoted
+  // strings. The dollar-quoted clause belongs to the U&"..." identifier token,
+  // so consuming it must not stop tokenAt/masking from seeing the action.
+  const sql =
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $q$!$q$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE public.U&"tbl" UESCAPE $esc$!$esc$ RENAME a TO b;\n' +
+    'DO $do$ BEGIN ALTER TABLE U&"tbl" UESCAPE $$!$$ RENAME TO y; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"tbl\" UESCAPE $$!$$ RENAME a TO b'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"tbl" UESCAPE $q$!$q$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ DROP b;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 7\)/);
+  assert.doesNotMatch(result.stderr, /\(line 8\)/);
+  const findings = result.stderr.match(
+    /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
+  );
+  assert.equal(findings?.length, 7, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
