@@ -718,6 +718,63 @@ test('still blocks a DROP in a U& Unicode string code body', () => {
   assert.doesNotMatch(result.stderr, /\(line 3\)/);
 });
 
+test('decodes Unicode escapes in U& string literals that hide destructive keywords', () => {
+  // Regression for KAN-2694: PostgreSQL decodes `\0044` (and `!0044` with
+  // UESCAPE) to `D`, so the guard must scan the decoded command text.
+  const sql =
+    `DO $$ BEGIN EXECUTE U&'\\0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE U&'!0044ROP TABLE z' UESCAPE '!'; END $$;\n` +
+    `DO U&'\\0044ROP TABLE z';\n` +
+    `CREATE FUNCTION f() RETURNS void AS U&'BEGIN \\0044ROP TABLE z; END' LANGUAGE plpgsql;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('decodes U& escapes in EXECUTE renames, six-digit escapes, and E-string UESCAPE', () => {
+  const sql =
+    `DO $do$ BEGIN EXECUTE u&'\\+000041LTER TABLE x \\0052ENAME TO y'; END $do$;\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x !0052ENAME TO y' UESCAPE E'!'; END $do$;\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x !0044ROP COLUMN c' UESCAPE $$!$$; END $do$;\n` +
+    `DO U&'BEGIN ALTER TABLE x !0052ENAME TO y; END' UESCAPE '!';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+});
+
+test('decodes U& escapes before the NOT NULL clause check', () => {
+  const sql =
+    `DO U&'BEGIN ALTER TABLE x ADD COLUMN c TEXT NOT NULL; END';\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x ADD COLUMN c TEXT NOT NULL' UESCAPE '!'; END $do$;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2);
+});
+
+test('maps U& escaped body findings to their original source line', () => {
+  const sql = "DO U&'BEGIN\n  ALTER TABLE x \\0052ENAME TO y;\nEND';";
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+});
+
+test('does not over-decode U& literals with doubled escapes or a custom UESCAPE', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE U&'\\\\0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE U&'\\0044ROP TABLE z' UESCAPE '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE '\\0044ROP TABLE z'; END $$;\n` +
+    `ALTER TABLE x ALTER COLUMN c SET DEFAULT U&'\\0044ROP TABLE z';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('detects DROP TABLE when the keywords span lines', () => {
   const result = runGuard('DROP\nTABLE "Gone";');
 
