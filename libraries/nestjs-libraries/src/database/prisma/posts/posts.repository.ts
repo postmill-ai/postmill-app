@@ -31,6 +31,7 @@ import {
   decodePublicPostsCursor,
   parseLegacyPublicPostsOffset,
   publicPostsKey,
+  PUBLIC_POSTS_LEGACY_CHUNK_SIZE,
   PUBLIC_POSTS_MAX_LIMIT,
   PublicPostsCursor,
 } from './public.posts.cursor';
@@ -516,7 +517,12 @@ export class PostsRepository {
       ? new Date(Math.max(startDate.getTime(), afterCursor.publishDateMs))
       : startDate;
 
-    const chunkSize = limit + 1;
+    // Legacy numeric offsets discard entries one at a time; fetch them in
+    // larger fixed chunks so a deep offset cannot trigger one query per row.
+    const chunkSize =
+      legacyOffset > 0
+        ? Math.max(limit + 1, PUBLIC_POSTS_LEGACY_CHUNK_SIZE)
+        : limit + 1;
     const needed = limit + 1;
     const heap = new OccurrenceHeap();
     const results: any[] = [];
