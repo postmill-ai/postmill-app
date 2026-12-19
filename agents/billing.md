@@ -536,6 +536,24 @@ super-admin branch to the billing path.
   `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref. A grant to an org with a
   lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
   modified, so the grant would rebind the org without changing its plan.
+- **Organization/account erasure cancels a vendor-billed subscription first.**
+  `PaymentsService.prepareOrganizationDeletion` preflights every organization an erasure will
+  remove (provider, customer ref, and — when the adapter supports it — the live vendor state,
+  with the same row-based dunning fallback as the plan grant; a canceled/absent vendor state
+  needs no vendor write, a lookup failure refuses). Only after every target preflights does
+  `cancelPreparedOrganizationDeletion` call the adapter's `cancelNow` (base plan and add-ons),
+  outside the Prisma teardown transaction and before any rows are removed. Manual and lifetime
+  rows have no vendor subscription and still delete. Account deletion first writes durable
+  `OrganizationDeletionIntent` claims under the membership/owner locks, and membership admission
+  refuses organizations with a pending claim, so a concurrent join cannot preserve an
+  organization whose vendor subscription was already cancelled. An unconfirmed claim expires
+  after 15 minutes so a crash between claiming and cancelling cannot block joins forever; a claim
+  with a recorded vendor cancellation never expires and stays until the erasure completes. The
+  cancellation outcome stays on the intent until the local teardown commits (the organization
+  delete cascades it); if the
+  local transaction fails after a vendor cancellation, the error tells the caller to retry and
+  the intent records the failure so the retry finishes the erasure rather than leaving a
+  surviving organization with a cancelled subscription.
 - **A failed local grant after vendor cancellation is recoverable.** `grantSubscription` persists
   a `SubscriptionGrantIntent` with the previous binding/plan snapshot before calling `cancelNow`,
   marks the vendor cancellation outcome on it, and clears it only after `addSubscription` succeeds.
