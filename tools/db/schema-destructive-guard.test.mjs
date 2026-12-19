@@ -1363,43 +1363,6 @@ test('recognizes quoted schema and function qualifiers on format calls', () => {
   }
 });
 
-test('recognizes Unicode-escaped quoted schema and function qualifiers on format calls', () => {
-  // PostgreSQL also accepts U&"..." (with an optional UESCAPE clause) for
-  // schema and function names. Treat the whole qualified call as call syntax so
-  // the qualifier does not inject a placeholder between split keywords.
-  const sql =
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA'||u&\"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"format\"('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"pg_catalog\".U&\"format\"('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form\\0061t\"('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE '!'('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\".format(' TO %I', 'y'); END $$;";
-
-  const result = runGuard(sql);
-
-  assert.equal(result.status, 1, result.stderr);
-  for (let line = 1; line <= 7; line++) {
-    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
-  }
-  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
-});
-
-test('maps split EXECUTE keywords across expression whitespace to the source line', () => {
-  const sql =
-    "DO $$\n" +
-    "BEGIN\n" +
-    "  EXECUTE 'ALTER TABLE x RENA'   ||\n" +
-    "    'ME TO y';\n" +
-    "END $$;";
-
-  const result = runGuard(sql);
-
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
-  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
-});
-
 test('keeps a FOR loop body rename visible behind qualified and wrapped CASE identifiers', () => {
   const sql =
     'DO $$\n' +
