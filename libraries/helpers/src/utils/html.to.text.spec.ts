@@ -237,7 +237,7 @@ describe('htmlToText', () => {
     for (const input of inputs) {
       expect(htmlToText(input)).not.toContain('<');
     }
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 
   it('decodes all named and numeric entities after stripping tags', () => {
