@@ -51,10 +51,10 @@ overrides:
   # form-data >=4.0.0 <4.0.6: high CRLF injection (GHSA-hmw2-7cc7-3qxx), pulled as a
   # direct dependency. Bump vulnerable 4.x to patched 4.0.x (same major).
   'form-data@>=4.0.0 <4.0.6': '>=4.0.6 <5'
-  # fast-xml-parser <4.5.4: critical entity-encoding bypass + high DoS (GHSA-m7jm-9gc2-mpf2),
-  # pulled by @aws-sdk/client-sesv2@3.800.0 -> @aws-sdk/core@3.799.0 (pins 4.4.1). Bump the
-  # vulnerable 4.x to patched 4.5.x (same major, API-compatible); newer aws-sdk paths use 5.x.
-  'fast-xml-parser@>=4.0.0-beta.3 <4.5.5': '^4.5.5'
+  # fast-xml-parser <=5.12.0: low quadratic CPU consumption (GHSA-474x-hrwr-fgx4, fixed >=5.12.0)
+  # and moderate quadratic-time ReDoS (GHSA-7cfw-w2rf-f3jc, fixed >=5.12.1), pulled by
+  # @langchain/community and @aws-sdk/client-sesv2 -> @aws-sdk/core. Bump to the patched 5.12.1+ line.
+  'fast-xml-parser@<=5.12.0': '>=5.12.1 <6'
   # esbuild <0.28.1: high missing binary integrity verification in Deno module enables remote
   # code execution via NPM_CONFIG_REGISTRY (GHSA-gv7w-rqvm-qjhr), pulled by terser-webpack-plugin,
   # vite, and @prisma/config. Bump vulnerable <0.28.1 to patched 0.28.x (same major).
@@ -200,7 +200,6 @@ overrides:
   'probe-image-size': '^7.4.0'
   'basic-ftp': '^6.2.2'
   '@fastify/busboy': '^3.2.2'
-  'fast-xml-parser': '^4.5.5'
   'form-data': '^2.5.6'
   'happy-dom': '^21.0.4'
   'ip-address': '^10.3.1'
