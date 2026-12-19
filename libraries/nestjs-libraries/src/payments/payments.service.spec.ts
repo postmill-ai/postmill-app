@@ -978,6 +978,64 @@ describe('handleWebhook pipeline', () => {
     expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_dun', expect.any(Date));
   });
 
+  it('sends the payment-failed notice only to enabled owners and overrides the budget toggle', async () => {
+    const { service, organizationService, notificationService } = build();
+    organizationService.getTeam.mockResolvedValueOnce({
+      users: [
+        {
+          disabled: false,
+          roleRef: { key: 'owner', isSystem: true },
+          user: { id: 'owner-1', activated: true },
+        },
+        {
+          disabled: true,
+          roleRef: { key: 'owner', isSystem: true },
+          user: { id: 'disabled-owner', activated: true },
+        },
+        {
+          disabled: false,
+          roleRef: { key: 'owner', isSystem: true },
+          user: { id: 'unactivated-owner', activated: false },
+        },
+        {
+          disabled: false,
+          roleRef: { key: 'owner', isSystem: false },
+          user: { id: 'custom-role-owner', activated: true },
+        },
+        {
+          disabled: false,
+          roleRef: { key: 'editor', isSystem: true },
+          user: { id: 'editor-1', activated: true },
+        },
+        {
+          disabled: false,
+          roleRef: { key: 'viewer', isSystem: true },
+          user: { id: 'viewer-1', activated: true },
+        },
+      ],
+    });
+
+    await expect(
+      service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+        isAddon: true,
+      })
+    ).resolves.toEqual({ ok: true });
+
+    expect(organizationService.getTeam).toHaveBeenCalledWith('org-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'budget',
+        override: true,
+        targetUserIds: ['owner-1'],
+      })
+    );
+  });
+
   it('returns the adapter ackBody verbatim when one is given', async () => {
     const { service, capability } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_a', eventType: 'ping', events: [], ackBody: { pong: true } });

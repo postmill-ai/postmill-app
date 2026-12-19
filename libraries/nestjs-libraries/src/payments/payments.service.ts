@@ -2660,12 +2660,27 @@ export class PaymentsService {
     }
     await this._runGuardedEffect(context, effectKey, async () => {
       try {
+        const team = await this._organizationService.getTeam(org.id);
+        const ownerIds = (team?.users || [])
+          .filter(
+            (member) =>
+              member.roleRef?.key === 'owner' &&
+              member.roleRef.isSystem &&
+              !member.disabled &&
+              member.user.activated !== false,
+          )
+          .map((member) => member.user.id);
+        if (ownerIds.length === 0) {
+          return;
+        }
         await this._notificationService.notify({
           orgId: org.id,
           category: 'budget',
           title: 'Payment failed — action needed',
           message,
           link: (process.env.FRONTEND_URL || '') + '/billing',
+          override: true,
+          targetUserIds: ownerIds,
         });
       } catch (err) {
         this._logger.warn(
