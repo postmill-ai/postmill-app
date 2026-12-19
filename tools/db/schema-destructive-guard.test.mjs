@@ -1107,6 +1107,31 @@ test('decodes E-string escapes in UESCAPE clauses before validating them', () =>
   assert.equal(findings.length, 5, result.stderr);
 });
 
+test('flags renames and drops after dollar-quoted UESCAPE clauses in code bodies', () => {
+  // The dollar-quoted clause must also stay attached to the U&"..." identifier
+  // token when the ALTER TABLE runs inside a DO block, EXECUTE string or
+  // function body, and a bare column DROP must still be reported.
+  const sql =
+    'DO $do$ BEGIN ALTER TABLE U&"tbl" UESCAPE $$!$$ RENAME TO y; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"tbl\" UESCAPE $$!$$ RENAME a TO b'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"tbl" UESCAPE $q$!$q$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ DROP b;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 4\)/);
+  assert.doesNotMatch(result.stderr, /\(line 5\)/);
+  const findings = result.stderr.match(
+    /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
+  );
+  assert.equal(findings?.length, 4, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
