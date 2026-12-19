@@ -17,6 +17,7 @@ import {
 import { FAQComponent } from '@postmill-ai/frontend/components/billing/faq.component';
 import { useSWRConfig } from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { updateUserSelfTier } from '@postmill-ai/frontend/components/layout/user-self.cache';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
@@ -621,7 +622,7 @@ export const MainBillingComponent: FC<{
           pendingTier: null,
           cancelAt: null,
         }));
-        mutate('/user/self');
+        void updateUserSelfTier(mutate, billing).catch(() => undefined);
         toast.show(
           t(
             'billing_subscription_updated_successfully',

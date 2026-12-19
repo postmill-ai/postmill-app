@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { updateUserSelfTier } from '@postmill-ai/frontend/components/layout/user-self.cache';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
@@ -371,7 +372,7 @@ export const SubscriptionPanel: React.FC = () => {
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
       refreshSubscriptionData();
-      mutate('/user/self');
+      void updateUserSelfTier(mutate, selectedTier).catch(() => undefined);
     } catch (err) {
       toaster.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
     } finally {
@@ -484,7 +485,7 @@ export const SubscriptionPanel: React.FC = () => {
         );
         return;
       }
-      mutate('/user/self');
+      void updateUserSelfTier(mutate, currentTier).catch(() => undefined);
       toaster.show(t('pending_change_cleared', 'Pending change cleared'), 'success');
     } catch (err) {
       toaster.show(t('undo_pending_failed', 'Failed to undo pending change'), 'warning');

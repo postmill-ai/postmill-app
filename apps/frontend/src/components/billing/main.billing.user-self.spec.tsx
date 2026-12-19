@@ -169,8 +169,9 @@ beforeEach(() => {
       return { ok: true, status: 200, json: async () => rawUser(rawTier) };
     }
     if (url === '/billing/subscribe') {
-      const body = JSON.parse(String(init?.body ?? '{}'));
-      rawTier = body.billing;
+      // The immediate in-place change returns before the provider webhook
+      // updates the local Subscription row, so GET /user/self still reports the
+      // old tier until the webhook lands.
       return { ok: true, json: async () => ({ id: 'x' }) };
     }
     if (url === '/billing/prorate') {
@@ -181,7 +182,7 @@ beforeEach(() => {
 });
 
 describe('MainBillingComponent /user/self cache after an in-place plan change', () => {
-  it('revalidates the raw user so useUser().tier becomes the new plan object', async () => {
+  it('shows the new plan object immediately and keeps it after revalidating before the webhook updates /user/self', async () => {
     renderWithUser(<MainBillingComponent sub={subscription} />);
 
     await waitFor(() =>
@@ -220,5 +221,7 @@ describe('MainBillingComponent /user/self cache after an in-place plan change', 
     expect(mocks.toast).toHaveBeenCalledWith(
       'Subscription updated successfully'
     );
+    // The mocked webhook has not landed, so the server payload stayed stale.
+    expect(rawTier).toBe('TEAM');
   });
 });

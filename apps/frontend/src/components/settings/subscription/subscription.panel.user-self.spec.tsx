@@ -158,9 +158,12 @@ beforeEach(() => {
     }
     if (url === '/billing/change-plan') {
       const body = JSON.parse(String(init?.body ?? '{}'));
-      subscriptionTier = body.tier;
-      rawTier = body.tier;
-      pendingTier = null;
+      // The immediate change/undo clears local pending markers, but the active
+      // tier in /user/self is written by the asynchronous provider webhook, so
+      // GET /user/self keeps reporting the pre-webhook tier for now.
+      if (body.tier === subscriptionTier) {
+        pendingTier = null;
+      }
       return { ok: true, json: async () => ({ ok: true }) };
     }
     return { ok: true, json: async () => ({}) };
@@ -168,7 +171,7 @@ beforeEach(() => {
 });
 
 describe('SubscriptionPanel /user/self cache', () => {
-  it('revalidates the raw user after an immediate plan change so useUser().tier is the new plan object', async () => {
+  it('shows the new plan object immediately after an immediate plan change, even when /user/self is still pre-webhook', async () => {
     renderSubscriptionPanel();
 
     await waitFor(() =>
@@ -206,9 +209,10 @@ describe('SubscriptionPanel /user/self cache', () => {
       String(pricing.AGENCY.month_price)
     );
     expect(mocks.toast).toHaveBeenCalledWith('Plan updated', 'success');
+    expect(rawTier).toBe('TEAM');
   });
 
-  it('revalidates the raw user after a successful undo so useUser().tier is the restored plan object', async () => {
+  it('shows the restored plan object after a successful undo even when /user/self is still stale', async () => {
     subscriptionTier = 'TEAM';
     pendingTier = 'PRO';
     rawTier = 'PRO';
@@ -251,5 +255,6 @@ describe('SubscriptionPanel /user/self cache', () => {
       'Pending change cleared',
       'success'
     );
+    expect(rawTier).toBe('PRO');
   });
 });
