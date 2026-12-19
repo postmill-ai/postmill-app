@@ -508,9 +508,42 @@ const runPostPublish = (postActivity: PostActivity) =>
               return;
             }
 
+            // KAN-2773: only the event's own row is claimed by the top-level
+            // claim-publish step. Every other follow-up child (including the
+            // trailing children after a resumed thread retry) must claim itself
+            // right before its provider call, so a crash after the call leaves
+            // it PUBLISHING for stale recovery instead of an unreachable QUEUE.
+            // A memoized step keeps the claim idempotent across Inngest retries
+            // (e.g. a RefreshTokenError re-entering the attempt loop). Repeat
+            // occurrences keep their existing root-only claim/repost behaviour.
+            const isResumedChildRow = isResumedChildRetry && i === resumeIndex;
+            if (!repeat && !isResumedChildRow) {
+              const childClaimed = await step.run(
+                `claim-comment-child-${i}`,
+                () =>
+                  postActivity.claimForPublish(
+                    postsList[i].id,
+                    organizationId,
+                    runId
+                  )
+              );
+              if (!childClaimed && postsList[i].state !== 'PUBLISHED') {
+                break postItems;
+              }
+            }
+
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
+                // KAN-2756 / KAN-2773: stamp the attempt for every child whose
+                // provider call may execute, immediately before that call. A
+                // run that dies after posting is flagged ERROR by stale
+                // recovery; one that dies before the provider call is safe to
+                // re-queue.
+                await postActivity.markPublishAttempt(
+                  postsList[i].id,
+                  organizationId
+                );
                 try {
                   return {
                     ok: true as const,
