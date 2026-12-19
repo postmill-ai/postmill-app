@@ -177,6 +177,9 @@ overrides:
   # distinct query results, leading to eventual OOM. Pulled by @babel/helper-
   # compilation-targets and friends. Bump to patched 4.28.7 (same major).
   'browserslist@<=4.28.6': '>=4.28.7 <5'
+  # file-type >=13.0.0 <21.3.1: moderate infinite loop in ASF parser (GHSA-5v7r-6r5c-r473).
+  # Bump vulnerable 16.x to patched 21.3.x; Node 24 require(esm) loads the ESM build from CJS.
+  'file-type@>=13.0.0 <21.3.1': '>=21.3.1 <22'
 
 onlyBuiltDependencies:
   - bcrypt
