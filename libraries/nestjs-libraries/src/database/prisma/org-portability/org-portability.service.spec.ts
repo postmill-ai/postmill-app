@@ -453,6 +453,32 @@ describe('OrgPortabilityService export', () => {
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
 
+  it('keeps the completed archive and job when the completion audit write fails', async () => {
+    const { service, repository, job, audit } = makeService();
+    audit.record.mockRejectedValueOnce(new Error('audit storage unavailable'));
+
+    await service.processExport(job.id);
+
+    expect(repository.completeExportJob).toHaveBeenCalledTimes(1);
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+    expect(job.status).toBe('completed');
+    expect(existsSync(job.spoolPath)).toBe(true);
+  });
+
+  it('keeps the completed archive when the completion update commits before its response is lost', async () => {
+    const { service, repository, job } = makeService();
+    repository.completeExportJob.mockImplementationOnce(async (_id: string, update: any, _claimToken: string) => {
+      Object.assign(job, update, { status: 'completed', archiveKeyCiphertext: null, claimToken: null });
+      throw new Error('connection lost after completion commit');
+    });
+
+    await service.processExport(job.id);
+
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+    expect(job.status).toBe('completed');
+    expect(existsSync(job.spoolPath)).toBe(true);
+  });
+
   it('fails the step instead of acknowledging a claim held by a still-processing retry', async () => {
     const { service, repository, job, audit } = makeService();
     repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
