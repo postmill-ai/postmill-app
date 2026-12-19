@@ -4,8 +4,12 @@ import { FC, useMemo } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
+dayjs.extend(localizedFormat);
 
 interface AuditLog {
   id: string;
@@ -32,72 +36,119 @@ const parseDetails = (details?: string | null): Record<string, any> => {
 
 export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
 
   const items = useMemo(() => {
     return (logs || []).map((log) => {
       const details = parseDetails(log.details);
-      const userName = log.user?.name || log.user?.email || log.userId || '';
+      const userName = log.user?.name || t('team_member_fallback', 'Team member');
       let text = '';
 
       switch (log.action) {
         case 'campaign.item.add':
           text = t(
             'changelog_item_add',
-            '{user} added this campaign to {itemName}',
-            { user: userName, itemName: details.itemName || t('unknown_item', 'an item') }
+            '{{user}} added this campaign to {{itemName}}',
+            {
+              user: userName,
+              itemName: details.itemName || t('unknown_item', 'an item'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.item.remove':
           text = t(
             'changelog_item_remove',
-            '{user} removed this campaign from {itemName}',
-            { user: userName, itemName: details.itemName || t('unknown_item', 'an item') }
+            '{{user}} removed this campaign from {{itemName}}',
+            {
+              user: userName,
+              itemName: details.itemName || t('unknown_item', 'an item'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.copy':
           text = t(
             'changelog_copy',
-            '{user} copied this campaign from {sourceName}',
-            { user: userName, sourceName: details.sourceName || t('unknown_campaign', 'another campaign') }
+            '{{user}} copied this campaign from {{sourceName}}',
+            {
+              user: userName,
+              sourceName: details.sourceName || t('unknown_campaign', 'another campaign'),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.promote':
           text = t(
             'changelog_promote',
-            '{user} promoted {count} drafts',
-            { user: userName, count: Number(details.count || 0) }
+            '{{user}} promoted {{count}} drafts',
+            {
+              user: userName,
+              count: Number(details.count || 0),
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.draft.approve':
           text = t(
             'changelog_draft_approve',
-            '{user} approved a draft',
-            { user: userName }
+            '{{user}} approved a draft',
+            {
+              user: userName,
+              interpolation: { escapeValue: false },
+            }
           );
           break;
         case 'campaign.draft.reject':
           text = t(
             'changelog_draft_reject',
-            '{user} rejected a draft',
-            { user: userName }
+            '{{user}} rejected a draft',
+            {
+              user: userName,
+              interpolation: { escapeValue: false },
+            }
           );
           break;
+        case 'campaign.draft.client_approve': {
+          const clientName = details.clientName || t('client', 'Client');
+          text = t(
+            'changelog_draft_client_approve',
+            'Client ({{name}}) approved a draft via share link',
+            { name: clientName, interpolation: { escapeValue: false } }
+          );
+          break;
+        }
+        case 'campaign.draft.client_request_changes': {
+          const clientName = details.clientName || t('client', 'Client');
+          text = t(
+            'changelog_draft_client_request_changes',
+            'Client ({{name}}) requested changes via share link',
+            { name: clientName, interpolation: { escapeValue: false } }
+          );
+          break;
+        }
         default:
           text = t(
             'changelog_fallback',
-            '{user} performed {action}',
-            { user: userName, action: log.action }
+            '{{user}} performed {{action}}',
+            {
+              user: userName,
+              action: log.action,
+              interpolation: { escapeValue: false },
+            }
           );
       }
 
       return {
         id: log.id,
         text,
-        date: dayjs(log.createdAt).fromNow(),
-        fullDate: dayjs(log.createdAt).format(t('changelog_date_format', 'MMM D, YYYY h:mm A')),
+        date: dayjsForLanguage(log.createdAt, language).fromNow(),
+        // Pin the tooltip to the selected UI language instead of Dayjs's global
+        // locale, which only follows the UI after the calendar has been visited.
+        fullDate: dayjsForLanguage(log.createdAt, language).format('lll'),
       };
     });
-  }, [logs, t]);
+  }, [logs, t, language]);
 
   return (
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">

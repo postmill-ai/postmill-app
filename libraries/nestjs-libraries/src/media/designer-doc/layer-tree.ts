@@ -259,6 +259,34 @@ export const isEffectivelyLocked = (
 };
 
 /**
+ * Every layer id that is locked either directly or through a parent group.
+ *
+ * Renderers and gesture handlers ask this once per document instead of
+ * calling `isEffectivelyLocked` per node — the descendant walk is the same,
+ * but resolving the parent map once keeps a full canvas render linear.
+ */
+export const effectivelyLockedIds = (
+  children: DesignerElement[]
+): Set<string> => {
+  const byId = new Map(children.map((c) => [c.id, c]));
+  const locked = new Set<string>();
+  for (const el of children) {
+    let cursor: DesignerElement | undefined = el;
+    const seen = new Set<string>();
+    while (cursor) {
+      if (seen.has(cursor.id)) break;
+      seen.add(cursor.id);
+      if (cursor.locked) {
+        locked.add(el.id);
+        break;
+      }
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+    }
+  }
+  return locked;
+};
+
+/**
  * Move `ids` so they sit at `targetIndex` in the flat array, optionally
  * reparenting them. This is what drag-to-reorder needs and what the existing
  * `reorder` (front/back/forward/backward only) cannot express.

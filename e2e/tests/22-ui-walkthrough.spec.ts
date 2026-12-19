@@ -4,12 +4,18 @@ import * as path from 'path';
 
 // Click through the real left-nav like a user; on each page check it renders content
 // and capture console errors + failing API calls. Then exercise a couple of interactions.
-const NAV = ['Calendar', 'Agent', 'Comments', 'Analytics', 'Media', 'Plugs', 'Campaigns', 'AI Settings', 'Channels', 'Errors', 'Billing'];
+// v1.7.0 renamed and reorganised the rail: Replies became Inbox (KAN-119), Plugs
+// was removed, and Agent/Analytics/Brand Studio/Campaigns/Files/Inbox/Posts/Media/
+// Settings are the current top-level entries. The standard self-host setup sets
+// IS_GENERAL=true, where the rail entry is labelled Posts (Launches in non-general mode).
+const NAV = ['Home', 'Agent', 'Analytics', 'Brand Studio', 'Campaigns', 'Files', 'Inbox', 'Posts', 'Media', 'Settings'];
 
 test('navigate the app via sidebar clicks', async ({ page }) => {
+  // Ten real entries, each with a click + settle wait, exceed the 30s default.
+  test.setTimeout(90_000);
   const findings: any[] = [];
 
-  await page.goto('/launches');
+  await page.goto('/posts');
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(1500);
 

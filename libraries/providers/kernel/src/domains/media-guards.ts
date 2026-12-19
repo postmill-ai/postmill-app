@@ -1,6 +1,8 @@
 // Shared reliability/hygiene guards for media provider adapters (MEDIA_REMEDIATION 6.1).
 // Kept dependency-free so every provider package can import it from `@postmill-ai/provider-kernel`.
 
+import { redactSecrets } from '../redact';
+
 // A model id is interpolated into a provider request path (e.g. `https://fal.run/${model}`).
 // Enforce a strict allowlist BEFORE interpolation so a hostile `model` can't inject a path
 // segment, query string (`?callback=`), fragment (`#`), whitespace, or a `..` traversal.
@@ -36,16 +38,13 @@ const SIGNED_URL_PARAMS = [
   'skoid',
 ];
 
-// Truncate a raw provider error body to a bounded length and redact any signed-token query
-// params inside URLs it embeds. Used everywhere an adapter persists `await res.text()`.
+// Truncate a raw provider error body to a bounded length and redact any signed-token or
+// OAuth-credential query params inside URLs it embeds. Used everywhere an adapter persists
+// `await res.text()` or forwards provider error text to logs/notifications/webhooks.
+// Delegates to the shared idempotent redaction helper so this path and the post-failure
+// notice path agree on what counts as a credential (query params, JSON values, headers).
 export function redactError(body: string, max = 500): string {
-  let out = (body || '').slice(0, max);
-  // Redact `?param=value` / `&param=value` for sensitive param names (URL-encoded bodies too).
-  out = out.replace(
-    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access_token|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
-    '$1[REDACTED]',
-  );
-  return out;
+  return redactSecrets(body || '').slice(0, max);
 }
 
 export { SIGNED_URL_PARAMS };
@@ -56,6 +55,16 @@ export { SIGNED_URL_PARAMS };
 // be fine. Shared to keep the semantics identical across every adapter (MEDIA_REMEDIATION 3.4).
 export const isTransientStatus = (s: number): boolean => s === 429 || s >= 500;
 
+// Typed so callers can map an over-cap response to their own error (e.g. a
+// 400 UploadValidationError) without treating a network/stream failure as a
+// size rejection too.
+export class ResponseSizeLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ResponseSizeLimitError';
+  }
+}
+
 // Read a fetch Response body as a size-capped Buffer, honouring a Content-Length pre-check and
 // aborting the stream once `maxBytes` is exceeded (avoids buffering an unbounded provider
 // payload into memory before base64/upload). Used by the source-image fetch paths (6.1j).
@@ -65,7 +74,9 @@ export async function readCappedArrayBuffer(
 ): Promise<Buffer> {
   const declared = Number(res.headers.get('content-length') || '0');
   if (declared && declared > maxBytes) {
-    throw new Error(`Response too large: ${declared} bytes exceeds cap ${maxBytes}`);
+    throw new ResponseSizeLimitError(
+      `Response too large: ${declared} bytes exceeds cap ${maxBytes}`,
+    );
   }
   const body = res.body as AsyncIterable<Uint8Array> | undefined;
   // Stream when possible so an under-declared Content-Length can't smuggle past the cap.
@@ -75,7 +86,7 @@ export async function readCappedArrayBuffer(
     for await (const chunk of body) {
       total += chunk.length;
       if (total > maxBytes) {
-        throw new Error(`Response exceeded cap ${maxBytes} bytes`);
+        throw new ResponseSizeLimitError(`Response exceeded cap ${maxBytes} bytes`);
       }
       chunks.push(chunk);
     }
@@ -83,7 +94,7 @@ export async function readCappedArrayBuffer(
   }
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > maxBytes) {
-    throw new Error(`Response exceeded cap ${maxBytes} bytes`);
+    throw new ResponseSizeLimitError(`Response exceeded cap ${maxBytes} bytes`);
   }
   return buf;
 }

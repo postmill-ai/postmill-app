@@ -269,6 +269,20 @@ describe('planAnimationPaste', () => {
     expect(caption.skipped).toEqual(['text-reveal', 'no-compatible-animation']);
   });
 
+  it('pastes a split continuation reveal from empty instead of resuming partway', () => {
+    const { snapshot } = snapshotAnimation(sourceTrack, clip({
+      text: '0123456789',
+      textReveal: { mode: 'chars', durationMs: 2000, offsetMs: 800 },
+    }));
+    const [plan] = planAnimationPaste(snapshot!, [{
+      track: { type: 'text' },
+      clip: clip({ id: 'target', startMs: 0, endMs: 1000, text: 'abc' }),
+    }]);
+
+    expect(plan.patch?.textReveal?.offsetMs).toBeUndefined();
+    expect(plan.patch?.textReveal?.durationMs).toBe(500);
+  });
+
   it('copies compatible channels and reports font-size and invalid-base skips', () => {
     const { snapshot } = snapshotAnimation(sourceTrack, clip({
       width: 0,

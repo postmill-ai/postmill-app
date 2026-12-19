@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { FC, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Select } from '@postmill-ai/react/form/select';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -17,11 +18,15 @@ export const MediumPublications: FC<{
   const { onChange, name } = props;
   const t = useT();
 
-  const customFunc = useCustomProviderFunction();
-  const [publications, setOrgs] = useState([]);
+  const {
+    items: publications,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('publications');
   const { getValues } = useSettings();
   const [currentMedia, setCurrentMedia] = useState<string | undefined>(
-    () => getValues()[props.name]
+    () => getValues()[props.name],
   );
   const onChangeInner = (event: {
     target: {
@@ -32,9 +37,15 @@ export const MediumPublications: FC<{
     setCurrentMedia(event.target.value);
     onChange(event);
   };
-  useEffect(() => {
-    customFunc.get('publications').then((data) => setOrgs(data));
-  }, []);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!publications.length) {
     return null;
   }

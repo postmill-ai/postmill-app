@@ -22,39 +22,87 @@ export const MissingReleaseModal: FC<{
   const [saving, setSaving] = useState(false);
 
   const loadMissingContent = useCallback(async () => {
-    return (await fetch(`/posts/${postId}/missing`)).json();
-  }, [postId, fetch]);
+    let res: Response;
+    try {
+      res = await fetch(`/posts/${postId}/missing`);
+    } catch {
+      throw new Error(t('failed_to_load_data', 'Failed to load data'));
+    }
+    if (!res.ok) {
+      // The shared fetch resolves on 4xx/5xx — surface the failure instead of
+      // treating an error body as the list of missing content.
+      const body = await res.json().catch(() => null);
+      throw new Error(
+        body?.message || t('failed_to_load_data', 'Failed to load data')
+      );
+    }
+    try {
+      return await res.json();
+    } catch {
+      throw new Error(t('failed_to_load_data', 'Failed to load data'));
+    }
+  }, [postId, fetch, t]);
 
-  const { data, isLoading } = useSWR(
+  const { data, isLoading, error } = useSWR(
     `/posts/${postId}/missing`,
     loadMissingContent
   );
 
   const handleSave = useCallback(async () => {
-    if (!selected) return;
+    if (!selected || saving) return;
     setSaving(true);
+    let res: Response;
     try {
-      await fetch(`/posts/${postId}/release-id`, {
+      res = await fetch(`/posts/${postId}/release-id`, {
         method: 'PUT',
         body: JSON.stringify({ releaseId: selected }),
       });
-      onSuccess();
-      modal.closeAll();
-      onShowStatistics?.(postId);
     } catch {
       toaster.show(
         t('release_id_update_failed', 'Failed to connect post'),
         'warning'
       );
-    } finally {
       setSaving(false);
+      return;
     }
-  }, [selected, postId, fetch, toaster, t, onSuccess, modal]);
+    if (!res.ok) {
+      // The shared fetch resolves on 4xx/5xx — only treat a confirmed save as
+      // success, and surface the server message while keeping the dialog open.
+      toaster.show(
+        (await res.json().catch(() => null))?.message ||
+          t('release_id_update_failed', 'Failed to connect post'),
+        'warning'
+      );
+      setSaving(false);
+      return;
+    }
+    onSuccess();
+    modal.closeAll();
+    onShowStatistics?.(postId);
+  }, [
+    selected,
+    saving,
+    postId,
+    fetch,
+    toaster,
+    t,
+    onSuccess,
+    modal,
+    onShowStatistics,
+  ]);
 
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-[40px]">
         <LoadingComponent />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="text-center text-textColor py-[20px]">
+        {error?.message || t('failed_to_load_data', 'Failed to load data')}
       </div>
     );
   }

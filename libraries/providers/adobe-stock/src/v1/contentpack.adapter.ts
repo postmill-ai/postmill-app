@@ -3,6 +3,7 @@ import {
   ContentPackCapability as ContentPackCapabilityContract,
   ContentPackCapabilityName as ContentPackCapability,
   ContentPackDailyCapError,
+  ContentPackDownload,
   ProviderModule,
   SafeFetchPort,
   StockPhotoItem,
@@ -101,7 +102,10 @@ export class AdobeStockContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(
+    id: string,
+    capability: ContentPackCapability = 'photos'
+  ): Promise<ContentPackDownload> {
     // Resolve the item by id and return its comp URL. Full licensed download
     // requires an OAuth entitlement token (see file header).
     const params = new URLSearchParams();
@@ -123,11 +127,13 @@ export class AdobeStockContentPack implements ContentPackCapabilityContract {
     }
     const data = (await res.json()) as any;
     const file = (Array.isArray(data?.files) ? data.files : [])[0];
-    const url = file?.comp_url || file?.thumbnail_500_url || file?.thumbnail_url;
+    const url = capability === 'videos'
+      ? file?.comp_url
+      : file?.comp_url || file?.thumbnail_500_url || file?.thumbnail_url;
     if (!url) {
       throw new Error('Adobe Stock download response did not include a URL');
     }
-    return url;
+    return { url };
   }
 
   private _mapperFor(capability: ContentPackCapability): (file: any) => any {
@@ -177,11 +183,12 @@ export class AdobeStockContentPack implements ContentPackCapabilityContract {
   };
 
   private _mapVideo = (file: any): StockVideoItem => {
-    const preview = this._preview(file);
+    const url = file.comp_url;
+    if (!url) throw new Error('Adobe Stock video response did not include a comp URL');
     return {
       id: String(file.id),
-      url: preview,
-      thumbUrl: preview,
+      url,
+      thumbUrl: file.thumbnail_500_url || file.thumbnail_url || '',
       description: file.title || null,
       author: file.creator_name || 'Adobe Stock',
       authorUrl: '',

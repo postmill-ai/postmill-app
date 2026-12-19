@@ -8,6 +8,7 @@
     "@ai-sdk/google-vertex": "^2.0.0",
     "@postmill-ai/provider-kernel": "workspace:*",
     "@langchain/core": "^1.1.48",
+    "@langchain/google-vertexai": "2.1.27",
     "google-auth-library": "^9.11.0"
   },
   "license": "AGPL-3.0",

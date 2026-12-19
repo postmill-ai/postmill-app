@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BadRequestException, GoneException, Logger } from '@nestjs/common';
 import {
   ProviderKernel,
@@ -215,6 +215,49 @@ describe('ProviderResolutionService', () => {
     service.invalidate('ai', 'openai', 'o1');
     const cap3 = service.resolveAI('openai', { version: 'v1', orgId: 'o1' });
     expect(cap3).not.toBe(cap1); // rebuilt
+  });
+
+  // KAN-1234 — dropping the cached capability must also release clients held
+  // inside a process-level adapter (e.g. OpenRouter's credential-keyed cache).
+  it('invalidate() runs the module lifecycle hook to release cached clients', () => {
+    const invalidate = vi.fn();
+    const k = new ProviderKernel();
+    k.register(makeAiModule({ invalidate }, 'v1'));
+    const svc = createResolutionService(k);
+
+    svc.resolveAI('openai', { version: 'v1', orgId: 'o1' });
+    svc.invalidate('ai', 'openai', 'o1');
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidateOrg() runs the module lifecycle hook for org-wide changes', () => {
+    const invalidate = vi.fn();
+    const k = new ProviderKernel();
+    k.register(makeAiModule({ invalidate }, 'v1'));
+    const svc = createResolutionService(k);
+
+    svc.resolveAI('openai', { version: 'v1', orgId: 'o1' });
+    svc.invalidateOrg('o1');
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidate() still clears capability cache if the lifecycle hook throws', () => {
+    const k = new ProviderKernel();
+    k.register(
+      makeAiModule({
+        invalidate: () => {
+          throw new Error('boom');
+        },
+      }, 'v1'),
+    );
+    const svc = createResolutionService(k);
+
+    const cap1 = svc.resolveAI('openai', { version: 'v1', orgId: 'o1' });
+    expect(() => svc.invalidate('ai', 'openai', 'o1')).not.toThrow();
+    const cap2 = svc.resolveAI('openai', { version: 'v1', orgId: 'o1' });
+    expect(cap2).not.toBe(cap1);
   });
 
   // resolveWriteVersion — 1.1 lifecycle mapping to HTTP.

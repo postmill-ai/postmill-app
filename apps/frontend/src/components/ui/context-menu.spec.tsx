@@ -49,6 +49,31 @@ describe('ContextMenu', () => {
     expect(screen.getAllByRole('menuitem')).toHaveLength(2);
   });
 
+  it('gives same-label items distinct keys', () => {
+    // Two actions can share a label (e.g. after a locale collapses distinct
+    // actions onto one string); content-derived keys would collide.
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(
+      <ContextMenu
+        x={10}
+        y={10}
+        items={[
+          { label: 'Open', onClick: vi.fn() },
+          { label: 'Open', onClick: vi.fn() },
+        ]}
+        onClose={vi.fn()}
+        ariaLabel="File actions"
+      />
+    );
+
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+    const duplicateKeyWarnings = error.mock.calls.filter((args) =>
+      String(args[0]).includes('same key')
+    );
+    error.mockRestore();
+    expect(duplicateKeyWarnings).toHaveLength(0);
+  });
+
   it('invokes the item and closes on click', () => {
     const onClick = vi.fn();
     const onClose = vi.fn();

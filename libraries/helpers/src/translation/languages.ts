@@ -19,6 +19,15 @@ export const SUPPORTED_LANGUAGES = [
 
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
+const RTL_LANGUAGES: readonly SupportedLanguage[] = ['ar'];
+
+export const isRtlLanguage = (language: SupportedLanguage): boolean =>
+  RTL_LANGUAGES.includes(language);
+
+export const getLanguageDirection = (
+  language: SupportedLanguage
+): 'ltr' | 'rtl' => (isRtlLanguage(language) ? 'rtl' : 'ltr');
+
 export const normalizeSupportedLanguage = (
   value: unknown
 ): SupportedLanguage | null => {

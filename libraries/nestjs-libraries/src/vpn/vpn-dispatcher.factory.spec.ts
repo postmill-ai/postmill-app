@@ -85,6 +85,32 @@ describe('resolveSafeProxyHost (SOCKS proxy-connect DNS pin)', () => {
     );
   });
 
+  it('rejects, without an uncaught throw, when SSRF_ALLOWED_PRIVATE_CIDRS is invalid', async () => {
+    const original = process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'not-an-ip';
+
+    try {
+      vi.spyOn(dns, 'lookup').mockImplementation(((
+        _host: string,
+        _opts: any,
+        cb: any,
+      ) =>
+        setImmediate(() =>
+          cb(null, [{ address: '203.0.113.7', family: 4 }], 4)
+        )) as any);
+
+      await expect(resolveSafeProxyHost('proxy.example.com')).rejects.toThrow(
+        /Invalid SSRF_ALLOWED_PRIVATE_CIDRS/
+      );
+    } finally {
+      if (original === undefined) {
+        delete process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+      } else {
+        process.env.SSRF_ALLOWED_PRIVATE_CIDRS = original;
+      }
+    }
+  });
+
   it('returns the resolved public IP for a legitimate proxy host', async () => {
     vi.spyOn(dns, 'lookup').mockImplementation(((
       _host: string,

@@ -191,6 +191,17 @@ function fieldVisible(field, model) {
   );
 }
 
+function modelOptionSet(field, model) {
+  const rule = field.optionRules?.find(({ when }) => {
+    const entries = Object.entries(when);
+    return (
+      entries.length > 0 &&
+      entries.every(([name, expected]) => name === 'model' && expected === model)
+    );
+  });
+  return rule?.options;
+}
+
 function modelFieldsFromTab(tab, model) {
   return (tab.fields || [])
     .filter(
@@ -205,10 +216,18 @@ function modelFieldsFromTab(tab, model) {
         name: f.name,
         type: f.type,
       };
+      // A model-specific option rule (e.g. Runway gen3a_turbo's ratios) narrows
+      // both the advertised options and the default for that model.
+      const options = f.type === 'select' ? modelOptionSet(f, model) ?? f.options : f.options;
       if (f.label !== undefined) out.label = f.label;
       if (f.placeholder !== undefined) out.placeholder = f.placeholder;
-      if (f.default !== undefined) out.default = f.default;
-      if (f.options !== undefined) out.options = f.options;
+      if (f.default !== undefined) {
+        out.default =
+          options && !options.some((option) => option.value === f.default)
+            ? options[0]?.value ?? f.default
+            : f.default;
+      }
+      if (options !== undefined) out.options = options;
       if (f.min !== undefined) out.min = f.min;
       if (f.max !== undefined) out.max = f.max;
       if (f.step !== undefined) out.step = f.step;

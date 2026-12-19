@@ -73,4 +73,4 @@ The result panel shows an editable transcript and a timecoded segment list. The 
 
 ---
 
-> Verified against v1.6.0
+> Verified against v2.0.0

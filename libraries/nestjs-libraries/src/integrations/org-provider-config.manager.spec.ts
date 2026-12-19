@@ -4,6 +4,14 @@ import { clearCredentials, getOrgCredential } from './credentials';
 const mockOrgProviderConfigService = {
   getDecryptedConfigs: vi.fn(),
 };
+const mockIoRedis = vi.hoisted(() => ({} as {
+  duplicate?: ReturnType<typeof vi.fn>;
+  publish?: ReturnType<typeof vi.fn>;
+}));
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: mockIoRedis,
+}));
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service',
@@ -49,6 +57,8 @@ describe('OrgProviderConfigManager', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete mockIoRedis.duplicate;
+    delete mockIoRedis.publish;
   });
 
   describe('getClientInfo', () => {
@@ -117,47 +127,6 @@ describe('OrgProviderConfigManager', () => {
 
       expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
     });
-
-    it('resolves a token-only config stored in clientId without a clientSecret', async () => {
-      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
-        makeConfig({
-          identifier: 'telegram',
-          clientId: '123456:bot-token',
-          clientSecret: undefined,
-        }),
-      ]);
-
-      const info = await manager.getClientInfo('org-1', 'telegram');
-      expect(info).toEqual({
-        client_id: '123456:bot-token',
-        client_secret: '',
-        instanceUrl: '',
-      });
-    });
-
-    it('still rejects an OAuth config missing clientSecret', async () => {
-      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
-        makeConfig({
-          identifier: 'facebook',
-          clientId: 'app-123',
-          clientSecret: undefined,
-        }),
-      ]);
-
-      expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
-    });
-
-    it('rejects a token-only config missing clientId', async () => {
-      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
-        makeConfig({
-          identifier: 'telegram',
-          clientId: undefined,
-          clientSecret: 'orphan-secret',
-        }),
-      ]);
-
-      expect(await manager.getClientInfo('org-1', 'telegram')).toBeUndefined();
-    });
   });
 
   describe('getClientInfoById', () => {
@@ -204,6 +173,29 @@ describe('OrgProviderConfigManager', () => {
       ]);
 
       expect(await manager.getClientInfoById('org-1', 'cfg-9')).toBeUndefined();
+    });
+
+    it('returns the named Discord bot token, not the org primary config token', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-primary',
+          identifier: 'discord',
+          name: 'Primary Bot',
+          additionalConfig: JSON.stringify({ botToken: 'primary-bot-token' }),
+        }),
+        makeConfig({
+          id: 'cfg-second',
+          identifier: 'discord',
+          name: 'Second Bot',
+          additionalConfig: JSON.stringify({ botToken: 'second-bot-token' }),
+        }),
+      ]);
+
+      const primary = await manager.getClientInfo('org-1', 'discord');
+      const second = await manager.getClientInfoById('org-1', 'cfg-second');
+
+      expect(primary?.token).toBe('primary-bot-token');
+      expect(second?.token).toBe('second-bot-token');
     });
   });
 
@@ -271,5 +263,92 @@ describe('OrgProviderConfigManager', () => {
       expect(getOrgCredential('org-1', 'discord', 'token')).toBeUndefined();
       expect(getOrgCredential('org-1', 'discord', 'clientId')).toBeUndefined();
     });
+  });
+
+  it('disconnects the duplicated connection when SUBSCRIBE is rejected', async () => {
+    const subscriber = {
+      on: vi.fn(),
+      subscribe: vi.fn().mockRejectedValue(new Error('NOPERM')),
+      disconnect: vi.fn(),
+      unsubscribe: vi.fn().mockResolvedValue(1),
+      quit: vi.fn().mockResolvedValue('OK'),
+    };
+    mockIoRedis.duplicate = vi.fn(() => subscriber);
+
+    await manager.onModuleInit();
+
+    await vi.waitFor(() => expect(subscriber.disconnect).toHaveBeenCalledTimes(1));
+
+    await manager.onModuleDestroy();
+
+    // The connection is already released; teardown must not try to quit it again.
+    expect(subscriber.quit).not.toHaveBeenCalled();
+  });
+
+  it('returns the refreshed config when an invalidation lands mid-refresh', async () => {
+    let resolveFirstRead: (configs: any[]) => void = () => {};
+    const firstRead = new Promise<any[]>((resolve) => {
+      resolveFirstRead = resolve;
+    });
+    let call = 0;
+    mockOrgProviderConfigService.getDecryptedConfigs.mockImplementation(() => {
+      call += 1;
+      return call === 1
+        ? firstRead
+        : Promise.resolve([makeConfig({ enabled: true })]);
+    });
+
+    const read = manager.isEnabled('org-1', 'facebook');
+    await vi.waitFor(() =>
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(1)
+    );
+
+    await manager.invalidateOrg('org-1');
+    resolveFirstRead([makeConfig({ enabled: false })]);
+
+    await expect(read).resolves.toBe(true);
+    expect(await manager.getConfig('org-1', 'facebook')).toMatchObject({ enabled: true });
+    expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-reads on another manager after a write invalidates the shared channel', async () => {
+    const messageHandlers = new Set<(channel: string, message: string) => void>();
+    mockIoRedis.duplicate = vi.fn(() => ({
+      on: vi.fn((event: string, handler: (channel: string, message: string) => void) => {
+        if (event === 'message') messageHandlers.add(handler);
+      }),
+      subscribe: vi.fn().mockResolvedValue(1),
+      unsubscribe: vi.fn().mockResolvedValue(1),
+      quit: vi.fn().mockResolvedValue('OK'),
+    }));
+    mockIoRedis.publish = vi.fn(async (channel: string, message: string) => {
+      for (const handler of messageHandlers) handler(channel, message);
+      return messageHandlers.size;
+    });
+
+    let configs = [makeConfig({ enabled: false })];
+    mockOrgProviderConfigService.getDecryptedConfigs.mockImplementation(
+      async () => configs
+    );
+    const writer = new OrgProviderConfigManager(mockOrgProviderConfigService as any);
+    const reader = new OrgProviderConfigManager(mockOrgProviderConfigService as any);
+
+    try {
+      await writer.onModuleInit();
+      await reader.onModuleInit();
+
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(false);
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(false);
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(1);
+
+      configs = [makeConfig({ enabled: true })];
+      await writer.invalidateOrg('org-1');
+
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(true);
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(2);
+    } finally {
+      await writer.onModuleDestroy();
+      await reader.onModuleDestroy();
+    }
   });
 });

@@ -3,7 +3,9 @@ import { ProviderMetadata } from './domains/metadata';
 import {
   EncryptionPort,
   LoggerPort,
+  RedisPort,
   SafeFetchPort,
+  SsrfSafeLookup,
   TelemetryPort,
 } from './ports';
 import { ProviderVersionRetiredError } from './errors';
@@ -12,8 +14,12 @@ export interface ProviderRuntimeContext {
   credentials: Record<string, string>;
   encryption: EncryptionPort;
   fetch: SafeFetchPort;
+  /** SSRF-pinned DNS lookup for clients that cannot use SafeFetchPort (S3 SDK). */
+  ssrfSafeLookup?: SsrfSafeLookup;
   logger: LoggerPort;
   telemetry: TelemetryPort;
+  /** Shared Redis client for cross-replica provider state (optional in tests). */
+  redis?: RedisPort;
   orgId?: string;
   /** Domain-specific extras (e.g. full StorageProviderConfig). */
   extras?: Record<string, unknown>;
@@ -31,6 +37,13 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
   validateCredentials?(
     ctx: ProviderRuntimeContext,
   ): Promise<CredentialValidationResult>;
+  /**
+   * Optional lifecycle hook invoked by `ProviderResolutionService.invalidate`
+   * after a provider config/credential change. Modules that cache constructed
+   * clients inside a process-level adapter must drop them here so rotated
+   * credentials are released immediately rather than lingering until eviction.
+   */
+  invalidate?(): void;
   health?: ProviderHealth;
 }
 

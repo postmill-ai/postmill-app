@@ -11,8 +11,10 @@ vi.mock('undici', () => ({
 vi.mock('node:dns', () => ({ default: { lookup: vi.fn() } }));
 
 import {
+  createSsrfSafeLookup,
   getSsrfSafeDispatcher,
   ssrfSafeDispatcher,
+  ssrfSafeLookup,
 } from './ssrf.safe.dispatcher';
 
 const connect = (ssrfSafeDispatcher as any).opts.connect;
@@ -48,6 +50,31 @@ describe('ssrfSafeDispatcher', () => {
 
   it('reuses the default cached dispatcher', () => {
     expect(getSsrfSafeDispatcher()).toBe(ssrfSafeDispatcher);
+    expect(connect.lookup).toBe(ssrfSafeLookup);
+  });
+
+  it('exports the same lookup for Node HTTP agents (AWS S3 SDK)', () => {
+    let err: Error | null = null;
+    ssrfSafeLookup('127.0.0.1', {}, (e) => {
+      err = e;
+    });
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+
+    const familyLookup = createSsrfSafeLookup(4);
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, address: string, family: number) => void,
+    ) => callback(null, '93.184.215.14', 4)) as any);
+    const args: unknown[] = [];
+    familyLookup('example.com', {}, (...a: unknown[]) => args.push(...a));
+    expect(dns.lookup).toHaveBeenCalledWith(
+      'example.com',
+      expect.objectContaining({ family: 4 }),
+      expect.any(Function),
+    );
+    expect(args[0]).toBeNull();
   });
 
   it('keeps the DNS-pinning lookup: blocked literal IPs are rejected', () => {
@@ -76,11 +103,148 @@ describe('ssrfSafeDispatcher', () => {
     expect((err as Error).message).toMatch(/Blocked IP/);
   });
 
+  it('hands an invalid SSRF_ALLOWED_PRIVATE_CIDRS to the callback instead of throwing', () => {
+    const original = process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'not-an-ip';
+
+    try {
+      vi.mocked(dns.lookup).mockImplementation(((
+        _hostname: string,
+        _options: unknown,
+        callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+      ) => callback(null, [{ address: '93.184.215.14', family: 4 }])) as any);
+
+      const hostErrors: Error[] = [];
+      expect(() =>
+        connect.lookup('example.com', { all: true }, (e: Error) => {
+          hostErrors.push(e);
+        }),
+      ).not.toThrow();
+
+      const literalErrors: Error[] = [];
+      expect(() =>
+        connect.lookup('93.184.215.14', {}, (e: Error) => {
+          literalErrors.push(e);
+        }),
+      ).not.toThrow();
+
+      expect(hostErrors).toHaveLength(1);
+      expect(hostErrors[0].message).toMatch(/Invalid SSRF_ALLOWED_PRIVATE_CIDRS/);
+      expect(literalErrors).toHaveLength(1);
+      expect(literalErrors[0].message).toMatch(/Invalid SSRF_ALLOWED_PRIVATE_CIDRS/);
+    } finally {
+      if (original === undefined) {
+        delete process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+      } else {
+        process.env.SSRF_ALLOWED_PRIVATE_CIDRS = original;
+      }
+    }
+  });
+
   it('pins public literal IPs straight through', () => {
     const args: unknown[] = [];
     connect.lookup('93.184.215.14', {}, (...a: unknown[]) => args.push(...a));
     expect(args[0]).toBeNull();
     expect(args[1]).toBe('93.184.215.14');
     expect(args[2]).toBe(4);
+  });
+
+  it('rejects a hexadecimal IPv4-mapped loopback literal', () => {
+    let err: Error | null = null;
+    connect.lookup('::ffff:7f00:1', {}, (e: Error) => {
+      err = e;
+    });
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
+
+  it('rejects a hexadecimal IPv4-mapped private DNS result', () => {
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+    ) => callback(null, [{ address: '::ffff:a00:5', family: 6 }])) as any);
+    let err: Error | null = null;
+
+    connect.lookup('example.com', { all: true }, (e: Error) => {
+      err = e;
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
+
+  it('rejects a NAT64 DNS result that embeds a private IPv4', () => {
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+    ) => callback(null, [{ address: '64:ff9b::a00:5', family: 6 }])) as any);
+    let err: Error | null = null;
+
+    connect.lookup('example.com', { all: true }, (e: Error) => {
+      err = e;
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+  });
+
+  it('rejects 6to4 and IPv4-translated literals and DNS results that embed a blocked IPv4', () => {
+    const addresses = ['2002:a00:1::1', '::ffff:0:a00:1'];
+
+    for (const address of addresses) {
+      let err: Error | null = null;
+      connect.lookup(address, {}, (e: Error) => {
+        err = e;
+      });
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
+
+    for (const address of addresses) {
+      vi.mocked(dns.lookup).mockImplementationOnce(((
+        _hostname: string,
+        _options: unknown,
+        callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+      ) => callback(null, [{ address, family: 6 }])) as any);
+      let err: Error | null = null;
+
+      connect.lookup('example.com', { all: true }, (e: Error) => {
+        err = e;
+      });
+
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
+  });
+
+  it('rejects link-local and deprecated site-local literals and DNS results', () => {
+    const addresses = ['fe90::1', 'febf::1', 'fec0::1', 'feff::1'];
+
+    for (const address of addresses) {
+      let err: Error | null = null;
+      connect.lookup(address, {}, (e: Error) => {
+        err = e;
+      });
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
+
+    for (const address of addresses) {
+      vi.mocked(dns.lookup).mockImplementationOnce(((
+        _hostname: string,
+        _options: unknown,
+        callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+      ) => callback(null, [{ address, family: 6 }])) as any);
+      let err: Error | null = null;
+
+      connect.lookup('example.com', { all: true }, (e: Error) => {
+        err = e;
+      });
+
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/Blocked IP/);
+    }
   });
 });

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GenerateContentTool } from './generate.content.tool';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
+import { FULL_PERMISSIONS } from './__tests__/tool-test.harness';
 
 describe('GenerateContentTool', () => {
   let aiDefaults: {
@@ -28,12 +29,19 @@ describe('GenerateContentTool', () => {
     );
   });
 
-  const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
+  function withTestPermissions(access: Record<string, any>) {
+  if (access?.mode === 'user' || access?.mode === 'comms') {
+    return { permissions: FULL_PERMISSIONS, ...access };
+  }
+  return access;
+}
+
+const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
     requestContext: {
       get: (key: string) => {
         if (key === 'organization') return JSON.stringify({ id: 'org-1' });
         if (key === 'user') return JSON.stringify({ id: 'user-1' });
-        if (key === 'access') return JSON.stringify(access);
+        if (key === 'access') return JSON.stringify(withTestPermissions(access));
         return undefined;
       },
     },
@@ -118,7 +126,7 @@ describe('GenerateContentTool', () => {
         {
           requestContext: {
             get: (key: string) => {
-              if (key === 'access') return JSON.stringify({ mode: 'user' });
+              if (key === 'access') return JSON.stringify({ mode: 'user', permissions: FULL_PERMISSIONS });
               return undefined;
             },
           },

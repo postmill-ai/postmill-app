@@ -9,6 +9,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   readCappedArrayBuffer,
   isTransientStatus,
   SafeFetchPort,
@@ -215,6 +216,17 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
     const apiKey = this._key(options);
     const input = options?.input || {};
     const mediaFields = modality === 'video' ? await this._veoMediaFields(model, input) : {};
+    const whitelist = modality === 'image' ? IMAGE_MODEL_FIELDS : VIDEO_MODEL_FIELDS;
+    const fields = pickFields(whitelist, model, input);
+    // A public API orientation must win over a stored org default. Only send it
+    // to models whose Flows schema declares `aspect_ratio` (unknown fields 400).
+    if (
+      modality === 'video' &&
+      options?.aspectRatio &&
+      whitelist[model]?.includes('aspect_ratio')
+    ) {
+      fields.aspect_ratio = options.aspectRatio;
+    }
     const res = await this._fetch(`${FLOWS_BASE}/${modality}`, {
       method: 'POST',
       headers: {
@@ -224,7 +236,7 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
       body: JSON.stringify({
         model_id: model,
         prompt,
-        ...pickFields(modality === 'image' ? IMAGE_MODEL_FIELDS : VIDEO_MODEL_FIELDS, model, input),
+        ...fields,
         ...mediaFields,
       }),
     });
@@ -259,9 +271,22 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
     throw new Error('ElevenLabs image generation timed out');
   }
 
+  // Only models whose Flows schema declares aspect_ratio can honour it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const model = options?.model || DEFAULT_VIDEO_MODEL;
+    return VIDEO_MODEL_FIELDS[model]?.includes('aspect_ratio') ?? false;
+  }
+
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model || DEFAULT_VIDEO_MODEL;
-    const id = await this._submitFlow('video', model, prompt, options);
+    // The defaults path carries the request image as `sourceUrl`; Veo reads the native
+    // `start_frame` field (inlined to base64 before submission). Without it a source-
+    // driven request silently becomes text-to-video.
+    const source = resolveSourceUrl(options, ['start_frame']);
+    const videoOptions = source
+      ? { ...options, input: { ...options?.input, start_frame: source } }
+      : options;
+    const id = await this._submitFlow('video', model, prompt, videoOptions);
     // The modality rides in the job id so pollJob knows which GET endpoint to hit.
     return { jobId: `video::${id}` };
   }

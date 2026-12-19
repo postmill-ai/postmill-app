@@ -5,7 +5,7 @@ import {
   registerInProcessAgent,
   type InProcessHandler,
 } from '@reaatech/agent-mesh-router';
-import type { AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
+import type { AgentConfig, AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/designer-doc/safe-zones';
@@ -304,11 +304,16 @@ export class AiDesignerVisionCriticService implements OnModuleInit {
   }
 
   private _handler: InProcessHandler = async (
-    context: ContextPacket
+    context: ContextPacket,
+    _agent: AgentConfig,
+    dispatchSignal?: AbortSignal
   ): Promise<AgentResponse> => {
-    // The session signal rides in metadata from the conductor — a cancelled
-    // or timed-out session must not start billable vision calls.
-    const signal = context.metadata?.signal as AbortSignal | undefined;
+    // The conductor's per-dispatch AbortSignal arrives as the third handler
+    // argument (with the legacy metadata carrier kept for direct callers) — a
+    // cancelled or timed-out session must not start billable vision calls.
+    const signal =
+      dispatchSignal ??
+      (context.metadata?.signal as AbortSignal | undefined);
     throwIfAborted(signal);
     const orgId =
       context.metadata && typeof context.metadata.orgId === 'string'

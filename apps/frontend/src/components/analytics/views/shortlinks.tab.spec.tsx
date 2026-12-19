@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const mockT = vi.fn((_key: string, fallback?: string, opts?: Record<string, any>) => {
@@ -13,9 +13,27 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 let mockShortLinksData: any[] = [];
 let mockTimeseriesData: any[] = [];
+let mockTimeseriesError: Error | null = null;
+let mockTimeseriesLoading = false;
+const mockTimeseriesRetry = vi.fn();
 let mockLoading = false;
 let mockError: Error | null = null;
 let mockConfigData: any = null;
+let mockConfigLoading = false;
+let permissionAllowed = true;
+const mockPush = vi.fn();
+const mockAddChannel = vi.fn();
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/use-onboarding-state', () => ({
+  useOnboardingState: () => ({ hasChannels: true, isLoading: false }),
+}));
+vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
+  useAddProvider: () => mockAddChannel,
+}));
 
 vi.mock('../kit/stat-tile', () => ({
   StatTile: ({ label, value }: { label: string; value: string }) => (
@@ -34,11 +52,14 @@ vi.mock('../hooks/useShortLinks', () => ({
   }),
   useShortLinksTimeseries: () => ({
     data: mockTimeseriesData,
+    error: mockTimeseriesError,
+    isLoading: mockTimeseriesLoading,
+    mutate: mockTimeseriesRetry,
   }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shortlinks/hooks/useShortlinksConfig', () => ({
-  useShortlinksConfig: () => ({ data: mockConfigData }),
+  useShortlinksConfig: () => ({ data: mockConfigData, isLoading: mockConfigLoading }),
 }));
 
 const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -51,8 +72,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockShortLinksData = [];
   mockTimeseriesData = [];
+  mockTimeseriesError = null;
+  mockTimeseriesLoading = false;
   mockLoading = false;
   mockError = null;
+  mockConfigLoading = false;
+  permissionAllowed = true;
+  mockPush.mockClear();
+  mockAddChannel.mockClear();
   mockConfigData = {
     active: {
       identifier: 'bitly',
@@ -102,6 +129,11 @@ describe('Analytics ShortlinksTab', () => {
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText('No short links have been created yet.')).toBeDefined();
+      expect(
+        screen.getByText(
+          'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.'
+        )
+      ).toBeDefined();
     });
 
     it('shows no-stats message when provider does not have statistics capability', async () => {
@@ -119,6 +151,16 @@ describe('Analytics ShortlinksTab', () => {
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText("Your active short-link provider doesn't expose click analytics.")).toBeDefined();
+      expect(
+        screen.getByText(
+          'Short links still replace long URLs in your posts. They are created when you post a link.'
+        )
+      ).toBeDefined();
+      expect(
+        screen.queryByText(
+          'Short links replace long URLs in your posts and count the clicks. They are created when you post a link.'
+        )
+      ).toBeNull();
     });
 
     it('shows no-links message when config is null (no active provider)', async () => {
@@ -129,6 +171,58 @@ describe('Analytics ShortlinksTab', () => {
       render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
 
       expect(screen.getByText('No short links have been created yet.')).toBeDefined();
+    });
+
+    it('links provider setup and post creation to the current configuration', async () => {
+      mockConfigData = { active: null, providers: [] };
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      const { rerender } = render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+      fireEvent.click(screen.getByRole('button', { name: 'Set up short links' }));
+      expect(mockPush).toHaveBeenCalledWith('/settings/shortlinks');
+
+      mockConfigData = {
+        active: { identifier: 'bitly', capabilities: { statistics: true } },
+        providers: [],
+      };
+      rerender(<ShortlinksTab from="2026-01-01" to="2026-01-31" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Create a post with a link' }));
+      expect(mockPush).toHaveBeenCalledWith('/posts/post');
+    });
+
+    it('hides unusable actions from users without the required permissions', async () => {
+      permissionAllowed = false;
+      mockConfigData = { active: null, providers: [] };
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      const { rerender } = render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.queryByRole('button', { name: 'Set up short links' })).toBeNull();
+
+      mockConfigData = {
+        active: { identifier: 'bitly', capabilities: { statistics: true } },
+        providers: [],
+      };
+      rerender(<ShortlinksTab from="2026-01-01" to="2026-01-31" />);
+      expect(screen.queryByRole('button', { name: 'Create a post with a link' })).toBeNull();
+    });
+
+    it('does not show an action while provider configuration is loading', async () => {
+      mockConfigData = undefined;
+      mockConfigLoading = true;
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('distinguishes filtered empty results and clears filters', async () => {
+      const onClearFilters = vi.fn();
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab from="2026-01-01" to="2026-01-31" filtered onClearFilters={onClearFilters} />, { wrapper });
+
+      expect(screen.getByText('No short links match these filters')).toBeDefined();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+      expect(onClearFilters).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -150,6 +244,25 @@ describe('Analytics ShortlinksTab', () => {
       expect(screen.getByText('Total Links')).toBeDefined();
       expect(screen.getByText('150')).toBeDefined();
       expect(screen.getByText('2')).toBeDefined();
+    });
+  });
+
+  describe('Secondary timeseries failures', () => {
+    it('keeps loaded links visible and retries the failed timeseries', async () => {
+      mockShortLinksData = [
+        { id: '1', shortUrl: 'https://short.ly/a', originalUrl: 'https://example.com/a', provider: 'bitly', clicks: 100, createdAt: '2026-01-01' },
+      ];
+      mockTimeseriesError = new Error('Failed');
+
+      const { ShortlinksTab } = await import('./shortlinks.tab');
+      render(<ShortlinksTab from="2026-01-01" to="2026-01-31" />, { wrapper });
+
+      expect(screen.getByText('Failed to load short link timeseries')).toBeDefined();
+      expect(screen.getByText('https://short.ly/a')).toBeDefined();
+      expect(screen.queryByText('Total Clicks')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(mockTimeseriesRetry).toHaveBeenCalledTimes(1);
+      expect(mockTimeseriesRetry).toHaveBeenCalledWith();
     });
   });
 

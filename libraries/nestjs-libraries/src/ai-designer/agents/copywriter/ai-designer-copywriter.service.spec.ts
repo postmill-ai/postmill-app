@@ -34,14 +34,18 @@ describe('AiDesignerCopywriterService', () => {
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
     await expect(
-      (service as any)._handler({
-        raw_input: JSON.stringify({
-          type: 'copy-request',
-          plan: makePlan(),
-          brand: null,
-        }),
-        metadata: { orgId: 'org1', signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          raw_input: JSON.stringify({
+            type: 'copy-request',
+            plan: makePlan(),
+            brand: null,
+          }),
+          metadata: { orgId: 'org1' },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(model.generateText).not.toHaveBeenCalled();
   });
@@ -50,14 +54,18 @@ describe('AiDesignerCopywriterService', () => {
     model.generateText.mockResolvedValue('{"headline":"Hi","cta":"Go"}');
     const controller = new AbortController();
 
-    await (service as any)._handler({
-      raw_input: JSON.stringify({
-        type: 'copy-request',
-        plan: makePlan(),
-        brand: null,
-      }),
-      metadata: { orgId: 'org1', signal: controller.signal },
-    });
+    await (service as any)._handler(
+      {
+        raw_input: JSON.stringify({
+          type: 'copy-request',
+          plan: makePlan(),
+          brand: null,
+        }),
+        metadata: { orgId: 'org1' },
+      },
+      undefined,
+      controller.signal
+    );
 
     expect(model.generateText.mock.calls[0][2].signal).toBe(controller.signal);
   });
@@ -172,11 +180,10 @@ describe('AiDesignerCopywriterService', () => {
     expect(model.generateText).not.toHaveBeenCalled();
   });
 
-  it('keeps an https:// URL in the copy — the repair layer no longer shadows an intact parse', async () => {
-    // repair() strips `//…` comments string-unaware, so it returned a MANGLED
-    // partial map ("Shop now at https:" losing the host) and — because it ran
-    // first and succeeded — returned early, shadowing the intact JSON.parse at
-    // Layer 2. Parse-first is the fix.
+  it('keeps an https:// URL in the copy', async () => {
+    // Repair 2.0 removes real JSON comments string-aware while preserving
+    // https:// URLs, escaped strings and comment-like text. parseOrRepair
+    // still parses valid JSON first so a valid reply never enters repair().
     model.generateText.mockResolvedValue(
       '{"headline":"Summer Sale","cta":"Shop now at https://northbean.shop"}'
     );

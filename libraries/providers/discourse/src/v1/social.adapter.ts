@@ -6,7 +6,7 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { safeFetch, SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, safeFetch, SocialAbstract } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
@@ -306,7 +306,16 @@ export class DiscourseProvider extends SocialAbstract implements SocialProvider 
     ).json();
 
     if (!created?.topic_id) {
-      throw new Error('Discourse topic creation failed');
+      // Discourse returns 200 when it accepts a post but does not publish it
+      // (e.g. a new account's first post held for moderator approval). Retrying
+      // would queue another post, so fail permanently with an explanation.
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(created ?? {}),
+        '{}',
+        'Discourse accepted the post but did not publish a topic. It may be awaiting moderator approval.',
+        200
+      );
     }
 
     return [
@@ -337,18 +346,52 @@ export class DiscourseProvider extends SocialAbstract implements SocialProvider 
       raw += `\n\n${await this.uploadMedia(creds, media)}`;
     }
 
+    // A thread follow-up replies to the previous post inside the topic.
+    // Discourse identifies replies by post number, while lastCommentId is the
+    // previous comment's post id, so resolve it first.
+    let replyToPostNumber: number | undefined;
+    if (lastCommentId) {
+      const previous = await (
+        await this.fetch(`${creds.base}/posts/${lastCommentId}.json`, {
+          headers: this.headers(creds),
+        }, this.identifier)
+      ).json();
+      const postNumber = Number(previous?.post_number);
+      if (Number.isInteger(postNumber) && postNumber > 0) {
+        replyToPostNumber = postNumber;
+      }
+    }
+
     const created = await (
       await this.fetch(`${creds.base}/posts.json`, {
         method: 'POST',
         headers: { ...this.headers(creds), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic_id: Number(postId), raw }),
+        body: JSON.stringify({
+          topic_id: Number(postId),
+          raw,
+          ...(replyToPostNumber ? { reply_to_post_number: replyToPostNumber } : {}),
+        }),
       }, this.identifier)
     ).json();
+
+    // Discourse returns 200 with `action: 'enqueued'` when it accepts the reply
+    // but holds it for moderator approval. The write has already happened, so
+    // retrying would queue a duplicate; fail non-retriably with an explanation
+    // instead of storing a completed reply with an empty id and URL.
+    if (created?.action === 'enqueued' || !created?.id) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(created ?? {}),
+        '{}',
+        'Discourse did not publish the reply because it is held for moderator approval.',
+        200
+      );
+    }
 
     return [
       {
         id: c.id,
-        postId: String(created?.id || ''),
+        postId: String(created.id),
         releaseURL: created?.topic_id
           ? `${creds.base}/t/${created.topic_slug}/${created.topic_id}/${created.post_number || ''}`
           : '',

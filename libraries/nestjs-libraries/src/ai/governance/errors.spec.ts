@@ -1,5 +1,26 @@
 import { describe, it, expect } from 'vitest';
-import { BudgetExceeded, GuardrailViolation, CapabilityNotAvailable } from './errors';
+import {
+  AiConfigurationError,
+  BudgetExceeded,
+  GuardrailViolation,
+  CapabilityNotAvailable,
+} from './errors';
+
+describe('AiConfigurationError', () => {
+  it('preserves the configuration message', () => {
+    const err = new AiConfigurationError('AI is not configured for this organization. Go to Settings → AI to configure a provider.');
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('AiConfigurationError');
+    expect(err.message).toBe(
+      'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+    );
+  });
+
+  it('accepts a more specific missing-credentials message', () => {
+    const err = new AiConfigurationError('AI provider "openai" is missing credentials');
+    expect(err.message).toBe('AI provider "openai" is missing credentials');
+  });
+});
 
 describe('BudgetExceeded', () => {
   it('creates an error with the correct name, message, scope and orgId', () => {

@@ -5,6 +5,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { clearNoWorkspaceMediaNotices } from '@postmill-ai/frontend/components/layout/no.workspace';
 export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
   const fetch = useFetch();
   const { isSecured } = useVariables();
@@ -20,6 +21,9 @@ export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
         t('yes_logout', 'Yes logout')
       )
     ) {
+      // Signing out drops the no-workspace media handoff so it cannot follow a
+      // different account or a later session in this tab.
+      clearNoWorkspaceMediaNotices();
       if (!isSecured) {
         window.location.href = '/auth/logout';
         return;

@@ -468,7 +468,7 @@ export const Hooks: FC = () => {
   return null;
 };
 
-const ConfirmCommentReplyCard: FC<{
+export const ConfirmCommentReplyCard: FC<{
   postId: string;
   commentId?: string;
   message: string;
@@ -495,7 +495,16 @@ const ConfirmCommentReplyCard: FC<{
       if (!res.ok) {
         // Extract the 422 GuardrailViolation reason from the JSON body, not statusText.
         throw new Error(
-          await errorMessageFromResponse(res, t('failed_to_send', 'Failed to send reply'))
+          await errorMessageFromResponse(
+            res,
+            t('failed_to_send', 'Failed to send reply'),
+            commentReplyErrorMessages(
+              t(
+                'comments_not_available_channel',
+                "Replies aren't available for this channel yet",
+              )
+            ),
+          )
         );
       }
       toaster.show(t('reply_sent', 'Reply sent'), 'success');
@@ -749,6 +758,29 @@ const resolveMediaJob = (
   return null;
 };
 
+// The generator saves paid pictures to Files and returns `filesUrl` so the
+// saved artifacts are one click away (flat mode or delegated content agent).
+const resolveGeneratorFilesUrl = (name: string, result: any): string | null => {
+  const direct =
+    name === 'runGenerator' && typeof result?.filesUrl === 'string'
+      ? result.filesUrl
+      : null;
+  if (direct?.startsWith('/files')) return direct;
+  const subResults = Array.isArray(result?.subAgentToolResults)
+    ? result.subAgentToolResults
+    : [];
+  for (const sub of subResults) {
+    if (
+      sub?.toolName === 'runGenerator' &&
+      typeof sub?.result?.filesUrl === 'string' &&
+      sub.result.filesUrl.startsWith('/files')
+    ) {
+      return sub.result.filesUrl;
+    }
+  }
+  return null;
+};
+
 // A draft awaiting human approval. Outward tools (commentReply / mediaStudioGenerate)
 // NEVER dispatch in a UI session — they return `{ needsConfirmation, draft }`. Under
 // the supervisor topology those calls are delegated, so the draft arrives nested in
@@ -757,15 +789,34 @@ const resolveMediaJob = (
 // dispatches via the REST route (the human click is the trust boundary).
 type PendingDraft =
   | { key: string; kind: 'comment'; draft: { action: string; postId: string; commentId?: string; message: string } }
-  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } };
+  | { key: string; kind: 'media'; draft: { provider: string; operation: string; model?: string; input?: Record<string, unknown>; mediaInputs?: Record<string, string>; folderId?: string } }
+  | { key: string; kind: 'action'; draft: { confirmationId: string; summary: string; toolId?: string } };
 
 const asPendingDraft = (raw: any, idx: number): PendingDraft | null => {
-  if (!raw || raw.needsConfirmation !== true || !raw.draft) return null;
+  if (!raw || raw.needsConfirmation !== true) return null;
+  // Server-held outward/destructive draft from the UI approval gate. The
+  // unguessable confirmationId is consumed by the approve endpoint; the card
+  // only needs the human summary.
+  if (
+    typeof raw.confirmationId === 'string' &&
+    typeof raw.summary === 'string'
+  ) {
+    return {
+      key: `action:${raw.confirmationId}:${idx}`,
+      kind: 'action',
+      draft: {
+        confirmationId: raw.confirmationId,
+        summary: raw.summary,
+        toolId:
+          typeof raw.draft?.toolId === 'string' ? raw.draft.toolId : undefined,
+      },
+    };
+  }
   const d = raw.draft;
-  if (typeof d.provider === 'string' && typeof d.operation === 'string') {
+  if (typeof d?.provider === 'string' && typeof d.operation === 'string') {
     return { key: `media:${d.provider}:${d.operation}:${idx}`, kind: 'media', draft: d };
   }
-  if (typeof d.postId === 'string' && typeof d.message === 'string') {
+  if (typeof d?.postId === 'string' && typeof d.message === 'string') {
     return { key: `comment:${d.postId}:${d.commentId ?? ''}:${idx}`, kind: 'comment', draft: d };
   }
   return null;
@@ -785,7 +836,7 @@ const extractPendingDrafts = (result: any): PendingDraft[] => {
   return out;
 };
 
-const ToolCallCard: FC<{
+export const ToolCallCard: FC<{
   name: string;
   args: any;
   status: string;
@@ -830,6 +881,11 @@ const ToolCallCard: FC<{
     [name, result, args]
   );
 
+  const generatorFilesUrl = useMemo(
+    () => resolveGeneratorFilesUrl(name, result),
+    [name, result]
+  );
+
   return (
     <div className="rounded-[10px] border border-newBorder bg-newBgColor p-[12px] my-[6px] max-w-[520px]">
       <div className="flex items-center justify-between gap-[10px]">
@@ -861,6 +917,16 @@ const ToolCallCard: FC<{
       {mediaJob && (
         <MediaJobStatusCard provider={mediaJob.provider} jobId={mediaJob.jobId} />
       )}
+      {generatorFilesUrl && (
+        <div className="mt-[8px] text-[11px] text-newTableText">
+          <Link
+            href={generatorFilesUrl}
+            className="text-btnPrimaryAccent hover:underline"
+          >
+            {t('view_in_library', 'View in library')}
+          </Link>
+        </div>
+      )}
       {pendingDrafts.map((p) => (
         <PendingApprovalCard key={p.key} pending={p} />
       ))}
@@ -888,22 +954,46 @@ const ToolCallCard: FC<{
 // falling back to raw text then a generic label — so a 422 GuardrailViolation shows
 // its reason (from the JSON body, not the generic statusText) instead of "Action
 // failed" (3.1).
-const errorMessageFromResponse = async (
+const parseErrorResponse = async (
   res: Response,
   fallback: string,
-): Promise<string> => {
+  codeMessages?: Record<string, string>,
+): Promise<{ message: string; code?: string }> => {
   const text = await res.text().catch(() => '');
-  if (!text) return fallback;
+  if (!text) return { message: fallback };
   try {
     const body = JSON.parse(text);
+    // A stable `code` lets the card show a translated message instead of the
+    // server's English text (e.g. an unsupported comment-reply channel) or
+    // distinguish a terminal idempotency conflict from retryable in-flight 409s.
+    const code = typeof body?.code === 'string' ? body.code : undefined;
+    if (code && codeMessages?.[code]) {
+      return { message: codeMessages[code], code };
+    }
     const msg = body?.message ?? body?.error;
-    if (Array.isArray(msg)) return msg.join(', ') || fallback;
-    if (typeof msg === 'string' && msg) return msg;
+    if (Array.isArray(msg)) return { message: msg.join(', ') || fallback, code };
+    if (typeof msg === 'string' && msg) return { message: msg, code };
+    return { message: text || fallback, code };
   } catch {
     /* not JSON — fall through to raw text */
   }
-  return text || fallback;
+  return { message: text || fallback };
 };
+
+const errorMessageFromResponse = async (
+  res: Response,
+  fallback: string,
+  codeMessages?: Record<string, string>,
+): Promise<string> =>
+  (await parseErrorResponse(res, fallback, codeMessages)).message;
+
+// Server error codes for the two comment-approval cards. Keep the code in sync
+// with COMMENT_REPLY_UNSUPPORTED_CODE in social.comments.service.ts.
+const commentReplyErrorMessages = (
+  unsupportedMessage: string,
+): Record<string, string> => ({
+  comment_reply_unsupported: unsupportedMessage,
+});
 
 // `crypto.randomUUID` only exists in a secure context (https or localhost); fall
 // back so the approve card never crashes on a plain-http dev origin. An idempotency
@@ -919,12 +1009,164 @@ function makeIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Show what an approved server-held action actually produced. The human needs
+// the generated file / design / campaign / scheduled post, not just a toast —
+// the tool result only exists after the approval POST, so it lives here.
+const ApprovedActionResult: FC<{ toolId?: string; result: any }> = ({
+  toolId,
+  result,
+}) => {
+  const t = useT();
+  if (!result || typeof result !== 'object') return null;
+
+  const linkClass = 'text-[11px] text-btnPrimaryAccent hover:underline';
+  const links: { href: string; label: string }[] = [];
+  const fileIds = new Set<string>();
+  if (
+    typeof result.id === 'string' &&
+    (toolId === 'generateImageTool' || toolId === 'uploadFromUrlTool')
+  ) {
+    fileIds.add(result.id);
+  }
+  if (typeof result.fileId === 'string') fileIds.add(result.fileId);
+  if (typeof result.previewFileId === 'string') fileIds.add(result.previewFileId);
+  for (const fileId of fileIds) {
+    links.push({
+      href: `/files?highlight=${encodeURIComponent(fileId)}`,
+      label: t('view_in_library', 'View in library'),
+    });
+  }
+  if (typeof result.designId === 'string') {
+    links.push({
+      href: `/media/designer?designId=${encodeURIComponent(result.designId)}`,
+      label: t('open_in_designer', 'Open in Designer'),
+    });
+  }
+  if (
+    (toolId === 'campaignCreate' || toolId === 'campaignUpdate') &&
+    typeof result.id === 'string'
+  ) {
+    links.push({
+      href: `/campaigns/${encodeURIComponent(result.id)}`,
+      label: t('campaign', 'Campaign'),
+    });
+  }
+  if (toolId === 'generateVideoTool' && typeof result.id === 'string') {
+    links.push(
+      /^https?:\/\//.test(result.id)
+        ? { href: result.id, label: t('open_file', 'Open file') }
+        : {
+            href: `/files?highlight=${encodeURIComponent(result.id)}`,
+            label: t('view_in_library', 'View in library'),
+          }
+    );
+  }
+  if (Array.isArray(result.output)) {
+    for (const post of result.output) {
+      if (typeof post?.postId !== 'string') continue;
+      links.push({
+        href: `/posts?post=${encodeURIComponent(post.postId)}`,
+        label: `${t('view_post', 'View post')}${post.integration ? ` · ${post.integration}` : ''}`,
+      });
+    }
+  }
+  if (Array.isArray(result.pictureFileIds)) {
+    for (const fileId of result.pictureFileIds) {
+      if (typeof fileId !== 'string') continue;
+      links.push({
+        href: `/files?highlight=${encodeURIComponent(fileId)}`,
+        label: t('open_file', 'Open file'),
+      });
+    }
+  }
+
+  let details = '';
+  try {
+    details = JSON.stringify(result, null, 2);
+  } catch {
+    details = '';
+  }
+
+  const textOnly =
+    typeof result.indexedItems === 'number'
+      ? `${t('indexed_items', 'Indexed items')}: ${result.indexedItems}`
+      : null;
+
+  return (
+    <div className="mt-[8px] flex flex-col gap-[6px]">
+      <div className="text-[11px] font-[600] text-textColor">
+        {t('action_approved', 'Action approved')}
+      </div>
+      {textOnly && <div className="text-[11px] text-newTableText">{textOnly}</div>}
+      {links.length > 0 && (
+        <div className="flex flex-wrap gap-x-[12px] gap-y-[4px]">
+          {links.map((link, i) => (
+            <Link key={`${link.href}:${i}`} href={link.href} className={linkClass}>
+              {link.label}
+            </Link>
+          ))}
+        </div>
+      )}
+      {details && (
+        <details className="text-[11px] text-newTableText">
+          <summary className="cursor-pointer select-none">
+            {t('show_details', 'Show details')}
+          </summary>
+          <pre className="mt-[4px] overflow-auto max-h-[200px] whitespace-pre-wrap wrap-break-word">
+            {details}
+          </pre>
+        </details>
+      )}
+    </div>
+  );
+};
+
+// A 4xx approval error (except in-flight/rate-limit timeouts) is a definitive
+// server answer: the one-shot confirmation is consumed/failed, so re-offering
+// Approve would only replay the same failure or 404. Ambiguous network/5xx
+// failures stay retryable with the same confirmation id + idempotency key.
+const isRetryableApprovalStatus = (status: number): boolean =>
+  !status ||
+  status === 408 ||
+  status === 409 ||
+  status === 425 ||
+  status === 429 ||
+  status >= 500;
+
+// Keep in sync with the codes exported by copilot.controller.ts. A response
+// carrying one of these definitive-outcome codes is terminal regardless of its
+// HTTP status:
+// - confirmation_idempotency_conflict: already used with a different key
+//   (e.g. another tab, or a remounted card), so retrying can only conflict.
+// - confirmation_outcome_failed: the server persisted a definitive tool
+//   failure and replays it on retry; retrying would repeat the same failure.
+// The in-flight 409 (confirmation_executing) and code-less ambiguous
+// network/proxy 5xx responses remain retryable with the same key.
+const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
+  'confirmation_idempotency_conflict';
+const CONFIRMATION_OUTCOME_FAILED_CODE = 'confirmation_outcome_failed';
+
+const isTerminalApprovalError = (status: number, code?: string): boolean =>
+  !isRetryableApprovalStatus(status) ||
+  code === CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE ||
+  code === CONFIRMATION_OUTCOME_FAILED_CODE;
+
+class DefinitiveApprovalError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
   const [loading, setLoading] = useState(false);
-  const [resolved, setResolved] = useState<'sent' | 'rejected' | null>(null);
+  const [resolved, setResolved] = useState<'sent' | 'rejected' | 'failed' | null>(
+    null
+  );
+  const [failureMessage, setFailureMessage] = useState<string | null>(null);
+  const [approvedResult, setApprovedResult] = useState<any>(null);
   // One idempotency key per card: a retry after an ambiguous failure (the POST
   // succeeded server-side but the client saw a timeout) re-sends the SAME key, so
   // the server short-circuits and cannot double-dispatch a comment / start a second
@@ -948,11 +1190,20 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
         });
         if (!res.ok) {
           throw new Error(
-            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+            await errorMessageFromResponse(
+              res,
+              t('action_failed', 'Action failed'),
+              commentReplyErrorMessages(
+                t(
+                  'comments_not_available_channel',
+                  "Replies aren't available for this channel yet",
+                )
+              ),
+            )
           );
         }
         toaster.show(t('reply_sent', 'Reply sent'), 'success');
-      } else {
+      } else if (pending.kind === 'media') {
         const d = pending.draft;
         const res = await fetch(`/media/studio/${d.provider}/generate`, {
           method: 'POST',
@@ -971,16 +1222,79 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           );
         }
         toaster.show(t('generation_submitted', 'Generation submitted'), 'success');
+      } else {
+        // Server-held outward/destructive draft. The approve endpoint consumes
+        // the one-shot confirmation id and re-runs the exact parked call.
+        const res = await fetch(
+          `/copilot/confirmations/${encodeURIComponent(pending.draft.confirmationId)}`,
+          {
+            method: 'POST',
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+          }
+        );
+        if (!res.ok) {
+          const approvalError = await parseErrorResponse(
+            res,
+            t('action_failed', 'Action failed')
+          );
+          if (isTerminalApprovalError(res.status, approvalError.code)) {
+            throw new DefinitiveApprovalError(
+              approvalError.message,
+              res.status
+            );
+          }
+          throw new Error(approvalError.message);
+        }
+        // Keep the tool result on the card (generated file, design, campaign,
+        // scheduled posts) instead of only toasting and discarding it.
+        const text = await res.text().catch(() => '');
+        try {
+          setApprovedResult(text ? JSON.parse(text) : null);
+        } catch {
+          setApprovedResult(text || null);
+        }
+        toaster.show(t('action_approved', 'Action approved'), 'success');
       }
       setResolved('sent');
     } catch (err: any) {
-      toaster.show(err.message || t('action_failed', 'Action failed'), 'warning');
+      const message = err.message || t('action_failed', 'Action failed');
+      if (err instanceof DefinitiveApprovalError) {
+        setFailureMessage(message);
+        setResolved('failed');
+      }
+      toaster.show(message, 'warning');
     } finally {
       setLoading(false);
     }
   };
 
   if (resolved) {
+    if (resolved === 'sent' && pending.kind === 'action' && approvedResult) {
+      return (
+        <div className="mt-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[10px]">
+          <ApprovedActionResult
+            toolId={pending.draft.toolId}
+            result={approvedResult}
+          />
+        </div>
+      );
+    }
+    if (resolved === 'failed') {
+      return (
+        <div className="mt-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[10px] text-[11px] text-newTableText">
+          <div className="font-[600] text-textColor">
+            {t('action_failed', 'Action failed')}
+          </div>
+          {failureMessage && <div className="mt-[4px]">{failureMessage}</div>}
+          <div className="mt-[4px]">
+            {t(
+              'approval_new_draft_required',
+              'Ask the assistant to create a new draft to try again.'
+            )}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="mt-[8px] text-[11px] text-newTableText">
         {resolved === 'sent'
@@ -993,12 +1307,18 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
   const title =
     pending.kind === 'comment'
       ? t('confirm_comment_reply', 'Confirm comment reply')
-      : t('confirm_media_generation', 'Confirm media generation');
+      : pending.kind === 'media'
+      ? t('confirm_media_generation', 'Confirm media generation')
+      : t('confirm_agent_action', 'Confirm action');
 
   return (
     <div className="mt-[8px] rounded-[8px] border border-amber-500/40 bg-amber-500/5 p-[10px]">
       <div className="text-[12px] font-[600] text-textColor mb-[6px]">{title}</div>
-      {pending.kind === 'comment' ? (
+      {pending.kind === 'action' ? (
+        <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
+          {pending.draft.summary}
+        </div>
+      ) : pending.kind === 'comment' ? (
         <div className="rounded-[6px] border border-newTableBorder bg-newBgColorInner p-[8px] text-[12px] text-textColor mb-[8px] whitespace-pre-wrap">
           {pending.draft.message}
         </div>

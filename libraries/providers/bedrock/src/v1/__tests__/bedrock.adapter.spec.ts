@@ -10,6 +10,11 @@ vi.mock('@ai-sdk/amazon-bedrock', () => ({
   })),
 }));
 
+vi.mock('@langchain/aws', () => ({
+  ChatBedrockConverse: vi.fn(function() { return {}; }),
+}));
+
+import { ChatBedrockConverse } from '@langchain/aws';
 import { BedrockAdapter } from '../ai.adapter';
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
 
@@ -129,13 +134,31 @@ describe('BedrockAdapter', () => {
   });
 
   describe('createLangchainModel', () => {
-    it('throws an error (not installed)', () => {
-      expect(() =>
-        adapter.createLangchainModel(
-          { region: 'us-east-1', accessKeyId: 'AKIA-test', secretAccessKey: 'secret' },
-          'anthropic.claude-sonnet-4-20250514',
-        ),
-      ).toThrow('Amazon Bedrock LangChain integration is not installed');
+    it('creates a Bedrock Converse model with credentials and generation options', () => {
+      const model = adapter.createLangchainModel(
+        {
+          region: 'us-east-1',
+          accessKeyId: 'AKIA-test',
+          secretAccessKey: 'secret',
+          sessionToken: 'session-token',
+        },
+        'anthropic.claude-sonnet-4-20250514',
+        { temperature: 0.7, topP: 0.8, maxTokens: 123 },
+      );
+
+      expect(model).toBeDefined();
+      expect(ChatBedrockConverse).toHaveBeenCalledWith({
+        model: 'anthropic.claude-sonnet-4-20250514',
+        region: 'us-east-1',
+        credentials: {
+          accessKeyId: 'AKIA-test',
+          secretAccessKey: 'secret',
+          sessionToken: 'session-token',
+        },
+        temperature: 0.7,
+        topP: 0.8,
+        maxTokens: 123,
+      });
     });
   });
 

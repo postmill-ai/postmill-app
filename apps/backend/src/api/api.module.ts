@@ -5,6 +5,7 @@ import { UsersController } from '@postmill-ai/backend/api/routes/users.controlle
 import { AuthMiddleware } from '@postmill-ai/backend/services/auth/auth.middleware';
 import { AuthGuard } from '@postmill-ai/backend/services/auth/auth.guard';
 import { CsrfMiddleware } from '@postmill-ai/backend/services/auth/csrf.middleware';
+import { AuthRefreshMiddleware } from '@postmill-ai/backend/services/auth/auth-refresh.middleware';
 import { StripeController } from '@postmill-ai/backend/api/routes/stripe.controller';
 import { PaymentsWebhooksController } from '@postmill-ai/backend/api/routes/payments.webhooks.controller';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
@@ -20,6 +21,7 @@ import { PermissionsService } from '@postmill-ai/backend/services/auth/permissio
 import { IntegrationsController } from '@postmill-ai/backend/api/routes/integrations.controller';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { SettingsController } from '@postmill-ai/backend/api/routes/settings.controller';
+import { LeaveOrganizationController } from '@postmill-ai/backend/api/routes/leave-organization.controller';
 import { SetupController } from '@postmill-ai/backend/api/routes/setup.controller';
 import { OrganizationsController } from '@postmill-ai/backend/api/routes/organizations.controller';
 import { PostsController } from '@postmill-ai/backend/api/routes/posts.controller';
@@ -60,6 +62,7 @@ import { AdminDefaultsController } from '@postmill-ai/backend/api/routes/admin-d
 import { AiModerateController } from '@postmill-ai/backend/api/routes/ai-moderate.controller';
 import { AiUserController } from '@postmill-ai/backend/api/routes/ai-user.controller';
 import { CampaignsController } from '@postmill-ai/backend/api/routes/campaigns.controller';
+import { CalendarShareController } from '@postmill-ai/backend/api/routes/calendar-share.controller';
 import { RagController } from '@postmill-ai/backend/api/routes/rag.controller';
 import { StorageController } from '@postmill-ai/backend/api/routes/storage.controller';
 import { OrgAiSettingsController } from '@postmill-ai/backend/api/routes/org-ai-settings.controller';
@@ -82,6 +85,7 @@ import { AiGuardMiddleware } from '@postmill-ai/backend/services/ai/ai-guard.mid
 import { AuthProviderManager } from '@postmill-ai/backend/services/auth/providers/auth-provider.manager';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { SessionCleanupService } from '@postmill-ai/backend/services/session-cleanup.service';
 import { HealthController } from '@postmill-ai/backend/api/routes/health.controller';
 import { HealthService } from '@postmill-ai/backend/services/health.service';
@@ -90,6 +94,7 @@ import {
   AdminProvidersController,
 } from '@postmill-ai/backend/api/routes/providers.controller';
 import { AdminOrgsController } from '@postmill-ai/backend/api/routes/admin.orgs.controller';
+import { AdminLifetimeCodesController } from '@postmill-ai/backend/api/routes/admin.lifetime-codes.controller';
 import { InngestModule } from '@postmill-ai/nestjs-libraries/inngest/inngest.module';
 import { ReplicateStudioModule } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-studio.module';
 import { ReplicateStudioController } from './routes/replicate-studio.controller';
@@ -121,10 +126,12 @@ export const authenticatedController = [
   UsersController,
   IntegrationsController,
   SettingsController,
+  LeaveOrganizationController,
   SetupController,
   OrganizationsController,
   SocialCommentsController,
   CampaignsController,
+  CalendarShareController,
   PostsController,
   MediaController,
   FilesController,
@@ -171,6 +178,7 @@ export const authenticatedController = [
   AiDesignerController,
   AdminProvidersController,
   AdminOrgsController,
+  AdminLifetimeCodesController,
   // PROVIDER_REMEDIATION 3.1: `/providers/catalog` was fully anonymous. It is
   // org-agnostic but must be authenticated — it fingerprints the deployment's exact
   // release + the `verified:false` beta cohort. Moved into the authenticated group so
@@ -213,6 +221,7 @@ export const authenticatedController = [
     AuthGuard,
     PoliciesGuard,
     OrgRbacGuard,
+    ChannelOAuthGuard,
     PermissionsService,
     CodesService,
     IntegrationManager,
@@ -242,6 +251,11 @@ export class ApiModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(AuthMiddleware).forRoutes(...authenticatedController);
     consumer.apply(CsrfMiddleware).forRoutes(...authenticatedController);
+    // `/auth/refresh` is deliberately outside authenticatedController (it must run
+    // without a valid `auth` cookie), so its cookie-only flow needs this guard.
+    consumer
+      .apply(AuthRefreshMiddleware)
+      .forRoutes({ path: '/auth/refresh', method: RequestMethod.POST });
     // path-to-regexp v8 (Express 5 / Nest 11) requires named wildcards; bare `*`
     // throws "Missing parameter name". `{/*splat}` matches both the bare path and
     // everything under it (e.g. /agents and /agents/list).

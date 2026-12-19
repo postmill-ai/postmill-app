@@ -15,11 +15,13 @@ import {
 } from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { getSubmenuPlacement, type MenuPlacement } from './context-menu-position';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 interface MenuBarProps {
   actions: DesignerAction[];
   /** How many top-level menus stay inline on mobile before the ☰ overflow. */
   visibleOnMobile?: number;
+  className?: string;
 }
 
 type Entry =
@@ -73,6 +75,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
   indent,
 }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const disabled = action.enabled ? !action.enabled() : false;
   const checked = action.checked ? action.checked() : undefined;
   return (
@@ -109,7 +112,7 @@ const ItemButton: FC<{ action: DesignerAction; onRun: () => void; indent?: boole
             disabled ? 'text-textColor/30' : 'text-textColor/40'
           )}
         >
-          {action.shortcut}
+          {formatShortcut(action.shortcut, shortcutPlatform)}
         </span>
       )}
     </button>
@@ -318,7 +321,7 @@ const Dropdown: FC<{ items: DesignerAction[]; onClose: () => void }> = ({ items,
   );
 };
 
-export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 4 }: MenuBarProps) {
+export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 4, className }: MenuBarProps) {
   const t = useT();
   const [open, setOpen] = useState<DesignerMenu | 'more' | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -365,7 +368,14 @@ export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 
           aria-haspopup="menu"
           aria-expanded={open === menu}
           onClick={() => setOpen((cur) => (cur === menu ? null : menu))}
-          onMouseEnter={() => setOpen((cur) => (cur !== null ? menu : cur))}
+          // Hover-switching is a desktop affordance: it lets the pointer travel
+          // along the bar between menus. On mobile the overflow sheet (☰) is
+          // right-aligned over the inline menus, so the pointer moving from the
+          // sheet down to an item crosses a top-level trigger and would switch
+          // the open menu, unmounting the sheet mid-click. Leave 'more' alone.
+          onMouseEnter={() =>
+            setOpen((cur) => (cur !== null && cur !== 'more' ? menu : cur))
+          }
           className={clsx(
             'px-2.5 py-1 rounded-sm text-[13px] transition-colors',
             open === menu
@@ -382,7 +392,7 @@ export const MenuBar = React.memo(function MenuBar({ actions, visibleOnMobile = 
   );
 
   return (
-    <div ref={barRef} role="menubar" className="flex items-center gap-0.5">
+    <div ref={barRef} role="menubar" className={clsx('flex items-center gap-0.5 mobile:flex-wrap', className)}>
       {menus.map((g, i) => trigger(g.menu, g.label, g.items, i >= visibleOnMobile))}
       {overflowMenus.length > 0 && (
         <div role="none" className="relative hidden mobile:block">

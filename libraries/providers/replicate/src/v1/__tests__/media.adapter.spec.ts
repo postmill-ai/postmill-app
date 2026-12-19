@@ -734,6 +734,50 @@ describe('ReplicateMediaAdapter object outputs (named artifacts)', () => {
     ).toMatchObject({ status: 'completed', artifactUrl: 'https://replicate.delivery/first.png' });
   });
 
+  it('KAN-2579: returns transcript text for an STT poll instead of treating it as an artifact URL', async () => {
+    const fetchMock = fetchReturning({
+      id: 'pred-stt',
+      status: 'succeeded',
+      output: {
+        text: 'hello world',
+        segments: [{ text: 'hello', start: 0, end: 1 }, { text: 'world', start: 1, end: 2 }],
+      },
+    });
+    const adapter = new ReplicateMediaAdapter(fetchMock as any);
+
+    const result = await adapter.pollJob('pred-stt', {
+      credentials: { apiKey: 'k' },
+      operation: 'stt',
+    });
+
+    expect(result).toEqual({
+      status: 'completed',
+      text: 'hello world',
+      segments: [{ text: 'hello', start: 0, end: 1 }, { text: 'world', start: 1, end: 2 }],
+      metadata: { provider: 'replicate' },
+    });
+  });
+
+  it('KAN-2579: accepts a plain-string STT transcript', async () => {
+    const fetchMock = fetchReturning({
+      id: 'pred-stt',
+      status: 'succeeded',
+      output: 'plain transcript',
+    });
+    const adapter = new ReplicateMediaAdapter(fetchMock as any);
+
+    const result = await adapter.pollJob('pred-stt', {
+      credentials: { apiKey: 'k' },
+      operation: 'stt',
+    });
+
+    expect(result).toEqual({
+      status: 'completed',
+      text: 'plain transcript',
+      metadata: { provider: 'replicate' },
+    });
+  });
+
   it('resolves object outputs on the sync image path too (generateImage)', async () => {
     const fetchMock = fetchReturning({
       id: 'pred-1',

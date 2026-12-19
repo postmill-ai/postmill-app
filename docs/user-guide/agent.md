@@ -8,7 +8,7 @@ This page covers the conversational agent at `/agents`. For the canvas AI
 Designer assistant in `/media/ai-designer`, see [AI Designer](./media/ai-designer.md);
 for the manual Konva Designer, see [Designer](./media/designer.md).
 
-> Verified against v1.6.0
+> Verified against v2.0.0
 
 ---
 
@@ -75,7 +75,8 @@ The agent asks for explicit confirmation before outward actions:
 
 | Action | What you see |
 |---|---|
-| Schedule a post | The composer modal opens pre-filled with the draft. You can edit and schedule, or cancel. |
+| Schedule a post | An approval card shows the post content, channel, and time. Approve schedules it; Reject cancels. |
+| Reschedule a post | An approval card shows the post and its new date and time. Approve reschedules it; Reject cancels. |
 | Reply to a comment | A card shows the draft message and the post/comment id. Approve sends it; Reject cancels. |
 | Generate media in a studio | A card shows provider, operation, model, and prompt. Approve submits the job; Reject cancels. |
 | Create/update/tag a campaign | Confirmation card with the planned changes. |
@@ -123,8 +124,10 @@ proposed plan for the coming week and saves it as a **new agent thread** so you 
 it and keep the conversation going.
 
 * **Opt-in and off by default.** Turn it on under your profile's **Notifications** tab
-  (`/user/me/notifications`) → **Agent briefs** (per channel: email, push, in-app). If no one in your organization enables it,
-  the weekly run is skipped entirely.
+  (`/user/me/notifications`) → **Agent briefs** (per channel: email, push, in-app).
+  A member linked to a chat app in Settings → Comms with **Agent briefs** ticked under
+  **Send these notifications** also counts. If no active member of your organization has
+  it enabled either way, the weekly run is skipped entirely.
 * **Read-only.** The proactive run can *analyze and draft* but never schedules, replies,
   deletes, or spends on media on its own — you review its suggestions and act on them
   interactively.

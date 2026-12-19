@@ -184,10 +184,14 @@ describe('AiDesignerVisionCriticService', () => {
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
     await expect(
-      (service as any)._handler({
-        raw_input: makeRequest(),
-        metadata: { orgId: 'org1', signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          raw_input: makeRequest(),
+          metadata: { orgId: 'org1' },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(aiDefaults.vision).not.toHaveBeenCalled();
   });
@@ -196,10 +200,14 @@ describe('AiDesignerVisionCriticService', () => {
     aiDefaults.vision.mockResolvedValue('{"findings": []}');
     const controller = new AbortController();
 
-    await (service as any)._handler({
-      raw_input: makeRequest(),
-      metadata: { orgId: 'org1', signal: controller.signal },
-    });
+    await (service as any)._handler(
+      {
+        raw_input: makeRequest(),
+        metadata: { orgId: 'org1' },
+      },
+      undefined,
+      controller.signal
+    );
 
     expect(aiDefaults.vision.mock.calls[0][3]).toEqual({
       signal: controller.signal,

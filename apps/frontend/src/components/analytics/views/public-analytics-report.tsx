@@ -5,9 +5,10 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { PublicAnalyticsReport } from '../hooks/usePublicAnalyticsReport';
 import { StatTile } from '../kit/stat-tile';
 import { LineChart } from '../charts/line.chart';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { CHART_PALETTE } from '../kit/palette';
 import { KPI } from '../utils';
+import { formatAnalyticsRange } from '../date-range';
 
 // Read-only public org analytics report (7.6). Reuses the kit charts/tiles the
 // authed dashboard uses; no auth cookies, no drill interactions, no ids.
@@ -30,7 +31,7 @@ export const PublicAnalyticsReportView: FC<{ report: PublicAnalyticsReport }> = 
             {t('public_analytics_title', 'Analytics report')}
           </h1>
           <span className="text-[13px] text-newTableText">
-            {report.range?.from} → {report.range?.to}
+            {formatAnalyticsRange(report.range?.from, report.range?.to)}
           </span>
         </div>
 
@@ -62,11 +63,13 @@ export const PublicAnalyticsReportView: FC<{ report: PublicAnalyticsReport }> = 
                 key={`${ch.identifier}-${ch.name}`}
                 className="flex items-center gap-[12px] px-[16px] py-[12px] bg-newBgColorInner border border-newTableBorder rounded-[10px]"
               >
-                <ChannelAvatar name={ch.name} identifier={ch.identifier} size={32} />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] font-medium truncate">{ch.name}</div>
-                  <div className="text-[12px] text-newTableText">{ch.identifier}</div>
-                </div>
+                <ChannelIdentity
+                  identifier={ch.identifier}
+                  providerName={ch.providerName}
+                  accountName={ch.name}
+                  size={32}
+                  className="flex-1"
+                />
                 {ch.kpis?.[0] && (
                   <div className="text-right">
                     <div className="text-[16px] font-semibold tabular-nums">

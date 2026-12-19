@@ -1,7 +1,8 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ShareDialog } from './share-dialog';
+import { createCollaborationStatusStore } from './collaboration-status';
 import {
   clientDesignShareUrl,
   designShareUrl,
@@ -52,16 +53,29 @@ const existingShare = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const renderDialog = (onToggleCollaboration = vi.fn()) => {
+const renderDialog = (initial: {
+  collabEnabled?: boolean;
+  collaborationUnavailable?: 'refused' | 'too_large' | null;
+  connectedCount?: number;
+} = {}) => {
+  const status = createCollaborationStatusStore({
+    collabEnabled: initial.collabEnabled ?? false,
+    collaborationUnavailable: initial.collaborationUnavailable ?? null,
+    connectedCount: initial.connectedCount ?? 0,
+  });
+  const onToggleCollaboration = vi.fn((enabled: boolean) => {
+    status.update(enabled
+      ? { collabEnabled: enabled, collaborationUnavailable: null }
+      : { collabEnabled: enabled });
+  });
   render(
     <ShareDialog
       designId="design-123"
-      initialCollabEnabled={false}
-      connectedCount={0}
+      collaborationStatus={status}
       onToggleCollaboration={onToggleCollaboration}
     />,
   );
-  return onToggleCollaboration;
+  return { onToggleCollaboration, status };
 };
 
 describe('design sharing', () => {
@@ -85,7 +99,7 @@ describe('design sharing', () => {
   it('copies the edit link and controls collaboration', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    const onToggleCollaboration = renderDialog();
+    const { onToggleCollaboration } = renderDialog();
 
     const input = screen.getByLabelText('Team link');
     expect(input).toHaveProperty('value', 'http://localhost:3000/media/designer?designId=design-123');
@@ -97,6 +111,55 @@ describe('design sharing', () => {
     expect(onToggleCollaboration).toHaveBeenCalledWith(true);
     expect(screen.getByText('0 connected')).toBeTruthy();
     expect(screen.getByText(/team members with Can edit can see each other’s cursors/)).toBeTruthy();
+  });
+
+  it('shows when collaboration is unavailable after a permanent refusal', () => {
+    renderDialog({ collabEnabled: true, collaborationUnavailable: 'refused' });
+
+    expect(screen.getByRole('status').textContent).toBe('Collaboration unavailable');
+    expect(screen.queryByText('0 connected')).toBeNull();
+  });
+
+  it('says the design is too large when the server closed with 1009', () => {
+    renderDialog({ collabEnabled: true, collaborationUnavailable: 'too_large' });
+
+    expect(screen.getByRole('status').textContent).toBe('Too large for live collaboration');
+  });
+
+  it('updates an open dialog as collaboration status and peer counts change', () => {
+    const { status } = renderDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable collaboration' }));
+    expect(screen.getByText('0 connected')).toBeTruthy();
+
+    act(() => status.update({ connectedCount: 3 }));
+    expect(screen.getByText('3 connected')).toBeTruthy();
+
+    act(() => status.update({ collaborationUnavailable: 'refused' }));
+    expect(screen.getByRole('status').textContent).toBe('Collaboration unavailable');
+    expect(screen.queryByText('3 connected')).toBeNull();
+
+    act(() => status.update({ collaborationUnavailable: 'too_large' }));
+    expect(screen.getByRole('status').textContent).toBe('Too large for live collaboration');
+
+    act(() => status.update({ collaborationUnavailable: null, connectedCount: 2 }));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('2 connected')).toBeTruthy();
+  });
+
+  it('clears the unavailable state when collaboration is re-enabled', () => {
+    const { onToggleCollaboration } = renderDialog({
+      collabEnabled: true,
+      collaborationUnavailable: 'refused',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop Sharing' }));
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable collaboration' }));
+
+    expect(onToggleCollaboration).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('0 connected')).toBeTruthy();
   });
 
   it('switches the team link to the read-only preview route', () => {

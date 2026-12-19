@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useState, useCallback, useEffect } from 'react';
+import { FC, useState, useCallback, useEffect, useMemo } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface PollOption {
@@ -21,6 +21,15 @@ interface PollBuilderProps {
   maxDuration?: number;
 }
 
+const makePollOptionId = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return `poll-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
+
 export const PollBuilder: FC<PollBuilderProps> = ({
   value,
   onChange,
@@ -33,24 +42,26 @@ export const PollBuilder: FC<PollBuilderProps> = ({
   const [options, setOptions] = useState<PollOption[]>(() => {
     const initial = value?.options || ['', ''];
     return initial.map((value) => ({
-      id: crypto.randomUUID(),
+      id: makePollOptionId(),
       value,
     }));
   });
   const [duration, setDuration] = useState(value?.duration || 24);
+  const validOptions = useMemo(
+    () =>
+      options
+        .map((option) => option.value)
+        .filter((option) => option.trim().length > 0),
+    [options]
+  );
 
   useEffect(() => {
     if (isActive) {
-      const validOptions = options
-        .map((o) => o.value)
-        .filter((o) => o.trim().length > 0);
-      if (validOptions.length >= minOptions) {
-        onChange({ options: validOptions, duration });
-      }
+      onChange({ options: validOptions, duration });
     } else {
       onChange(undefined);
     }
-  }, [isActive, options, duration, minOptions, onChange]);
+  }, [isActive, validOptions, duration, onChange]);
 
   const handleToggle = useCallback(() => {
     if (isActive) {
@@ -68,7 +79,7 @@ export const PollBuilder: FC<PollBuilderProps> = ({
 
   const addOption = useCallback(() => {
     if (options.length < maxOptions) {
-      setOptions((prev) => [...prev, { id: crypto.randomUUID(), value: '' }]);
+      setOptions((prev) => [...prev, { id: makePollOptionId(), value: '' }]);
     }
   }, [options.length, maxOptions]);
 
@@ -127,6 +138,14 @@ export const PollBuilder: FC<PollBuilderProps> = ({
               )}
             </div>
           ))}
+
+          {validOptions.length < minOptions && (
+            <div role="alert" className="text-[12px] text-dangerText">
+              {t('poll_min_options', 'Add at least {{count}} poll options.', {
+                count: minOptions,
+              })}
+            </div>
+          )}
 
           {options.length < maxOptions && (
             <button

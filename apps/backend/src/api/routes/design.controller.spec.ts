@@ -21,6 +21,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
   FileService: class {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(),
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service', () => ({
   DesignerDocService: class {},
 }));
@@ -51,12 +55,14 @@ vi.mock('@postmill-ai/nestjs-libraries/media/design-render/render-assets', () =>
 import { BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common';
 import {
   DesignController,
+  DesignerProxyController,
   DesignRenderFrameController,
   DesignTemplateController,
 } from './design.controller';
+import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { reportRenderProgress } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
 import { resolveRenderAsset } from '@postmill-ai/nestjs-libraries/media/design-render/render-assets';
-import { PassThrough } from 'stream';
+import { PassThrough, Writable } from 'stream';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -77,11 +83,14 @@ describe('DesignController', () => {
     listBatches: ReturnType<typeof vi.fn>;
     getBatch: ReturnType<typeof vi.fn>;
     getDesign: ReturnType<typeof vi.fn>;
+    getExportedFormats: ReturnType<typeof vi.fn>;
+    getExportedFormatsBatch: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
     deleteDesign: ReturnType<typeof vi.fn>;
     listTemplates: ReturnType<typeof vi.fn>;
     getTemplate: ReturnType<typeof vi.fn>;
+    renderTemplatePreview: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     deleteTemplate: ReturnType<typeof vi.fn>;
     getFolderTree: ReturnType<typeof vi.fn>;
@@ -124,11 +133,14 @@ describe('DesignController', () => {
       listBatches: vi.fn(),
       getBatch: vi.fn(),
       getDesign: vi.fn(),
+      getExportedFormats: vi.fn(),
+      getExportedFormatsBatch: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
       deleteDesign: vi.fn(),
       listTemplates: vi.fn(),
       getTemplate: vi.fn(),
+      renderTemplatePreview: vi.fn(),
       createTemplate: vi.fn(),
       deleteTemplate: vi.fn(),
       getFolderTree: vi.fn(),
@@ -351,6 +363,41 @@ describe('DesignController', () => {
     it('returns 404 for a batch outside the org', async () => {
       designService.getBatch.mockResolvedValue(null);
       await expect(controller.getBatch(org, 'foreign')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats/:fileId', () => {
+    it('delegates with the organization and applies media-read gates', async () => {
+      const formats = { design: null, sourceFileId: 'file-1', sourceOutputId: null, formats: [] };
+      designService.getExportedFormats.mockResolvedValue(formats);
+
+      await expect(controller.getExportedFormats(org, 'file-1')).resolves.toBe(formats);
+      expect(designService.getExportedFormats).toHaveBeenCalledWith('org-1', 'file-1');
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats', () => {
+    it('deduplicates ids, delegates with the organization, and applies media-read gates', async () => {
+      const results = { plain: { design: null, sourceFileId: 'plain', sourceOutputId: null, formats: [] } };
+      designService.getExportedFormatsBatch.mockResolvedValue(results);
+
+      await expect(controller.getExportedFormatsBatch(org, { ids: ' plain,design-1,plain,, ' }))
+        .resolves.toEqual({ results });
+      expect(designService.getExportedFormatsBatch).toHaveBeenCalledWith('org-1', ['plain', 'design-1']);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+
+    it('rejects more than 100 ids', async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `file-${index}`).join(',');
+      await expect(controller.getExportedFormatsBatch(org, { ids })).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.getExportedFormatsBatch).not.toHaveBeenCalled();
     });
   });
 
@@ -796,6 +843,21 @@ describe('DesignController', () => {
     });
   });
 
+  describe('POST /media/designs/render-video', () => {
+    it('records the authenticated initiator on the render job', async () => {
+      const videoRenderService = {
+        enqueueRender: vi.fn().mockResolvedValue({ id: 'job-1', status: 'pending' }),
+      };
+      (controller as any)._videoRenderService = videoRenderService;
+      const body = { composition: { durationMs: 1000, tracks: [] } };
+
+      const result = await controller.renderVideo(org, user, body as any);
+
+      expect(videoRenderService.enqueueRender).toHaveBeenCalledWith('org-1', body, 'user-1');
+      expect(result).toEqual({ id: 'job-1', status: 'pending' });
+    });
+  });
+
   describe('GET /media/designs/render-video/:jobId (0.1 org-scope)', () => {
     it('404s when the video-render job is not visible to the org (getJob → null)', async () => {
       const videoRenderService = { getJob: vi.fn().mockResolvedValue(null) };
@@ -944,6 +1006,37 @@ describe('DesignController', () => {
     });
   });
 
+  describe('GET /media/design-templates/:id/preview', () => {
+    it('uses media-read gates and returns the selected output PNG with short-lived private caching', async () => {
+      const png = Buffer.from('template-png');
+      designService.renderTemplatePreview.mockResolvedValue(png);
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+
+      await templateController.preview(org, 't1', res, '1');
+
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 1);
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, max-age=60');
+      expect(res.end).toHaveBeenCalledWith(png);
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignTemplateController.prototype.preview)).toEqual([
+        [AuthorizationActions.Read, Sections.MEDIA],
+      ]);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignTemplateController.prototype.preview)).toEqual({
+        resource: 'media', action: 'read',
+      });
+    });
+
+    it('defaults to the primary output and rejects malformed indexes', async () => {
+      designService.renderTemplatePreview.mockResolvedValue(Buffer.from('png'));
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+      await templateController.preview(org, 't1', res);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 0);
+
+      await expect(templateController.preview(org, 't1', res, '1.5')).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('GET /media/design-templates/:id', () => {
     it('returns the template scoped to the org', async () => {
       const template = { id: 't1', name: 'Social Post' };
@@ -965,6 +1058,33 @@ describe('DesignController', () => {
         organizationId: 'org-1',
         ...body,
       });
+    });
+
+    it('hands the saved revision to the animated preview render', async () => {
+      const videoRenderService = {
+        enqueueTemplatePreview: vi.fn().mockResolvedValue({ id: 'job-1' }),
+      };
+      const videoController = new DesignTemplateController(
+        designService as any,
+        videoRenderService as any,
+        designExportService as any,
+      );
+      const composition = { id: 'out-1', durationMs: 3000, tracks: [] };
+      const doc = { mode: 'video', outputs: [composition] };
+      designService.createTemplate.mockResolvedValue({
+        id: 't1',
+        doc,
+        previewRevision: 5,
+      });
+
+      await videoController.create(org, { name: 'Reel', category: 'video', doc });
+
+      expect(videoRenderService.enqueueTemplatePreview).toHaveBeenCalledWith(
+        'org-1',
+        't1',
+        composition,
+        5,
+      );
     });
   });
 
@@ -1230,5 +1350,117 @@ describe('DesignRenderFrameController render-asset route', () => {
       'Content-Range',
       `bytes */${fixtureBytes.byteLength}`,
     );
+  });
+});
+
+describe('DesignerProxyController', () => {
+  const makeResponse = (
+    onWrite?: (chunk: any, encoding: BufferEncoding, callback: (error?: Error | null) => void) => void,
+    highWaterMark = 16 * 1024,
+  ) => {
+    const headers = new Map<string, string | number>();
+    const response = new Writable({
+      highWaterMark,
+      write: onWrite || ((_chunk, _encoding, callback) => callback()),
+    }) as any;
+    response.setHeader = vi.fn((name: string, value: string | number) => headers.set(name, value));
+    response.status = vi.fn(() => response);
+    response.json = vi.fn(() => response);
+    return { response, headers };
+  };
+
+  beforeEach(() => {
+    vi.mocked(safeFetch).mockReset();
+  });
+
+  it('cancels and destroys an undeclared response that exceeds 20 MiB', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new Uint8Array(20 * 1024 * 1024));
+        stream.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse();
+    const controller = new DesignerProxyController({} as any);
+
+    await controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+
+    expect(cancelled).toBe(true);
+    expect(response.destroyed).toBe(true);
+    expect(response.writableEnded).toBe(false);
+  });
+
+  it('streams an image within the limit to completion', async () => {
+    const expected = new Uint8Array([1, 2, 3, 4]);
+    const received: Buffer[] = [];
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(expected);
+        stream.close();
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse((chunk, _encoding, callback) => {
+      received.push(Buffer.from(chunk));
+      callback();
+    });
+    const controller = new DesignerProxyController({} as any);
+
+    await controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+
+    expect(Buffer.concat(received)).toEqual(Buffer.from(expected));
+    expect(response.writableEnded).toBe(true);
+  });
+
+  it('stops reading upstream while downstream is backpressured', async () => {
+    let pulls = 0;
+    let writes = 0;
+    let releaseWrites!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrites = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        pulls += 1;
+        if (pulls <= 64) {
+          stream.enqueue(new Uint8Array(16 * 1024));
+        } else {
+          stream.close();
+        }
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse((_chunk, _encoding, callback) => {
+      writes += 1;
+      void writeGate.then(() => callback());
+    }, 1);
+    const controller = new DesignerProxyController({} as any);
+
+    const completion = controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+    try {
+      await vi.waitFor(() => expect(writes).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(pulls).toBeLessThan(65);
+    } finally {
+      releaseWrites();
+      await completion;
+    }
   });
 });

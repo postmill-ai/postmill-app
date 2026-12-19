@@ -241,6 +241,43 @@ export class UpdateStorageConfigDto {
   version?: string;
 }
 
+/**
+ * Body for `POST /settings/storage/:id/test`. In edit mode the form posts only
+ * the values the user typed; the service merges non-blank overrides over the
+ * saved row so unchanged (secret) fields keep testing the stored value.
+ */
+export class TestStorageConnectionDto {
+  @ApiPropertyOptional({
+    description:
+      'Values typed into the edit form. Blank/absent keys fall back to the stored credentials.',
+    type: 'object',
+    additionalProperties: { type: 'string' },
+  })
+  @IsOptional()
+  @IsObject()
+  credentials?: Record<string, string>;
+
+  @ApiPropertyOptional({ description: 'Unsaved region override' })
+  @IsOptional()
+  @IsString()
+  region?: string;
+
+  @ApiPropertyOptional({ description: 'Unsaved bucket override' })
+  @IsOptional()
+  @IsString()
+  bucket?: string;
+
+  @ApiPropertyOptional({ description: 'Unsaved endpoint override' })
+  @IsOptional()
+  @IsString()
+  endpoint?: string;
+
+  @ApiPropertyOptional({ description: 'Unsaved public URL override' })
+  @IsOptional()
+  @IsString()
+  publicUrl?: string;
+}
+
 export class MigrateStorageDto {
   @IsOptional()
   @IsString()

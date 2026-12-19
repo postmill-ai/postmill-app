@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.service';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class AnalyticsWatchlistTool implements AgentToolInterface {
@@ -47,7 +47,7 @@ export class AnalyticsWatchlistTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'watchlist', inputData);
         const org = parseOrg(context as any);
 
         let accounts = await this._watchlistService.list(org.id);

@@ -15,7 +15,9 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
 
@@ -82,13 +84,26 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    await fetch('/webhooks', {
+    const res = await fetch('/webhooks', {
       method: data?.id ? 'PUT' : 'POST',
       body: JSON.stringify({
         ...(data?.id ? { id: data.id } : {}),
         ...values,
       }),
     });
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a webhook the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('webhook_save_failed', 'Could not save the webhook')),
+          'warning'
+        );
+      }
+      return;
+    }
     toast.show(
       data?.id ? t('webhook_updated_successfully', 'Webhook updated successfully') : t('webhook_added_successfully', 'Webhook added successfully'),
       'success'
@@ -176,8 +191,8 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
           {testResult && (
             <div className={clsx('mt-[12px] p-[12px] rounded-[4px] text-[13px]', testResult.success ? 'bg-green-500/10 text-green-700 dark:text-green-400' : 'bg-red-500/10 text-dangerText')}>
               {testResult.success
-                ? t('webhook_test_success', 'Webhook responded with status {status}', { status: String(testResult.status) })
-                : t('webhook_test_failed', 'Webhook test failed: {error}', { error: testResult.error || 'Unknown error' })}
+                ? t('webhook_test_success', 'Webhook responded with status {{status}}', { status: String(testResult.status), interpolation: { escapeValue: false } })
+                : t('webhook_test_failed', 'Webhook test failed: {{error}}', { error: testResult.error || 'Unknown error', interpolation: { escapeValue: false } })}
             </div>
           )}
         </div>
@@ -195,8 +210,24 @@ export const Webhooks: FC = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
 
-  const list = useCallback(async () => (await fetch('/webhooks')).json(), [fetch]);
-  const { data, mutate, isLoading, error } = useSWR('webhooks', list);
+  const list = useCallback(async () => {
+    const res = await fetch('/webhooks');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // Parsing an error envelope as the list produced a broken table (or a crash
+    // on `[...data]`); throw so SWR renders the list's own error state.
+    if (!res.ok) {
+      throw Object.assign(
+        new Error(t('failed_loading_webhooks', 'Failed to load webhooks')),
+        { status: res.status }
+      );
+    }
+    return res.json();
+  }, [fetch, t]);
+  const { data, mutate, isLoading, error } = useSWR('webhooks', list, {
+    // 4xx refusals are final; retrying a handled 402 would re-open the payment
+    // dialog on every backoff. 5xx and network errors still retry.
+    shouldRetryOnError: shouldRetryReadError,
+  });
 
   const filtered = useMemo(() => {
     if (!data) return [];
@@ -221,8 +252,20 @@ export const Webhooks: FC = () => {
 
   const deleteHook = useCallback((webhook: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_webhook', 'Are you sure you want to delete this webhook?'))) {
-      await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
-      mutate();
+      const res = await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
+      // The shared fetch returns the response instead of throwing on 4xx/5xx.
+      // A refused delete (403 RBAC, 500) used to toast "Webhook deleted" and
+      // refetch while the webhook remained. Only claim success on a 2xx.
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as any));
+        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+        toaster.show(
+          message || t('webhook_delete_failed', 'Could not delete the webhook'),
+          'warning'
+        );
+        return;
+      }
+      await mutate();
       toaster.show(t('webhook_deleted', 'Webhook deleted'), 'success');
     }
   }, [fetch, mutate, toaster, t]);
@@ -232,9 +275,9 @@ export const Webhooks: FC = () => {
       const res = await fetch(`/webhooks/test-ping/${webhook.id}`, { method: 'POST' });
       const result = await res.json();
       if (result.success) {
-        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {status}', { status: String(result.status) }), 'success');
+        toaster.show(t('webhook_ping_ok', 'Webhook responded with status {{status}}', { status: String(result.status), interpolation: { escapeValue: false } }), 'success');
       } else {
-        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {error}', { error: result.error || 'Unknown' }), 'warning');
+        toaster.show(t('webhook_ping_fail', 'Webhook test failed: {{error}}', { error: result.error || 'Unknown', interpolation: { escapeValue: false } }), 'warning');
       }
     } catch {
       toaster.show(t('webhook_ping_error', 'Failed to test webhook'), 'warning');
@@ -279,7 +322,7 @@ export const Webhooks: FC = () => {
 
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
-            <div className="text-textColor/50 text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
+            <div className="text-newTableText text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
             <p className="text-[12px] text-newTableText max-w-[400px] text-center">
               {t('webhooks_empty_hint', 'Webhooks send updates to your apps whenever posts publish, comments arrive, or other events occur.')}
             </p>
@@ -317,7 +360,7 @@ export const Webhooks: FC = () => {
                       {w.active !== false ? t('active', 'Active') : t('disabled', 'Disabled')}
                     </span>
                   </div>
-                  <div className="text-newTableText text-[12px]">{dayjs(w.createdAt).format(t('webhook_date_format', 'MMM D, YYYY'))}</div>
+                  <div className="text-newTableText text-[12px]">{formatDateForLanguage(w.createdAt, t('webhook_date_format', 'MMM D, YYYY'))}</div>
                   <div className="flex justify-end gap-[8px]">
                     <button onClick={() => testPing(w)} className="text-[12px] text-textColor hover:underline">{t('test', 'Test')}</button>
                     <button onClick={addWebhook(w)} className="text-[12px] text-textColor hover:underline">{t('edit', 'Edit')}</button>
@@ -331,7 +374,7 @@ export const Webhooks: FC = () => {
 
             {totalPages > 1 && (
               <div className="flex items-center justify-between mt-[16px] pt-[12px] border-t border-newTableBorder">
-                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {page} of {total}', { page: String(page + 1), total: String(totalPages) })}</div>
+                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {{page}} of {{total}}', { page: String(page + 1), total: String(totalPages) })}</div>
                 <div className="flex gap-[8px]">
                   <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('previous', 'Previous')}</button>
                   <button onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))} disabled={page >= totalPages - 1} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('next', 'Next')}</button>

@@ -11,6 +11,7 @@ import {
   MediaOperation,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   isTransientStatus,
   SafeFetchPort,
@@ -89,13 +90,19 @@ export class GenviralAdapter implements MediaProviderAdapter {
     const model = options?.model;
     if (!model) throw new Error('Genviral requires a model');
 
+    // The defaults path carries the request image as `sourceUrl`; Genviral reads the
+    // native top-level `image_url` field.
+    const source = resolveSourceUrl(options, ['image_url']);
+    const input = source ? { ...options?.input, image_url: source } : options?.input || {};
     const top: Record<string, MediaInputValue> = {};
     const params: Record<string, MediaInputValue> = {};
-    for (const [k, v] of Object.entries(options?.input || {})) {
+    for (const [k, v] of Object.entries(input)) {
       if (v === undefined || v === '') continue;
       if (PARAM_KEYS.has(k)) params[k] = v;
       else top[k] = v;
     }
+    // The caller's explicit orientation wins over a stored org default.
+    if (options?.aspectRatio) params.aspect_ratio = options.aspectRatio;
 
     const body: Record<string, unknown> = { model_id: model, ...top };
     if (prompt) body.prompt = prompt;

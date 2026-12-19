@@ -1,4 +1,4 @@
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
@@ -8,22 +8,24 @@ import { inventory } from './lib/crawl';
  * 47 — Unified comment inbox audit (author-only; do NOT run as part of authoring).
  *
  * Single test, robust + non-fatal: every probe is wrapped in try/catch and the test
- * always PASSES while recording findings. We load /comments, distinguish a proper
+ * always PASSES while recording findings. We load /replies, distinguish a proper
  * empty-state from a blank/broken page, enumerate the filter controls, toggle
  * "Unread only" and confirm the inbox refetches with unreadOnly=true, and — only if
  * comments exist — verify the mark-read and reply controls. We never post a real reply
  * (could hit a live platform); we only confirm the reply control exists + opens an input.
  *
- * UI facts sourced from comments/comment.inbox.tsx + comment.inbox.filters.tsx:
- *  - Route /comments (unified comment inbox).
- *  - Filters row: status buttons ("All", "Needs Reply", "Handled", "Ignored") and an
- *    "Unread only" checkbox. (Spec also probes for a combobox/assignee selector in case
- *    the UI evolves — absence is recorded, not failed.)
+ * UI facts sourced from comments/comment.inbox.tsx + filters/replies.filter.bar.tsx:
+ *  - Route /replies (canonical since KAN-119, v1.7.0; /comments redirects here).
+ *  - Filters live in a drawer (KAN-127 / PR #772 added the brand filter): the "Filter"
+ *    button opens it; inside are status buttons ("All", "Needs Reply", "Handled",
+ *    "Ignored"), an "Unread only" toggle, sentiment/priority, channels, campaigns,
+ *    brands and assignee. The unread input is sr-only + inert while closed, so click
+ *    the visible label after opening the drawer.
  *  - Each comment row: author name + body text + per-row "Mark handled" button
  *    (hidden once status === 'handled'). Body click navigates to the post.
  *  - "Load more" button when nextCursor is present.
- *  - API: GET /api/posts/inbox?status=&unreadOnly=&assigneeId=&cursor= → {comments,nextCursor?};
- *    mark-read POSTs /api/posts/inbox/bulk-read.
+ *  - API: GET /posts/inbox?status=&unreadOnly=&assigneeId=&cursor= → {comments,nextCursor?};
+ *    mark-read POSTs /posts/inbox/bulk-read. Local runs call the backend origin directly.
  */
 
 // The inbox empty-state renders "No comments found matching your filters". Match that
@@ -36,7 +38,7 @@ test('comment inbox audit', async ({ page }) => {
   const auditor = new PageAuditor(page).attach();
 
   const findings: any = {
-    route: '/comments',
+    route: '/replies',
     load: {},
     commentCount: 0,
     emptyStateShown: false,
@@ -62,7 +64,7 @@ test('comment inbox audit', async ({ page }) => {
 
   // ===== 1. Load the inbox =====
   try {
-    const resp = await page.goto('/comments', { timeout: 25000 });
+    const resp = await page.goto('/replies', { timeout: 25000 });
     findings.load.status = resp?.status() ?? 0;
     await settle();
     findings.load.url = page.url();
@@ -203,31 +205,31 @@ test('comment inbox audit', async ({ page }) => {
 
   // ===== 4. Toggle "Unread only" and confirm a refetch with unreadOnly=true =====
   try {
+    // Filters live in a drawer (the toggle is sr-only and inert while closed), so
+    // open it first and click the visible "Unread only" label.
+    const filterBtn = page.getByRole('button', { name: /^filter/i }).first();
+    const drawerOpened = await filterBtn
+      .isVisible({ timeout: 3000 })
+      .catch(() => false);
+    findings.unreadToggle.drawerOpened = drawerOpened;
+    if (drawerOpened) {
+      await filterBtn.click({ timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(500);
+    }
+
     auditor.reset();
     let toggled = false;
-
-    // Prefer the checkbox role; fall back to clicking the "Unread only" label text.
-    try {
-      const cb = page.getByRole('checkbox').first();
-      if (await cb.isVisible({ timeout: 2000 }).catch(() => false)) {
-        findings.unreadToggle.found = true;
-        await cb.click({ timeout: 4000 });
-        toggled = true;
-      }
-    } catch {
-      /* fall through */
+    const lbl = page.getByText(/unread only/i).first();
+    if (await lbl.isVisible({ timeout: 3000 }).catch(() => false)) {
+      findings.unreadToggle.found = true;
+      await lbl.click({ timeout: 4000 });
+      toggled = true;
     }
-    if (!toggled) {
-      try {
-        const lbl = page.getByText(/unread only/i).first();
-        if (await lbl.isVisible({ timeout: 2000 }).catch(() => false)) {
-          findings.unreadToggle.found = true;
-          await lbl.click({ timeout: 4000 });
-          toggled = true;
-        }
-      } catch {
-        /* not found */
-      }
+
+    // Close the drawer so it can't intercept the per-row action clicks below.
+    if (drawerOpened) {
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(400);
     }
 
     if (!toggled) {
@@ -262,7 +264,7 @@ test('comment inbox audit', async ({ page }) => {
     // ---- mark-read control ----
     try {
       const markBtn = page
-        .getByRole('button', { name: /mark handled|mark as read|mark read|read/i })
+        .getByRole('button', { name: /^mark handled$/i })
         .first();
       if (await markBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
         findings.markReadPresent = true;
@@ -271,7 +273,14 @@ test('comment inbox audit', async ({ page }) => {
         // Optionally click mark-read on the first comment and record the POST status.
         try {
           auditor.reset();
+          const markReadResponsePromise = page.waitForResponse(
+            (r) =>
+              r.request().method() === 'POST' &&
+              r.url().includes('/posts/inbox/bulk-read'),
+            { timeout: 10000 }
+          );
           await markBtn.click({ timeout: 4000 });
+          await markReadResponsePromise.catch(() => null);
           await settle();
           const snap = auditor.snapshot();
           const post = snap.apiCalls.find(
@@ -330,6 +339,148 @@ test('comment inbox audit', async ({ page }) => {
   }
 
   finish(findings, auditor);
+});
+
+// ===== Grouped inbox, filters, and saved replies (v1.7.0) =====
+// #772 / KAN-127 added post grouping, status/brand filters, and saved replies.
+// This covers the real-session surfaces the inbox audit above only probes lightly.
+test('inbox groups replies, filters by status and brand, and inserts saved replies', async ({ page }) => {
+  test.setTimeout(120_000);
+
+  // Self-hosted all-in-one deployments serve the API under `/api` (the browser
+  // sees `/api/posts/inbox`, while split-origin/production serves `/posts/inbox`).
+  // Match either prefix and remember the observed API base for cleanup requests.
+  const parseApiUrl = (rawUrl: string): { url: URL; pathname: string } | null => {
+    try {
+      const url = new URL(rawUrl);
+      return { url, pathname: url.pathname.replace(/^\/api(?=\/)/, '') };
+    } catch {
+      return null;
+    }
+  };
+  let apiBase = (process.env.E2E_BACKEND_ORIGIN || '').replace(/\/+$/, '');
+  page.on('response', (res) => {
+    const parsed = parseApiUrl(res.url());
+    if (parsed?.pathname === '/posts/inbox') {
+      const prefix = parsed.url.pathname.slice(0, -'/posts/inbox'.length);
+      apiBase = `${parsed.url.origin}${prefix}`;
+    }
+  });
+
+  const stamp = Date.now();
+  const savedName = `E2E Saved Reply ${stamp}`;
+  const savedContent = `Thanks for reaching out — e2e saved reply ${stamp}.`;
+  let createdSavedReply = false;
+
+  try {
+    await page.goto('/replies', { timeout: 25000 });
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+    await expect(page).not.toHaveURL(/\/auth(\/|$)/);
+
+    // Grouped inbox: replies are grouped under their post with a reply count.
+    await expect(page.getByText('On this post').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/^\d+\s+(reply|replies)$/).first()).toBeVisible();
+
+    // Filter drawer: status + brand filters issue the expected inbox params.
+    const filterButton = page.getByRole('button', { name: /^filter/i }).first();
+    const drawer = page.locator('div.fixed.inset-0.z-300');
+    const openDrawer = async () => {
+      if ((await drawer.getAttribute('aria-hidden')) !== 'false') {
+        await filterButton.click();
+      }
+      await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+    };
+    const closeDrawer = async () => {
+      if ((await drawer.getAttribute('aria-hidden')) === 'false') {
+        await drawer.getByRole('button', { name: /^Done$/i }).click();
+      }
+    };
+    await openDrawer();
+    const needsReplyResponse = page.waitForResponse((r) => {
+      if (r.request().method() !== 'GET') return false;
+      const parsed = parseApiUrl(r.url());
+      return (
+        parsed?.pathname === '/posts/inbox' &&
+        parsed.url.searchParams.get('status') === 'needs_reply'
+      );
+    });
+    await drawer.getByRole('button', { name: /^Needs Reply$/i }).click();
+    expect((await needsReplyResponse).status()).toBe(200);
+    await expect(page.getByRole('button', { name: /Filter \(1 applied\)/i })).toBeVisible();
+
+    await openDrawer();
+    const brandName = 'Solstice — Support';
+    const brandButton = drawer.getByRole('button', { name: brandName, exact: true });
+    if (await brandButton.isVisible({ timeout: 3000 }).catch(() => false)) {
+      const brandResponse = page.waitForResponse((r) => {
+        if (r.request().method() !== 'GET') return false;
+        const parsed = parseApiUrl(r.url());
+        return (
+          parsed?.pathname === '/posts/inbox' &&
+          parsed.url.searchParams.get('status') === 'needs_reply' &&
+          parsed.url.searchParams.has('brandId')
+        );
+      });
+      await brandButton.click();
+      expect((await brandResponse).status()).toBe(200);
+      await expect(page.getByRole('button', { name: /Filter \(2 applied\)/i })).toBeVisible();
+    }
+    await closeDrawer();
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+
+    // Clear active filters so a reply-capable comment is available below.
+    await openDrawer();
+    const clearAll = drawer.getByRole('button', { name: /^Clear all/i });
+    if (await clearAll.isEnabled().catch(() => false)) {
+      await clearAll.click();
+    }
+    await closeDrawer();
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+
+    // Saved replies: create one from the reply composer, then insert it.
+    await page.getByRole('button', { name: /^Reply$/i }).first().click();
+    const savedRepliesButton = page.getByRole('button', { name: /^Saved replies$/i }).first();
+    await expect(savedRepliesButton).toBeVisible({ timeout: 10000 });
+    await savedRepliesButton.click();
+    await page.getByRole('menuitem', { name: /New saved reply/i }).click();
+
+    const editor = page.getByRole('dialog', { name: /New saved reply/i });
+    await expect(editor).toBeVisible({ timeout: 10000 });
+    await editor.locator('input').fill(savedName);
+    await editor.locator('textarea').fill(savedContent);
+    await editor.getByRole('button', { name: /^Save$/i }).click();
+    await expect(editor).toHaveCount(0, { timeout: 10000 });
+    createdSavedReply = true;
+
+    await savedRepliesButton.click();
+    const savedItem = page.getByRole('menuitem', {
+      name: new RegExp(savedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    });
+    await expect(savedItem).toBeVisible({ timeout: 10000 });
+    await savedItem.click();
+
+    const replyInput = page.getByPlaceholder(/write a reply/i).first();
+    await expect(replyInput).toHaveValue(savedContent);
+  } finally {
+    if (createdSavedReply && apiBase) {
+      try {
+        const csrf = await page.evaluate(
+          () => document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/)?.[1] || ''
+        );
+        const listResponse = await page.request.get(`${apiBase}/posts/inbox/saved-replies`);
+        if (listResponse.ok()) {
+          const replies = await listResponse.json();
+          for (const reply of replies.filter((r: any) => r.name === savedName)) {
+            await page.request.delete(`${apiBase}/posts/inbox/saved-replies/${reply.id}`, {
+              headers: { 'x-csrf-token': csrf },
+            });
+          }
+        }
+      } catch {
+        /* cleanup is best-effort */
+      }
+    }
+  }
 });
 
 // ===== Summarize: write JSON + console, record api/console errors + throttle =====

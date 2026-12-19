@@ -43,6 +43,32 @@ Create a new OIDC client in your identity provider. You will need:
 
 Example redirect URI: `https://postmill.example.com/settings`
 
+GitHub and generic OIDC share that callback path, so Postmill identifies the provider from
+the OAuth `state` value it adds when a login starts, never from an environment flag. The state
+also carries a one-time nonce that Postmill stores in Redis for 600 seconds: the callback is
+exchanged only when the nonce was issued by that provider and has not already been used. At the
+same time, `GET /auth/oauth/:provider` sets an HttpOnly, `SameSite=Lax` cookie holding that state,
+and the callback must present the same value — so a callback URL replayed into a different
+browser fails closed. That lets one deployment offer both logins, including a generic provider
+enabled only through the administration app, and always exchanges the callback against the
+provider the user picked in the browser that started it.
+
+A callback without Postmill's `state` or its browser cookie — a sign-in started before this
+version was deployed, or a callback link sent to someone else — is refused. Restart the sign-in
+to get a state for the current version.
+
+### Mobile and native app sign-in
+
+Native apps do not share the browser's HttpOnly state cookie. New app versions bind each login
+with PKCE: fetch `GET /auth/oauth/:provider?redirect_uri=<mobile-callback>&code_challenge=<S256 challenge>&code_challenge_method=S256`,
+let the provider return to your callback and deep-link `code` + `state` to the app, then exchange
+with `POST /auth/native/v1/oauth/:provider/exists` sending `{ code, redirect_uri, state, code_verifier }`.
+Older native clients that still post `{ code, redirect_uri, state }` to
+`POST /auth/oauth/:provider/exists` without browser fetch metadata continue to work through the
+provider's one-time Redis state claim while they migrate; browser requests on both endpoints
+must still present the `postmill_oauth_state` cookie. A login started with a PKCE challenge always
+requires its `code_verifier`, even if the matching `postmill_oauth_state` cookie is also sent.
+
 ### 2. Configure the provider
 
 **Preferred:** in the administration app, enable the **Generic OIDC** provider
@@ -242,7 +268,11 @@ X_CLIENT_SECRET: '<oauth-2.0-client-secret>'
 by the login flow.
 
 Each login attempt gets its own PKCE verifier, bound to a nonce inside the OAuth `state`
-(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so concurrent logins never collide. Login
+(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so logins in different browsers never
+collide. In one browser only the most recent sign-in can finish: starting another replaces the
+cookie, and an earlier unfinished tab must restart. The same state is also stored in an HttpOnly,
+`SameSite=Lax` browser cookie when the login starts, and the callback must echo it, so a callback
+URL cannot be replayed into another browser. Login
 requests the `tweet.read users.read users.email` scopes: X's `/2/users/me` needs the first two
 (with `users.read` alone the profile lookup is refused), and `users.email` returns the user's
 `confirmed_email` when the app has **Request email from users** enabled. Without it the account
@@ -321,7 +351,8 @@ Two Apple quirks to be aware of:
 
 - **The callback is a form POST.** Requesting the `email` scope forces
   `response_mode=form_post`; a frontend route handler converts the POST into the standard
-  `/auth?code=…&state=login&provider=APPLE` redirect. Ensure your reverse proxy forwards
+  `/auth?code=…&state=…&provider=APPLE` redirect, preserving the state so the browser-bound
+  login cookie can be checked. Ensure your reverse proxy forwards
   POSTs to `/auth/callback/apple` unchanged.
 - **The email can be missing.** Apple only sends the email claim on the user's first consent,
   and users can hide it behind Apple's private relay. When no email arrives, Postmill does
@@ -333,12 +364,15 @@ Callback to register: `https://<your-domain>/auth/callback/apple`.
 ## Login callback routes
 
 OAuth callbacks do **not** land on a single `/auth/callback` endpoint. Each login provider
-redirects back to its own path carrying `state=login` (X: `state=login.<nonce>`), and the
-frontend proxy (`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider=<NAME>`:
+redirects back to its own path carrying a per-attempt state (X: `state=login.<nonce>`; the
+others: `postmill:<provider>:<nonce>`), and the frontend proxy
+(`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider=<NAME>`. The same state is
+checked against the HttpOnly browser cookie set when the login started; a missing or different
+browser cookie is refused.
 
 | Provider | Callback path to register |
 |----------|---------------------------|
-| Google | `https://<your-domain>/integrations/social/youtube?state=login` (register the path without the query) |
+| Google | `https://<your-domain>/integrations/social/youtube` |
 | Facebook | `https://<your-domain>/integrations/social/facebook` |
 | X | `https://<your-domain>/integrations/social/x` |
 | LinkedIn | `https://<your-domain>/integrations/social/linkedin` |
@@ -347,7 +381,7 @@ frontend proxy (`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider
 | Apple | `https://<your-domain>/auth/callback/apple` (Apple POSTs a form body here; a frontend route handler converts it to the `/auth?…&provider=APPLE` redirect) |
 
 The dual-use paths are shared with channel OAuth: channel-connect callbacks hit the same
-`/integrations/social/<provider>` paths **without** `state=login` and pass straight through to the
+`/integrations/social/<provider>` paths **without** a login state and pass straight through to the
 channel flow. Ensure your reverse proxy passes these paths (and `/settings`) through to the
 frontend without modification.
 
@@ -380,11 +414,16 @@ and revoke these sign-ins on the approved-apps page.
 ## Disable registration
 
 To restrict who can sign up, set `DISABLE_REGISTRATION=true`. New users cannot self-register via
-`LOCAL` (email/password) or any OAuth provider (Google, GitHub, Facebook, X, LinkedIn, Apple) — with two
-exceptions: the very first
-user of an empty instance can always register (so the operator can bootstrap), and **`GENERIC`
-OIDC sign-ins are exempt** (users authenticated by your identity provider still provision).
-Existing users can still log in. Create new users through the Teams settings page.
+`LOCAL` (email/password) or any OAuth provider (Google, GitHub, Facebook, X, LinkedIn, Apple) — with
+three exceptions: the very first
+user of an empty instance can always register (so the operator can bootstrap), **`GENERIC`
+OIDC sign-ins are exempt** (users authenticated by your identity provider still provision), and a
+**valid, unused invite** still admits the invitee. An invite is an explicit admission to the
+inviting organization, so when the invitee opens the invite link and registers with email/password
+or any enabled provider, the account is created in that organization; the same sign-up without an
+invite is still refused. The empty-instance exception is atomic: if several bootstrap attempts race,
+exactly one creates the first organization and the others are refused as registration-disabled.
+Existing users can still log in. Otherwise, create new users through the Teams settings page.
 
 ## Related
 
@@ -392,4 +431,4 @@ Existing users can still log in. Create new users through the Teams settings pag
 - [Platform Channel Apps](./platform-channel-apps.md) — the shared channel-OAuth apps the Facebook/X/LinkedIn/Google logins dual-use
 - [Security](./security.md) — OAuth 2.0 / PKCE hardening, open-redirect allowlisting
 
-> Verified against v1.6.0
+> Verified against v2.0.0

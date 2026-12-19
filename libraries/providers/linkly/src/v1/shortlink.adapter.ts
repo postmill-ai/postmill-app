@@ -97,7 +97,7 @@ export class LinklyAdapter implements ShortLinkCapability {
           results.push({ short: link, original: data.destination_url || data.url || '', clicks: String(data.clicks || data.click_count || '0') });
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;

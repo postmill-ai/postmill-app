@@ -62,6 +62,37 @@ export class CommsLinkRepository {
     });
   }
 
+  /**
+   * Whether any deliverable comms link in the org has `category` enabled.
+   * Used by digest generation to treat a comms-only opt-in as a real recipient
+   * (and to ignore links that cannot actually receive a DM: pending/revoked
+   * status, disabled config, unclaimed identity, inactive user, or a disabled
+   * org membership).
+   */
+  async hasCategoryOptInForOrg(orgId: string, category: string): Promise<boolean> {
+    const row = await this._prisma.commsUserLink.findFirst({
+      where: {
+        organizationId: orgId,
+        status: 'linked',
+        externalUserId: { not: null },
+        config: { enabled: true },
+        user: {
+          activated: true,
+          organizations: {
+            some: {
+              organizationId: orgId,
+              disabled: false,
+            },
+          },
+        },
+        categories: { path: [category], equals: true },
+      },
+      select: { id: true },
+    });
+
+    return !!row;
+  }
+
   // Linked rows for a set of users in an org, joined with their configs — the
   // notification fan-out query.
   getLinkedForUsers(orgId: string, userIds: string[]) {
@@ -76,9 +107,17 @@ export class CommsLinkRepository {
     });
   }
 
+  // Active member = an enabled membership on an activated account: the rule
+  // the comms member picker (comms-settings.controller.ts) already shows.
+  // Gates link creation and every inbound agent turn / confirmed action.
   isOrgMember(orgId: string, userId: string) {
     return this._prisma.userOrganization.findFirst({
-      where: { organizationId: orgId, userId, disabled: false },
+      where: {
+        organizationId: orgId,
+        userId,
+        disabled: false,
+        user: { activated: true },
+      },
     });
   }
 

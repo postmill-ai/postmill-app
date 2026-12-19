@@ -8,6 +8,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   validateModelId,
   isTransientStatus,
@@ -132,7 +133,12 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
   // settings block for the new-standard video endpoints — whitelisted per task type so
   // descriptor params the current API doesn't have (negative_prompt, cfg_scale, mode) can
   // never leak into the body.
-  private _videoSettings(model: string, input: Record<string, MediaInputValue>, withAspect: boolean) {
+  private _videoSettings(
+    model: string,
+    input: Record<string, MediaInputValue>,
+    withAspect: boolean,
+    requestedAspectRatio?: string,
+  ) {
     if (model === 'kling-2.6' && input.audio === 'native' && input.resolution !== '1080p') {
       throw new Error('Kling 2.6 native audio requires 1080p resolution. Choose 1080p or turn off native audio.');
     }
@@ -141,9 +147,14 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
       const duration = Number(input.duration);
       if (Number.isFinite(duration)) settings.duration = duration;
     }
-    if (withAspect && typeof input.aspect_ratio === 'string' && input.aspect_ratio) {
-      settings.aspect_ratio = input.aspect_ratio;
-    }
+    // The caller's explicit orientation wins over a stored org default. Without
+    // one, image-to-video keeps ignoring the stored aspect_ratio as before.
+    const aspectRatio =
+      requestedAspectRatio ||
+      (withAspect && typeof input.aspect_ratio === 'string'
+        ? input.aspect_ratio
+        : undefined);
+    if (aspectRatio) settings.aspect_ratio = aspectRatio;
     if (typeof input.resolution === 'string' && input.resolution) {
       settings.resolution = input.resolution;
     }
@@ -153,10 +164,19 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
     return settings;
   }
 
+  // Image-to-video has no aspect_ratio on the new API — the first frame fixes
+  // the output geometry. Only text-to-video can honour the requested orientation.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const input = options?.input || {};
+    return !(input.image || input.first_frame || options?.sourceUrl);
+  }
+
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = validateModelId(options?.model || DEFAULT_VIDEO_MODEL);
     const input = this._clean(options?.input);
-    const image = (input.image || input.first_frame) as string | undefined;
+    // The defaults path carries the request image as `sourceUrl`; it must choose the
+    // image-to-video endpoint and land in `first_frame` rather than silently running t2v.
+    const image = resolveSourceUrl(options, ['image', 'first_frame']);
     const imageTail = (input.image_tail || input.last_frame) as string | undefined;
     const kind: KlingVideoKind = image ? 'i2v' : 't2v';
 
@@ -168,11 +188,17 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
               { type: 'first_frame', url: image },
               ...(imageTail ? [{ type: 'last_frame', url: imageTail }] : []),
             ],
+            // Release behaviour: i2v ignores stored and requested aspect_ratio.
             settings: this._videoSettings(model, input, false),
           }
         : {
             prompt,
-            settings: this._videoSettings(model, input, true),
+            settings: this._videoSettings(
+              model,
+              input,
+              true,
+              options?.aspectRatio,
+            ),
           };
     if (options?.webhookUrl) body.options = { callback_url: options.webhookUrl };
 

@@ -53,7 +53,8 @@ Rules that bite:
   (`libraries/nestjs-libraries/src/inngest/inngest.client.ts:11`): events only fire when
   `USE_INNGEST=true` or `'1'`; otherwise sends are silently skipped.
 - Errors: `BadBodyError extends NonRetriableError` stops retries;
-  `RefreshTokenError extends Error` retries
+  `RefreshTokenError extends NonRetriableError` stops retries on a dead token and the
+  publish pipeline refreshes then explicitly re-runs the post step
   (`libraries/nestjs-libraries/src/inngest/errors/`). No function sets a `retries:` option.
 - **No `while(true)` poll loops, no `continueAsNew`** — the old orchestrator was removed; loops
   are durable `step.sleep` + self re-emit. Prefer Inngest over `@nestjs/schedule` for anything

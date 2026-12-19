@@ -131,6 +131,7 @@ const clipToElement = (
         ...(clip.fillGradient ? { fillGradient: clip.fillGradient } : {}),
         ...(clip.textStroke ? { textStroke: clip.textStroke } : {}),
         ...(clip.align ? { align: clip.align } : {}),
+        ...(clip.textOrientation ? { textOrientation: clip.textOrientation } : {}),
       } as DesignerElement;
     }
     case 'shape': {

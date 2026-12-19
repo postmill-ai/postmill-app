@@ -1,65 +1,53 @@
 /**
- * `@reaatech/agent-mesh` runs a strict `loadEnv()` (zod parse of ALL of
- * `process.env`, `process.exit(1)` on failure) at module top level. This shim
- * bounds that parse in a zero-exposure window:
+ * Bounds the `@reaatech/agent-mesh*` strict environment validation in a
+ * zero-exposure window.
  *
- *   1. `agent-mesh-env.stash.ts` seeds the placeholders the schema requires
- *      (`GOOGLE_CLOUD_PROJECT` / `API_KEY`), forces the package's global
- *      circuit breaker off (`ENABLE_CIRCUIT_BREAKER=''`) for the import-time
- *      parse, and stashes any conflicting generic values (`LOG_LEVEL=verbose`,
- *      `NODE_ENV=staging`, a malformed `PORT`).
- *   2. `import '@reaatech/agent-mesh'` triggers the strict parse — verified
- *      against the package dist: both `dist/index.cjs` and `dist/index.js`
- *      evaluate `var env = loadEnv()` at import time, so by the next
- *      statement the parse has run and its result is cached.
+ * `v2.0.0` removed the import-time `loadEnv()` / `process.exit(1)`: `env` is
+ * now a lazy proxy that validates all of `process.env` on first property
+ * access and throws on failure. The packages Postmill imports right after
+ * core still dereference `env` at module load (`@reaatech/agent-mesh-utils`
+ * and `@reaatech/agent-mesh-observability` via the router), so the first
+ * import still validates the whole environment. This shim therefore:
+ *
+ *   1. `agent-mesh-env.stash.ts` neutralizes unrelated generic env values the
+ *      strict schema would reject (e.g. `HOST=0.0.0.0`, `LOG_LEVEL=verbose`,
+ *      `NODE_ENV=staging`, a malformed `PORT`). It also maps
+ *      `AI_DESIGNER_AGENT_REGISTRY` to `AGENT_REGISTRY_DIR`.
+ *   2. `import '@reaatech/agent-mesh'` loads the core without touching env,
+ *      then we read `env.PORT` to force the lazy validation/cache while the
+ *      neutralized values are in place.
  *   3. The loop below restores the stashed values synchronously, before this
- *      module finishes evaluating — so no OTHER module (in this tick or any
- *      later one) can ever observe the deleted vars. (The previous
- *      `setImmediate` restore left every module imported later in the same
- *      tick reading `NODE_ENV`/`LOG_LEVEL` as undefined at module scope.)
+ *      module finishes evaluating — so no other module can observe the
+ *      neutralized env.
  *
  * This module MUST be the first import in every file that imports an
  * `@reaatech/agent-mesh*` package; both TypeScript's CommonJS output and ESM
- * preserve the import order, so the stash lands before the package's env
- * parse and the restore lands right after it.
+ * preserve the import order.
  *
- * Deferred remediation items (not addressed here):
- * - Abortable agent dispatch needs upstream `dispatchToAgent` signal support.
+ * Remaining deferred remediation items (not addressed here):
  * - Redis-backed conductor mutex: the current single-instance design is
  *   intentionally documented.
  * - `getNextSeq` INCR/EXPIRE two-step is self-limiting; no action taken.
  */
-import {
-  enableCircuitBreakerStash,
-  seededKeys,
-  stashedEnv,
-} from './agent-mesh-env.stash';
-import '@reaatech/agent-mesh';
+import { stashedEnv } from './agent-mesh-env.stash';
+import { env } from '@reaatech/agent-mesh';
 
-const restoredKeys = new Set<string>();
+// Force the lazy env proxy to validate and cache the neutralized environment
+// before any transitive package reads it.
+let validationError: unknown;
+try {
+  void env.PORT;
+} catch (err) {
+  validationError = err;
+}
 
 for (const [key, value] of stashedEnv) {
   process.env[key] = value;
-  restoredKeys.add(key);
 }
 stashedEnv.length = 0;
 
-// P4.3: delete placeholder values we seeded if the operator never had a real
-// value stashed. This keeps `process.env` clean for introspection and avoids
-// leaking the placeholder to any code that reads these keys after import.
-for (const key of seededKeys) {
-  if (!restoredKeys.has(key)) {
-    delete process.env[key];
-  }
-}
-
-// P4.3: restore the original ENABLE_CIRCUIT_BREAKER value (or delete it if it
-// was unset). It was forced to '' only to make the import-time parse disable
-// the package's global breaker.
-if (enableCircuitBreakerStash) {
-  process.env.ENABLE_CIRCUIT_BREAKER = enableCircuitBreakerStash[1];
-} else {
-  delete process.env.ENABLE_CIRCUIT_BREAKER;
+if (validationError) {
+  throw validationError;
 }
 
 export {};

@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -9,22 +9,34 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { AiErrorDisplay } from '@postmill-ai/frontend/components/ai/ai-error-display';
-import { AiHashtags } from './ai.hashtags';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import type { ContentToolsInsertMode } from '@postmill-ai/frontend/components/composer/content-tools-insert';
 
-const tabs = ['Repurpose', 'Translate', 'A/B Variants', 'Hashtags'] as const;
+type InsertContentToolsResult = (
+  content: string,
+  mode: ContentToolsInsertMode
+) => boolean;
+
+const tabs = ['Repurpose', 'Translate', 'A/B Variants'] as const;
 type Tab = (typeof tabs)[number];
 
-// The labels were hardcoded English; in an overflow menu that is conspicuous.
-const TAB_LABEL_KEYS: Record<Tab, string> = {
-  Repurpose: 'ai_tool_repurpose',
-  Translate: 'ai_tool_translate',
-  'A/B Variants': 'ai_tool_ab_variants',
-  Hashtags: 'ai_tool_hashtags',
+// Keep each key in a literal `t()` call so the static i18n audit
+// (tools/codegen/collect-i18n-keys.mjs) sees them. A key map indexed by a
+// variable is invisible to the extractor and lets a missing catalog entry ship
+// as a silent English fallback.
+const tabLabel = (t: ReturnType<typeof useT>, tab: Tab): string => {
+  switch (tab) {
+    case 'Repurpose':
+      return t('ai_tool_repurpose', 'Repurpose');
+    case 'Translate':
+      return t('ai_tool_translate', 'Translate');
+    case 'A/B Variants':
+      return t('ai_tool_ab_variants', 'A/B Variants');
+  }
 };
 
 const platforms = [
-  'Twitter/X',
+  'X',
   'LinkedIn',
   'Instagram',
   'Facebook',
@@ -32,6 +44,9 @@ const platforms = [
   'Mastodon',
   'Blog',
 ] as const;
+
+const variantCounts = [1, 2, 3, 4, 5] as const;
+type VariantCount = (typeof variantCounts)[number];
 
 const locales = [
   { key: 'en', label: 'English' },
@@ -48,21 +63,30 @@ const locales = [
   { key: 'nl', label: 'Dutch' },
 ] as const;
 
-const ContentToolsModal: FC<{ close: () => void }> = (props) => {
-  const { close } = props;
+const ContentToolsModal: FC<{
+  close: () => void;
+  value: string;
+  onInsert?: InsertContentToolsResult;
+}> = (props) => {
+  const { close, value, onInsert } = props;
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
   const [activeTab, setActiveTab] = useState<Tab>('Repurpose');
 
-  const [content, setContent] = useState('');
+  const [content, setContent] = useState(value);
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
   const [selectedLocales, setSelectedLocales] = useState<string[]>([]);
-  const [variantCount, setVariantCount] = useState(3);
+  const [variantCount, setVariantCount] = useState<VariantCount>(3);
 
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<any>(null);
   const [error, setError] = useState<any>(null);
+
+  const platformsLabelId = useId();
+  const localesLabelId = useId();
+  const variantCountLabelId = useId();
+  const variantCountRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const togglePlatform = (p: string) => {
     setSelectedPlatforms((prev) =>
@@ -76,6 +100,18 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
     );
   };
 
+  const selectVariantCount = (index: number) => {
+    setVariantCount(variantCounts[index]);
+    variantCountRefs.current[index]?.focus();
+  };
+
+  const moveVariantCount = (direction: 1 | -1) => {
+    const index = variantCounts.indexOf(variantCount);
+    const nextIndex =
+      (index + direction + variantCounts.length) % variantCounts.length;
+    selectVariantCount(nextIndex);
+  };
+
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     toaster.show(
@@ -83,6 +119,41 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
       'success'
     );
   };
+
+  const insertResult = (text: string, mode: ContentToolsInsertMode) => {
+    if (onInsert?.(text, mode)) {
+      close();
+    }
+  };
+
+  const resultActions = (text: string) => (
+    <div className="flex flex-wrap justify-end gap-[6px]">
+      <Button
+        secondary
+        onClick={() => copyToClipboard(text)}
+        className="h-[30px] px-[10px] text-[11px]"
+      >
+        {t('copy', 'Copy')}
+      </Button>
+      {onInsert && (
+        <>
+          <Button
+            onClick={() => insertResult(text, 'append')}
+            className="h-[30px] px-[10px] text-[11px]"
+          >
+            {t('add_to_post', 'Add to post')}
+          </Button>
+          <Button
+            secondary
+            onClick={() => insertResult(text, 'replace')}
+            className="h-[30px] px-[10px] text-[11px]"
+          >
+            {t('replace_post_text', 'Replace post text')}
+          </Button>
+        </>
+      )}
+    </div>
+  );
 
   const runAction = useCallback(async () => {
     if (!content.trim()) {
@@ -110,7 +181,7 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
           return;
         }
         const keys = selectedPlatforms.map((p) =>
-          p === 'Twitter/X' ? 'twitter' : p.toLowerCase()
+          p === 'X' ? 'twitter' : p.toLowerCase()
         );
         res = await fetch('/ai/repurpose', {
           method: 'POST',
@@ -166,7 +237,7 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
   return (
     <div className="flex flex-col gap-[16px]">
       <OverflowTabs
-        items={tabs.map((tab) => ({ key: tab, label: t(TAB_LABEL_KEYS[tab], tab) }))}
+        items={tabs.map((tab) => ({ key: tab, label: tabLabel(t, tab) }))}
         activeKey={activeTab}
         onSelect={(key) => {
           setActiveTab(key as Tab);
@@ -193,17 +264,24 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
 
       {activeTab === 'Repurpose' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">{t('platforms', 'Platforms')}</div>
-          <div className="flex flex-wrap gap-[8px]">
+          <div id={platformsLabelId} className="text-[14px]">
+            {t('platforms', 'Platforms')}
+          </div>
+          <div
+            role="group"
+            aria-labelledby={platformsLabelId}
+            className="flex flex-wrap gap-[8px]"
+          >
             {platforms.map((p) => (
               <button
                 type="button"
                 key={p}
+                aria-pressed={selectedPlatforms.includes(p)}
                 onClick={() => togglePlatform(p)}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                   selectedPlatforms.includes(p)
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -216,17 +294,24 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
 
       {activeTab === 'Translate' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">{t('locales', 'Locales')}</div>
-          <div className="flex flex-wrap gap-[8px]">
+          <div id={localesLabelId} className="text-[14px]">
+            {t('locales', 'Locales')}
+          </div>
+          <div
+            role="group"
+            aria-labelledby={localesLabelId}
+            className="flex flex-wrap gap-[8px]"
+          >
             {locales.map((l) => (
               <button
                 type="button"
                 key={l.key}
+                aria-pressed={selectedLocales.includes(l.key)}
                 onClick={() => toggleLocale(l.key)}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                   selectedLocales.includes(l.key)
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -239,19 +324,47 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
 
       {activeTab === 'A/B Variants' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">
+          <div id={variantCountLabelId} className="text-[14px]">
             {t('number_of_variants', 'Number of Variants')}
           </div>
-          <div className="flex gap-[8px]">
-            {[1, 2, 3, 4, 5].map((n) => (
+          <div
+            role="radiogroup"
+            aria-labelledby={variantCountLabelId}
+            className="flex gap-[8px]"
+          >
+            {variantCounts.map((n, index) => (
               <button
                 type="button"
                 key={n}
+                role="radio"
+                aria-checked={variantCount === n}
+                tabIndex={variantCount === n ? 0 : -1}
+                ref={(element) => {
+                  variantCountRefs.current[index] = element;
+                }}
                 onClick={() => setVariantCount(n)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    moveVariantCount(1);
+                  } else if (
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowUp'
+                  ) {
+                    e.preventDefault();
+                    moveVariantCount(-1);
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    selectVariantCount(0);
+                  } else if (e.key === 'End') {
+                    e.preventDefault();
+                    selectVariantCount(variantCounts.length - 1);
+                  }
+                }}
                 className={clsx(
-                  'm-0 p-0 border-0 bg-transparent cursor-pointer rounded-[4px] w-[36px] h-[30px] flex items-center justify-center text-[12px] border',
+                  'm-0 p-0 border-0 cursor-pointer rounded-[4px] w-[36px] h-[30px] flex items-center justify-center text-[12px] border',
                   variantCount === n
-                    ? 'bg-[#2B5CD3] border-[#2B5CD3] text-white'
+                    ? 'bg-btnPrimary border-btnPrimary text-white'
                     : 'bg-newColColor border-newBgLineColor'
                 )}
               >
@@ -260,10 +373,6 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
             ))}
           </div>
         </div>
-      )}
-
-      {activeTab === 'Hashtags' && (
-        <AiHashtags />
       )}
 
       <div className="flex">
@@ -298,16 +407,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={p.platform}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] capitalize">
                     {p.platform}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(p.content)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(p.content)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {p.content}
@@ -327,16 +431,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={tr.locale}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] uppercase">
                     {tr.locale}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(tr.text)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(tr.text)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {tr.text}
@@ -351,16 +450,11 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
                 key={`${v.tone}-${(v.content || '').slice(0, 40)}`}
                 className="bg-newBgColorInner p-[12px] rounded-[8px] border border-newTableBorder"
               >
-                <div className="flex justify-between items-center mb-[6px]">
+                <div className="flex flex-wrap justify-between items-center gap-[8px] mb-[6px]">
                   <div className="text-[12px] font-[600] capitalize">
                     {v.tone}
                   </div>
-                  <button
-                    onClick={() => copyToClipboard(v.content)}
-                    className="text-[11px] text-btnPrimaryAccent hover:underline"
-                  >
-                    {t('copy', 'Copy')}
-                  </button>
+                  {resultActions(v.content)}
                 </div>
                 <div className="text-[13px] leading-[20px] whitespace-pre-wrap">
                   {v.content}
@@ -373,16 +467,21 @@ const ContentToolsModal: FC<{ close: () => void }> = (props) => {
   );
 };
 
-export const AiContentTools: FC = () => {
+export const AiContentTools: FC<{
+  value: string;
+  onInsert?: InsertContentToolsResult;
+}> = ({ value, onInsert }) => {
   const t = useT();
   const modals = useModals();
 
   const openModal = useCallback(() => {
     modals.openModal({
       title: t('ai_content_tools', 'AI Content Tools'),
-      children: (close) => <ContentToolsModal close={close} />,
+      children: (close) => (
+        <ContentToolsModal close={close} value={value} onInsert={onInsert} />
+      ),
     });
-  }, [modals, t]);
+  }, [modals, t, value, onInsert]);
 
   return (
     <div className="relative">
@@ -391,7 +490,7 @@ export const AiContentTools: FC = () => {
         onClick={openModal}
         aria-label={t('ai_content_tools', 'AI content tools')}
         className={clsx(
-          'm-0 p-0 border-0 bg-transparent cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]'
+          'm-0 p-0 border-0 cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px] tb-menu-surface'
         )}
       >
         <div className="flex gap-[5px] items-center">

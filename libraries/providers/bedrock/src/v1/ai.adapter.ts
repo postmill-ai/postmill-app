@@ -1,4 +1,5 @@
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
+import { ChatBedrockConverse } from '@langchain/aws';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
@@ -88,8 +89,19 @@ export class BedrockAdapter implements AIProviderAdapter {
     return this._buildProvider(creds).languageModel(modelId) as unknown as LanguageModelV2;
   }
 
-  createLangchainModel(_creds: Record<string, string>, _modelId: string, _opts?: AIModelOptions): BaseChatModel {
-    throw new Error('Amazon Bedrock LangChain integration is not installed. Use languageModel() instead.');
+  createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    return new ChatBedrockConverse({
+      model: modelId,
+      region: creds.region,
+      credentials: {
+        accessKeyId: creds.accessKeyId,
+        secretAccessKey: creds.secretAccessKey,
+        sessionToken: creds.sessionToken || undefined,
+      },
+      temperature: opts?.temperature,
+      topP: opts?.topP,
+      maxTokens: opts?.maxTokens,
+    });
   }
 
   /** @note bedrock SDK returns specificationVersion "v1" */

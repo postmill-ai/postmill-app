@@ -54,6 +54,86 @@ describe('shared video text style controls', () => {
     });
   });
 
+  it('keeps the authored ramp when the active Gradient segment is clicked again', () => {
+    const set = vi.fn();
+    render(
+      <FillSection
+        element={{
+          fill: '#112233',
+          fillGradient: {
+            type: 'linear',
+            angle: 45,
+            stops: [
+              { offset: 0, color: '#112233' },
+              { offset: 0.4, color: '#44FF00' },
+              { offset: 1, color: '#FFFFFF' },
+            ],
+          },
+        }}
+        set={set}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }));
+
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the active Solid segment is clicked again', () => {
+    const set = vi.fn();
+    render(<FillSection element={{ fill: '#112233' }} set={set} />);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Solid' }));
+
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('writes gradient drifts silently and commits once on release', () => {
+    const set = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <FillSection
+        element={{ fillGradient: {
+          type: 'linear', angle: 0,
+          stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+        } }}
+        set={set}
+        onCommit={onCommit}
+      />
+    );
+    const stop = screen.getByRole('button', { name: 'Gradient stop 1' });
+    fireEvent.pointerDown(stop, { pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    expect(set).toHaveBeenLastCalledWith(expect.anything(), false);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(stop, { pointerId: 1 });
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+
+  it('does not commit a gradient edit whose write was rejected', () => {
+    const set = vi.fn(() => false);
+    const onCommit = vi.fn();
+    render(
+      <FillSection
+        element={{ fillGradient: {
+          type: 'linear', angle: 0,
+          stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+        } }}
+        set={set}
+        onCommit={onCommit}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop' }));
+    const stop = screen.getByRole('button', { name: 'Gradient stop 1' });
+    fireEvent.pointerDown(stop, { pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    fireEvent.pointerUp(stop, { pointerId: 1 });
+
+    expect(set).toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
   it.each(['#000000', '#FFFFFF'])('uses the caller default %s for an empty text fill', (defaultColor) => {
     const setFill = vi.fn();
     render(<FillSection element={{}} set={setFill} defaultColor={defaultColor} />);

@@ -20,6 +20,7 @@ export const createOrgPortabilityExpiry = (portability: OrgPortabilityService) =
       triggers: [{ cron: '17 * * * *' }],
     },
     async ({ step }) => {
+      await step.run('recover-interrupted-organization-exports', () => portability.recoverInterruptedExports());
       await step.run('purge-expired-organization-archives', () => portability.purgeExpired());
     },
   );

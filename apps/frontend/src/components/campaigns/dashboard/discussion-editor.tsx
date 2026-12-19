@@ -1,4 +1,5 @@
 'use client';
+import { storageGet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { FC, useCallback, useState } from 'react';
 import clsx from 'clsx';
@@ -8,7 +9,11 @@ import { Node, mergeAttributes } from '@tiptap/core';
 import { useEditor, EditorContent } from '@tiptap/react';
 import EmojiPicker, { Theme } from 'emoji-picker-react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
+import { isContentPackSource } from '@postmill-ai/frontend/components/media-tools/content-pack-sources';
+import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { suggestion } from '@postmill-ai/frontend/components/composer/mention.component';
 import { usePromptModal } from '@postmill-ai/frontend/components/layout/new-modal';
 
@@ -53,7 +58,7 @@ type MentionItem = { id: string; label: string; image: string };
 
 export interface DiscussionEditorProps {
   initialContent?: string;
-  onSubmit: (html: string) => void | Promise<void>;
+  onSubmit: (html: string) => boolean | void | Promise<boolean | void>;
   submitting?: boolean;
   placeholder?: string;
   submitLabel?: string;
@@ -95,13 +100,10 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
   loadList,
 }) => {
   const t = useT();
+  const toaster = useToaster();
+  const importStockMedia = useImportStockMedia();
   const prompt = usePromptModal();
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const mediaPicker = useMediaPicker({
-    title: t('insert_media', 'Insert media'),
-    kinds: ['image', 'video'],
-    onSelect: (item) => insertMedia(item as any),
-  });
   const resolvedSubmitLabel = submitLabel ?? t('send', 'Send');
 
   const editor = useEditor({
@@ -151,6 +153,29 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
     [editor]
   );
 
+  const mediaPicker = useMediaPicker({
+    title: t('insert_media', 'Insert media'),
+    kinds: ['image', 'video'],
+    onSelect: async (item) => {
+      let resolved = item;
+      if (item.source === 'stock' && isContentPackSource(item.stockSource)) {
+        try {
+          // Content-pack search results are previews/comps. Mint the licensed
+          // download so the note embeds (and stores) the real asset.
+          resolved = await importStockMedia(item as MediaSelectorItem);
+        } catch (error) {
+          toaster.show(
+            (error as Error).message || t('import_failed', 'Import failed'),
+            'warning'
+          );
+          return false;
+        }
+      }
+      insertMedia(resolved as MediaSelectorItem);
+      return resolved.fileId ? [resolved.fileId] : true;
+    },
+  });
+
   const setLink = useCallback(async () => {
     if (!editor) return;
     const prev = editor.getAttributes('link')?.href || '';
@@ -171,8 +196,8 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
     if (!editor || submitting) return;
     const html = editor.getHTML();
     if (!editor.getText().trim() && !/<(img|video)/i.test(html)) return;
-    await onSubmit(html);
-    editor.commands.clearContent();
+    const succeeded = await onSubmit(html);
+    if (succeeded !== false) editor.commands.clearContent();
   }, [editor, onSubmit, submitting]);
 
   if (!editor) return null;
@@ -220,7 +245,7 @@ export const DiscussionEditor: FC<DiscussionEditorProps> = ({
           <div className="absolute z-500 top-[36px] left-0">
             <EmojiPicker
               height={360}
-              theme={(typeof window !== 'undefined' && (localStorage.getItem('mode') as Theme)) || Theme.DARK}
+              theme={(typeof window !== 'undefined' && (storageGet('local', 'mode') as Theme)) || Theme.DARK}
               onEmojiClick={(e) => {
                 editor.chain().focus().insertContent(e.emoji).run();
                 setEmojiOpen(false);

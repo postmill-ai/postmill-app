@@ -4,7 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { z } from 'zod';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from './tool.helpers';
+import { parseOrg, requireToolPermission } from './tool.helpers';
 
 const MAX_FILES = 50;
 
@@ -64,7 +64,7 @@ export class FilesSearchTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'filesSearch', inputData);
         const org = parseOrg(context as any);
 
         const page = inputData.page ?? 1;

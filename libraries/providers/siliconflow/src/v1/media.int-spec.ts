@@ -55,6 +55,19 @@ describe('siliconflow media adapter (sync image + async video)', () => {
     expect(out.image).toBe('https://cdn.sf/img.png');
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.sf/img.png' }] }));
+    const adapter: any = siliconflowMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'sf-key',
+        model: 'black-forest-labs/FLUX.1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('SiliconFlow does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key, a video without a model, and unsupported avatar generation', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = siliconflowMediaModule.create(ctx as any);
@@ -85,5 +98,20 @@ describe('siliconflow media adapter testConnection', () => {
     const a4: any = siliconflowMediaModule.create(noKey.ctx as any);
     expect(await a4.testConnection({})).toEqual({ ok: false, message: 'SiliconFlow API key is required' });
     expect(noKey.recs).toHaveLength(0);
+  });
+});
+
+describe('siliconflow video orientation', () => {
+  it('maps the requested orientation to image_size and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ requestId: 'req-1' }));
+    const adapter: any = siliconflowMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'sf-key', model: 'Wan-AI/Wan2.2-I2V-A14B', aspectRatio: '9:16', input: { image_size: '1280x720' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'sf-key', model: 'Wan-AI/Wan2.2-I2V-A14B', aspectRatio: '16:9', input: { image_size: '720x1280' },
+    });
+    expect(JSON.parse(recs[0].body).image_size).toBe('720x1280');
+    expect(JSON.parse(recs[1].body).image_size).toBe('1280x720');
   });
 });

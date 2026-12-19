@@ -3,6 +3,7 @@
 import { FC, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { StatTile } from '@postmill-ai/frontend/components/analytics/kit/stat-tile';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from '../hooks/useDashboardSummary';
 import { KPI } from '@postmill-ai/frontend/components/analytics/utils';
@@ -27,8 +28,18 @@ interface KpiStripProps {
 export const KpiStrip: FC<KpiStripProps> = ({ from, to, integrationIds }) => {
   const t = useT();
   const router = useRouter();
-  const { data: summary, isLoading: summaryLoading } = useDashboardSummary();
-  const { data: overview, isLoading: overviewLoading } = useOverview({
+  const {
+    data: summary,
+    error: summaryError,
+    isLoading: summaryLoading,
+    mutate: retrySummary,
+  } = useDashboardSummary();
+  const {
+    data: overview,
+    error: overviewError,
+    isLoading: overviewLoading,
+    mutate: retryOverview,
+  } = useOverview({
     from,
     to,
     integrations: integrationIds,
@@ -89,6 +100,22 @@ export const KpiStrip: FC<KpiStripProps> = ({ from, to, integrationIds }) => {
   ]);
 
   const loading = summaryLoading || overviewLoading;
+
+  if ((summaryError && !summary) || (overviewError && !overview)) {
+    const summaryFailed = summaryError && !summary;
+    return (
+      <ErrorState
+        title={t(
+          summaryFailed ? 'summary_fetch_failed' : 'overview_fetch_failed',
+          summaryFailed ? 'Failed to load summary' : 'Failed to fetch overview'
+        )}
+        onRetry={() => {
+          retrySummary();
+          retryOverview();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="grid grid-cols-2 xl:grid-cols-3 gap-[12px]">

@@ -284,6 +284,7 @@ const AddOrEditSignature: FC<{
           type="button"
           role="switch"
           aria-checked={autoAdd}
+          aria-label={t('auto_add_signature', 'Auto-add to new posts')}
           onClick={() => setAutoAdd((v) => !v)}
           className={clsx(
             'relative w-[40px] h-[22px] rounded-full transition-colors shrink-0',
@@ -570,7 +571,7 @@ export const SignaturesComponent: FC<{
           {totalPages > 1 && (
             <div className="flex items-center justify-between mt-[8px] pt-[12px] border-t border-newTableBorder">
               <div className="text-[12px] text-newTableText">
-                {t('page_of', 'Page {page} of {total}', {
+                {t('page_of', 'Page {{page}} of {{total}}', {
                   page: String(page + 1),
                   total: String(totalPages),
                 })}

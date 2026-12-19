@@ -12,11 +12,13 @@ import {
  * - `firstComment` — auto-posted after publish; post-publish.ts reads
  *                    `settings.firstComment` and gates on PROVIDER_CAPABILITIES
  *                    + the adapter implementing `comment()`.
- * - `firstCommentId` / `firstCommentReleaseURL` / `firstCommentPostedAt` —
- *   first-comment idempotency markers written into stored settings by
- *   post-publish.ts after the comment posts; the publish step gates re-posting
- *   on them. They must survive an edit-resave, or re-queued/recurring posts
- *   publish the first comment again.
+ * - `firstCommentId` / `firstCommentReleaseURL` / `firstCommentPostedAt` /
+ *   `firstCommentOccurrenceDate` — first-comment idempotency markers written
+ *   into stored settings by post-publish.ts after the comment posts; the
+ *   publish step gates re-posting on them. They must survive an edit-resave.
+ *   Recurring posts share one row, so the occurrence date scopes the marker to
+ *   the occurrence that posted it; older occurrences must not suppress newer
+ *   ones.
  */
 export const CROSS_CUTTING_SETTINGS_KEYS = [
   'color',
@@ -24,6 +26,7 @@ export const CROSS_CUTTING_SETTINGS_KEYS = [
   'firstCommentId',
   'firstCommentReleaseURL',
   'firstCommentPostedAt',
+  'firstCommentOccurrenceDate',
 ] as const;
 
 /**

@@ -52,4 +52,17 @@ export class DesignExportActivity {
       );
     }
   }
+
+  async notifyExportFailed(
+    ...args: Parameters<DesignExportService['notifyExportFailed']>
+  ): Promise<void> {
+    return this._designExportService.notifyExportFailed(...args);
+  }
+
+  async discardArtifact(
+    ...args: Parameters<DesignExportService['discardArtifact']>
+  ): Promise<void> {
+    return this._designExportService.discardArtifact(...args);
+  }
+
 }

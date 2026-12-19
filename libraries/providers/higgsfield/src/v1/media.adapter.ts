@@ -15,6 +15,7 @@ import {
   ProviderModule,
   mediaUpstreamError,
   mediaUpstreamFailure,
+  resolveSourceUrl,
 } from '@postmill-ai/provider-kernel';
 
 // Higgsfield (platform.higgsfield.ai) — own-key media provider. Auth is a TWO-part credential
@@ -59,6 +60,8 @@ export class HiggsfieldAdapter extends BearerTokenMediaAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // DoP / Speak frames follow the source image.
+    videoOrientation: false,
   };
 
   // Two-part key — the V2 client expects `Authorization: Key KEY_ID:KEY_SECRET`. A combined
@@ -144,7 +147,13 @@ export class HiggsfieldAdapter extends BearerTokenMediaAdapter {
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     this._headers(options); // validate credentials before any work
     const model = options?.model || 'dop-standard';
-    const { image_url, audio_url, ...rest } = this._clean(options?.input);
+    // A request image arrives as `sourceUrl` on the defaults path; map it into the
+    // native `image_url` field. Without a source the existing required-image errors
+    // below still fail before submission.
+    const input = this._clean(options?.input);
+    const source = resolveSourceUrl(options, ['image_url']);
+    if (source) input.image_url = source;
+    const { image_url, audio_url, ...rest } = input;
 
     let endpoint: string;
     let body: Record<string, unknown>;

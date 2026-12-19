@@ -71,6 +71,66 @@ describe('useImportStockMedia', () => {
     });
   });
 
+  it('sends a content-pack item id (and stock kind) so the server mints the licensed asset', async () => {
+    const { result } = renderHook(() => useImportStockMedia());
+    const contentPackItem = {
+      ...stockItem,
+      id: 'vecteezy-42',
+      stockSource: 'vecteezy',
+      stockType: 'vector',
+      type: 'image',
+      url: 'https://cdn.example/preview.png',
+    };
+
+    await result.current(contentPackItem as any);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/files/import');
+    expect(JSON.parse(init.body)).toMatchObject({
+      url: contentPackItem.url,
+      source: 'vecteezy',
+      type: 'vector',
+      downloadLocation: 'vecteezy-42',
+    });
+    expect(rasterizeMock).not.toHaveBeenCalled();
+  });
+
+  it('never rasterizes a content-pack SVG preview — the licensed download is resolved server-side', async () => {
+    const { result } = renderHook(() => useImportStockMedia());
+    const contentPackItem = {
+      ...stockItem,
+      id: 'adobe-7',
+      stockSource: 'adobe-stock',
+      stockType: 'icon',
+      type: 'image',
+      url: 'https://cdn.example/preview.svg',
+    };
+
+    await result.current(contentPackItem as any);
+
+    expect(rasterizeMock).not.toHaveBeenCalled();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/files/import');
+    expect(JSON.parse(init.body)).toMatchObject({
+      source: 'adobe-stock',
+      type: 'icon',
+      downloadLocation: 'adobe-7',
+    });
+  });
+
+  it('fails a content-pack import that has no asset id instead of storing the preview', async () => {
+    const { result } = renderHook(() => useImportStockMedia());
+    const contentPackItem = {
+      ...stockItem,
+      id: undefined,
+      stockSource: 'magnific',
+      stockType: 'photo',
+    };
+
+    await expect(result.current(contentPackItem as any)).rejects.toThrow(/asset id/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('rasterizes SVG sources and preserves folder, attribution, and AI reference metadata', async () => {
     const { result } = renderHook(() => useImportStockMedia());
     const svgItem = {

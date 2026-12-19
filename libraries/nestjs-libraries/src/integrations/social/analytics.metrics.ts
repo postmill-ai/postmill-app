@@ -291,6 +291,32 @@ export const PROVIDER_METRIC_MAP: Record<string, Record<string, string>> = {
   },
 };
 
+// Metrics that are only ever written to per-post snapshots (postAnalytics).
+// No provider's channel-level analytics() emits these, so a channel-scoped
+// alert rule (which only evaluates AnalyticsSnapshot rows) could never fire on
+// one. Keep this list in lockstep with PROVIDER_METRIC_MAP / the provider
+// analytics() implementations: `score` + `upvote_ratio` (Reddit), `favorites`
+// (YouTube/Mastodon family), `reactions` (Facebook/Misskey family),
+// `outbound_clicks` (Pinterest), and `unique_impressions` (LinkedIn Page
+// postAnalytics only — its channel analytics() emits page views, clicks,
+// shares, engagement, comments and followers, but not unique impressions) are
+// post-level only today.
+export const POST_ONLY_METRICS = new Set<string>([
+  'score',
+  'upvote_ratio',
+  'favorites',
+  'reactions',
+  'outbound_clicks',
+  'unique_impressions',
+]);
+
+// The subset of canonical metrics an alert rule may target. Alert rules are
+// evaluated against channel snapshots, so post-only metrics are rejected at
+// validation time instead of silently persisting a rule that never fires.
+export const CHANNEL_METRICS = Object.keys(METRIC_REGISTRY).filter(
+  (metric) => !POST_ONLY_METRICS.has(metric)
+);
+
 export function normalizeMetric(
   provider: string,
   label: string
@@ -300,4 +326,57 @@ export function normalizeMetric(
 
 export function isKnownMetric(metric: string): boolean {
   return metric in METRIC_REGISTRY;
+}
+
+export function isChannelMetric(metric: string): boolean {
+  return metric in METRIC_REGISTRY && !POST_ONLY_METRICS.has(metric);
+}
+
+// Providers that implement the Mastodon API surface and report post likes as
+// `Favourites` (normalized to the `favorites` canonical metric).
+export const MASTODON_FAMILY_PROVIDERS = [
+  'mastodon',
+  'gotosocial',
+  'akkoma',
+  'friendica',
+];
+
+// Canonical snapshot metrics that feed the denormalized Post counters. Kept in
+// one place so the sweep and the calendar/list enrichment read the same keys —
+// including `favorites`, which is how the Mastodon family reports likes.
+export const POST_COUNTER_METRICS = [
+  'views',
+  'impressions',
+  'likes',
+  'reactions',
+  'favorites',
+  'comments',
+  'replies',
+];
+
+export interface PostCounters {
+  views?: number;
+  likes?: number;
+  comments?: number;
+}
+
+const firstReported = (
+  latest: Record<string, number>,
+  metrics: string[]
+): number | undefined => {
+  for (const metric of metrics) {
+    if (latest[metric] !== undefined) return latest[metric];
+  }
+  return undefined;
+};
+
+// A provider may report the same counter under more than one canonical key
+// (views/impressions, likes/reactions/favorites, comments/replies). Resolve
+// them in the same order everywhere so a stored 0 is still a reported value.
+export function pickPostCounters(latest: Record<string, number>): PostCounters {
+  return {
+    views: firstReported(latest, ['views', 'impressions']),
+    likes: firstReported(latest, ['likes', 'reactions', 'favorites']),
+    comments: firstReported(latest, ['comments', 'replies']),
+  };
 }

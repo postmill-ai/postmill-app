@@ -52,3 +52,9 @@ describe('did media adapter (async talking-avatar submit-and-poll)', () => {
     await expect(adapter.generateAudio('x', { apiKey: 'k' })).rejects.toThrow();
   });
 });
+
+describe('did fixed-frame capability', () => {
+  it('declares that the source frame fixes the output orientation', () => {
+    expect(didMediaModule.manifest.capabilities.videoOrientation).toBe(false);
+  });
+});

@@ -104,7 +104,7 @@ export class RebrandlyAdapter implements ShortLinkCapability {
           }
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;
