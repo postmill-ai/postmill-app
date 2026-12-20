@@ -7722,7 +7722,7 @@
   "delete_folder_unfile_contents": "Удалить папку и переместить её содержимое обратно в «Без папки»?",
   "delete_folder_unfile_contents_all_files": "Удалить папку и переместить содержимое в «Все файлы»?",
   "delete_post_group_scope": "Этот пост запланирован в нескольких каналах — удаление уберёт его из всех. Вы уверены?",
-  "delete_role_confirm": "Вы уверены, что хотите удалить эту роль? Назначенным на неё участникам потребуется новая роль.",
+  "delete_role_confirm": "Вы уверены, что хотите удалить эту роль? Удалить можно только роль, на которую не назначены участники.",
   "delete_session": "Удалить сеанс",
   "delete_session_confirm": "Удалить этот сеанс?",
   "delete_share": "Удалить общий доступ",
@@ -7861,6 +7861,7 @@
   "designer_filter_wind": "Ветер",
   "designer_filter_zigzag": "Зигзаг",
   "designer_filter_failed": "Не удалось применить этот фильтр",
+  "designer_layer_cleanup_failed": "Не удалось сохранить этот слой и удалить загруженную копию. Копия остаётся сохранённой.",
   "designer_fit_to_canvas": "Вписать в холст",
   "designer_fit_to_frame": "Вписать в рамку",
   "designer_fitted_to": "вписано в {{size}} px",
@@ -9306,5 +9307,11 @@
   "verify_email_address": "Подтвердить адрес электронной почты",
 "re_enable_member": "Повторно включить участника",
   "re_enable_team_member_failed": "Не удалось повторно включить участника команды",
-  "team_member_reenabled": "Участник команды повторно включён"
+  "team_member_reenabled": "Участник команды повторно включён",
+  "billing_payment_failed_title": "Оплата не прошла",
+  "billing_payment_failed_grace": "Не удалось списать средства с вашего способа оплаты. Обновите его до {{date}}, чтобы сохранить план.",
+  "billing_payment_failed_lapsed": "Не удалось списать средства с вашего способа оплаты. Обновите его, чтобы восстановить план.",
+  "billing_subscription_ended_title": "Подписка завершена",
+  "billing_subscription_ended_description": "Ваша подписка завершена. Обновите способ оплаты или выберите новый план, чтобы продолжить.",
+  "billing_update_payment_method": "Обновить способ оплаты"
 }

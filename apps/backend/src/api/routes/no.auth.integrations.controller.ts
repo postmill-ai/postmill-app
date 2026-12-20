@@ -586,7 +586,12 @@ export class NoAuthIntegrationsController {
       return { success: false, reason: 'account_mismatch' };
     }
 
-    await this._integrationService.createOrUpdateIntegration(
+    // A channel flagged refreshNeeded is dead until re-authorized; fresh
+    // extension cookies are that user re-auth. Omit the refresh-only target id
+    // so the write takes the locked admission path that clears the flag, like
+    // an OAuth reconnect. Live channels keep the refresh-only id so a
+    // concurrent delete/rename stays a no-op.
+    const updated = await this._integrationService.createOrUpdateIntegration(
       undefined,
       false,
       organizationId,
@@ -608,8 +613,12 @@ export class NoAuthIntegrationsController {
       undefined,
       integration.providerVersion ?? undefined,
       undefined,
-      integration.id
+      integration.refreshNeeded ? undefined : integration.id
     );
+
+    if (!updated) {
+      return { success: false };
+    }
 
     return { success: true };
   }

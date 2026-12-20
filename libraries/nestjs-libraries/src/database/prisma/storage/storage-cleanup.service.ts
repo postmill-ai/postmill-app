@@ -5,6 +5,7 @@ import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/fi
 import {
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   unresolvedStorageIdentityKey,
@@ -30,10 +31,10 @@ type StorageCleanupTarget = {
 
 /**
  * Every stored object a File row owns: its primary path, separately stored
- * thumbnail, and rendered generated poster. The primary path uses the row's
- * own storageProviderId (null = platform base), never its current folder;
- * secondary objects resolve their owning provider from their path because
- * cross-provider moves copy only the primary path.
+ * thumbnail, rendered generated poster, and retained original TIFF. The
+ * primary path uses the row's own storageProviderId (null = platform base),
+ * never its current folder; secondary objects resolve their owning provider
+ * from their path because cross-provider moves copy only the primary path.
  */
 function fileStorageTargets(file: {
   id: string;
@@ -45,9 +46,15 @@ function fileStorageTargets(file: {
   const providerId = file.storageProviderId ?? null;
   const base = !providerId;
   const generatedPosterUrl = generatedPosterUrlFromMetadata(file.metadata);
+  const originalTiffPath = originalTiffPathFromMetadata(file.metadata);
   const targets: StorageCleanupTarget[] = [];
   const seen = new Set<string>();
-  for (const path of [file.path, file.thumbnail, generatedPosterUrl]) {
+  for (const path of [
+    file.path,
+    file.thumbnail,
+    generatedPosterUrl,
+    originalTiffPath,
+  ]) {
     if (typeof path !== 'string' || !path || seen.has(path)) continue;
     seen.add(path);
     targets.push({

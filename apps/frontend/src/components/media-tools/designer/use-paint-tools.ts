@@ -8,6 +8,7 @@ import {
   ensureBuffer,
   getBuffer,
   commitBuffer,
+  discardCommit,
   buildRasterElement,
   captureLayerPixels,
   reconcileBuffersWithDoc,
@@ -500,9 +501,20 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
     const result = await commitBuffer(id, fetchFn);
     if (result) {
+      const state = store.getState();
+      const refuse = async () => {
+        reconcileBuffersWithDoc(state.doc);
+        if (await discardCommit(result, fetchFn)) return;
+        toaster.show(
+          t(
+            'designer_layer_cleanup_failed',
+            "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+          ),
+          'warning'
+        );
+      };
       const owner = maskOwnerId.current;
       if (owner) {
-        const state = store.getState();
         const output = state.doc.outputs[state.currentOutput] as unknown as VideoOutput;
         const ownerTrack = state.doc.mode === 'video'
           ? output.tracks.find((track) => track.clips.some((clip) => clip.id === owner))
@@ -519,11 +531,10 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
               maskEnabled: true,
             });
         if (accepted) state.pushHistory();
-        else reconcileBuffersWithDoc(state.doc);
+        else await refuse();
         return;
       }
       const trackId = rasterClipTrack.current;
-      const state = store.getState();
       const accepted = trackId
         ? state.updateClipSilent(state.currentOutput, trackId, id, {
             src: result.src,
@@ -533,9 +544,9 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       // Only a landed write earns an undo entry; a target removed or locked
       // mid-stroke refuses the commit and must not record a local history step.
       if (accepted) state.pushHistory();
-      else reconcileBuffersWithDoc(state.doc);
+      else await refuse();
     }
-  }, [fetchFn, store]);
+  }, [fetchFn, store, toaster, t]);
 
   // ── Selection tools ──────────────────────────────────────────────────────
 

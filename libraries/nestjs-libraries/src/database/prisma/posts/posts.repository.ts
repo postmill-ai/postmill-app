@@ -1442,6 +1442,41 @@ export class PostsRepository {
     return count;
   }
 
+  // KAN-2817: a follow-up thread child is claimed by the run that has just
+  // published (or seeded) its parent. Children can legitimately be DRAFT (a
+  // draft thread whose root was scheduled through changePostStatus) or ERROR
+  // (a root failed and its children were aged out, then the root was retried).
+  // The root and retried child still use the strict QUEUE-only claim above;
+  // this child-only claim accepts all three pre-publish states. PUBLISHING is
+  // excluded so another run (or stale recovery) keeps ownership, and
+  // PUBLISHED is excluded so recurring reposts keep their zero-row rule.
+  async claimChildForPublish(
+    id: string,
+    orgId: string,
+    runId?: string
+  ): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        parentPostId: { not: null },
+        state: { in: [State.QUEUE, State.DRAFT, State.ERROR] },
+        pausedAt: null,
+        deletedAt: null,
+        publishDate: { not: null },
+        integrationId: { not: null },
+      },
+      data: {
+        state: 'PUBLISHING',
+        publishClaimedAt: new Date(),
+        publishAttemptedAt: null,
+        ...(runId ? { publishRunId: runId } : {}),
+      },
+    });
+    return count;
+  }
+
   // KAN-948: stamp the row immediately before the provider call. The stamp has
   // to happen at the attempt, not at the claim: a run can die during
   // `get-posts-list`, a pause check or a token refresh without ever reaching the

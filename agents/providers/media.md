@@ -49,7 +49,7 @@ Key option/result types: `MediaGenerateOptions extends MediaCredentialOptions` (
 | LTX | `resolution` (keeps a stored `WxH` that already matches the requested orientation, otherwise swaps width/height; fixed `1920x1080` / `1080x1920` when none is stored or the stored frame is square) |
 | Luma | `aspect_ratio` |
 | Qwen text-to-video | `parameters.size` (keeps a stored `W*H` that already matches the requested orientation, otherwise swaps width/height; fixed `1280*720` / `720*1280` when none is stored or the stored frame is square) |
-| Wan text-to-video | `parameters.size` (`1280*720` / `720*1280`) |
+| Wan text-to-video | `parameters.size` (keeps a stored `W*H` that already matches the requested orientation, otherwise swaps width/height; fixed `1280*720` / `720*1280` when none stored) |
 | Replicate (operation's declared schema has an honoured `aspect_ratio`) | `input.aspect_ratio` |
 | Runway image-to-video | `ratio` (`1280:720` / `720:1280`; `gen3a_turbo` `1280:768` / `768:1280`) |
 | SiliconFlow | `image_size` (`1280x720` / `720x1280`) |

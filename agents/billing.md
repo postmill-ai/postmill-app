@@ -17,7 +17,8 @@ Stripe adapter.
 - Backend: `PermissionsService.check` short-circuits — when billing is off every requested
   ability is granted, and `getPackageOptions` uses tier `SELF_HOST_PLAN = 'AGENCY'`
   (`pricing.ts`). The same `billingEnabled()` check gates credits/quota writes in
-  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`, `chat/start.mcp.ts`,
+  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`,
+  `subscriptions/assistant-access.ts` (MCP, chat-app agent, agent digest),
   video-export metering, the public-API "no subscription" 401, etc. The agent schedule tool
   checks the whole non-draft batch through `PostsService.enforcePostsBudget` before creating
   anything, and each `createPost` re-checks, rather than maintaining a separate billing
@@ -45,21 +46,32 @@ active plan`. Before setting the first payment-provider key (KAN-2334 step 6), g
 Rick decides on to the existing organizations:
 
 ```bash
-# Dry run — review the organizations and count, no writes:
-DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER>
-# Apply the exact same tier:
-DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --apply
+# Dry run — review the organizations, skips, over-limit orgs and count, no writes:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --created-before <ISO-8601 timestamp>
+# Apply the exact same tier and cutoff:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --created-before <ISO-8601 timestamp> --apply
 ```
 
-`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) is required; there is deliberately no default because
-the plan for existing organizations is a product decision, not something the tool guesses. The
-backfill mirrors `SubscriptionService.addSubscription`: it inserts a `manual`-provider MONTHLY
-subscription with the tier's channel cap and binds the org to `manual:<orgId>` (clearing
-`isTrailing`/`allowTrial`) in one transaction per organization. It selects only organizations with
-no `Subscription` row at all, so it is idempotent (a re-run reports 0 planned) and never overwrites a
-paid, lifetime or soft-deleted row; an insert that loses a race to a concurrent subscription is
-reported skipped without touching the org binding. `--json` prints the machine-readable report.
-Do not set a payment-provider key until the dry-run count of organizations without a row is zero.
+`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) and `--created-before` (an ISO-8601 date/time) are
+both required; there is deliberately no default because the plan for existing organizations is a
+product decision, not something the tool guesses, and the cutoff must be chosen at or before billing
+is enabled. The backfill mirrors `SubscriptionService.addSubscription`: it inserts a
+`manual`-provider MONTHLY subscription with the tier's channel cap and binds the org to
+`manual:<orgId>` (clearing `isTrailing`/`allowTrial`) in one transaction per organization. It selects
+only organizations with no `Subscription` row at all, `paymentId: null` (never touched billing), and
+created strictly before the cutoff. Organizations with a `paymentId` (cancelled customers, open
+checkouts, prior billing identities — KAN-2798) and organizations created at or after the cutoff are
+skipped and listed in the report, never granted a free plan or rebound; the report lists them in
+both dry-run and apply modes. An insert that loses a race to a concurrent subscription is reported
+skipped without touching the org binding, and an organization whose `paymentId` is bound after the
+selection snapshot fails a conditional (`paymentId: null`) update inside the transaction, rolling
+back the subscription insert and keeping the vendor customer binding. The dry run also lists organizations whose enabled
+channels or enabled members exceed the granted tier limits (their first billing event will prune
+them). `--json` prints the machine-readable report. Do not set a payment-provider key until the
+dry-run planned count is zero (only skipped organizations may remain). Run the tool once with a
+cutoff before billing is enabled; a re-run with the same cutoff skips organizations already granted
+(they now have a `Subscription` row) and changes nothing, but it is not a way to grant plans after
+billing is on.
 
 The publish worker enforces the same liveness rule as every other billing gate (`isSubscriptionLive`,
 not merely “a row exists”): a soft-deleted row, a lapsed dunning grace window, or a row more than 24 h
@@ -222,12 +234,22 @@ or manual grant clears the failure state — so the dialog reports the failed ch
 turning an unpaid trial into a charge. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
-MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
-`start.mcp.ts`): a subscription that is not live counts as `STARTER`, and they return `402`. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
 Adapters must never translate an outage into `null`.
+
+The **AI-assistant entitlement** is the plan's `mcp` flag (`pricing[tier].mcp`), shared by every
+assistant surface: web chat (`/copilot/*`, enforced with `@CheckPolicies([AuthorizationActions.Create,
+Sections.MCP])`), MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`, which resolve credentials
+themselves and return `402`), the **chat-app agent** (Slack, Telegram, Discord, LINE, Matrix — the
+comms agent refuses a turn and a confirmed action with the fixed "not included in this plan" reply
+before any budget/AI work), and the weekly **agent digest** (which skips the run). MCP, the chat-app
+agent, and the agent digest all call the shared `checkAssistantAccess` helper in
+`libraries/nestjs-libraries/src/database/prisma/subscriptions/assistant-access.ts`: when billing is
+on, a missing or non-live subscription counts as `STARTER` (no assistant); when `billingEnabled()` is
+off (self-host) every org is allowed. Comms **notification delivery** is not part of the assistant
+entitlement and stays ungated.
 
 **Deferred changes:** `Subscription.pendingTier` (and `pendingPeriod` when the billing cycle
 changes too) is an **approved** change applied at the renewal `payment.succeeded`; a deferred
@@ -279,7 +301,7 @@ super-admin branch to the billing path.
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`applied`/`in_progress`/`done`, with expired-lease takeover and applied-marker completion retry), `markApplied`, effect-ledger reads/writes (`hasEffect`, `getEffectResult`, `beginEffect`, `discardEffect`, `recordEffect`), `completeProcessing` (clears effect markers), conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`) and the durable operator-refund decision reads/writes (`getRefundDecision`, `beginRefundDecision`, `recordRefundDecision`, `markRefundDecisionCancelled`, `deletePendingRefundDecisions`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `…/subscriptions/subscription-grant-intent.repository.ts` | `SubscriptionGrantIntentRepository` | Org-scoped durable grant intent: `get`, `begin` (upsert snapshot before vendor cancellation), `markVendorCanceled`, `recordFailure`, `clear`; injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, `payment.refunded`/`payment.disputed` → full-refund/dispute revocation + operator alert honoring the operator refund decision, add-on sync), `handleWebhook` (verify → lease claim → apply → durable applied marker → complete; 409 while another delivery holds the lease, expired-lease takeover, release on apply failure, completion-only retry after applied), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds (default immediate cancel after a successful refund; prewrites and finalizes the per-charge cancellation choice and cancelled subscription identity in `PaymentRefundDecision`), `lifetimeDeal`, `grantSubscription` (operator plan grant: persists a `SubscriptionGrantIntent`, cancels a live vendor subscription, writes the local manual grant atomically, clears the intent, then records a `billing.subscription.granted` audit row; retries reconcile an interrupted intent), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, `payment.refunded`/`payment.disputed` → live-base-scoped full-refund/dispute revocation + operator alert honoring the operator refund decision, add-on sync), `handleWebhook` (verify → lease claim → apply → durable applied marker → complete; 409 while another delivery holds the lease, expired-lease takeover, release on apply failure, completion-only retry after applied), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds (default immediate cancel after a successful refund; prewrites and finalizes the per-charge cancellation choice and cancelled subscription identity in `PaymentRefundDecision`), `lifetimeDeal`, `grantSubscription` (operator plan grant: persists a `SubscriptionGrantIntent`, cancels a live vendor subscription, writes the local manual grant atomically, clears the intent, then records a `billing.subscription.granted` audit row; retries reconcile an interrupted intent), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -315,9 +337,15 @@ super-admin branch to the billing path.
   `charge.refunded` → `payment.refunded` (`fullRefund` distinguishes full from partial) and
   `charge.dispute.created` → `payment.disputed`; both resolve ownership through the charge's
   invoice subscription or payment intent and return `skipRecord` for another app's charge on a
-  shared Stripe customer. In `PaymentsService.applyEvent`, a **full refund** or an **opened
+  shared Stripe customer. They also carry the charge's paid subscription id and an add-on flag
+  (resolved through the same charge → invoice/payment-intent → subscription path; an unresolved
+  subscription is omitted). In `PaymentsService.applyEvent`, a **full refund** or an **opened
   dispute** immediately cancels the provider subscription (`cancelNow`) and tears down the local
-  row before alerting; a partial refund only alerts. A `payment.refunded` event first checks the
+  row before alerting **only when** the charge's paid subscription is the live base subscription
+  (`providerSubscriptionRef` matches `Subscription.providerSubscriptionRef` and `isAddon` is not
+  true); a partial refund, an add-on charge, a cancelled duplicate or replaced subscription's
+  charge, or a charge whose subscription cannot be resolved only alerts an operator and leaves the
+  live plan untouched. A `payment.refunded` event first checks the
   durable `PaymentRefundDecision` recorded by the operator HTTP refund path for that
   `(provider, chargeId)`: `cancelSubscription: false` suppresses automatic revocation (the alert
   and audit still record the operator's keep-active choice), and a completed default-path
@@ -327,7 +355,10 @@ super-admin branch to the billing path.
   ref was null), leaving a later resubscription untouched. Every refund/dispute
   event logs a warning, writes a `billing.charge.refunded` /
   `billing.charge.disputed` audit row when the org resolves, and emails
-  `ADMIN_NOTIFICATIONS_EMAIL` when set. If vendor cancellation throws, the alert is sent and the
+  `ADMIN_NOTIFICATIONS_EMAIL` when set. Cancelling a duplicate subscription from a second
+  completed checkout goes through the same operator alert (`billing.subscription.duplicate_cancelled`
+  audit row with the duplicate and stored subscription refs) because the duplicate's first charge
+  was already taken and needs operator review/refund. If vendor cancellation throws, the alert is sent and the
   error is rethrown so the webhook stays retryable. The operator refund HTTP path follows the
   same immediate-revocation policy by default and records that decision before returning (see
   the operator-only billing actions above).
@@ -374,6 +405,34 @@ super-admin branch to the billing path.
   carries class-level `SuperAdminGuard` plus an explicit `isSuperAdmin` check, so tenants cannot
   mint. The minted `v2:` code is redeemed by the org at `POST /billing/lifetime`
   (`billing:manage`); only minting is operator-only. Must stay in `authenticatedController`.
+
+## First-purchase paywall (workspace gate)
+
+With billing on, a user can register, join, and log in, but a workspace with no
+live plan is gated behind `FirstBillingComponent` (the plan picker) until it has
+one. No app route or setup is usable before that. The rule lives in:
+
+- `GET /user/self` returns **`hasLivePlan`**: `true` whenever billing is off,
+  and otherwise whether the org has a live `Subscription` row
+  (`isSubscriptionLive` — active, in dunning grace, or within the `cancelAt`
+  slack). Do not key the paywall on `tier`: the server still returns `STARTER`
+  as the tier fallback for an org without a plan so the existing quota gates and
+  the publish-time plan check keep working. Those server-side fallbacks are
+  intentionally unchanged.
+- `LayoutComponent` (and `SetupShell`, so onboarding cannot bypass it) renders
+  the gate when `billingEnabled && isGeneral && !user.hasLivePlan`. It runs
+  before the incomplete-setup redirect so a newly registered owner lands on the
+  plan picker, not `/setup`.
+- The gate must not block logout, the organization switcher, accepting an invite
+  into another organization (the proxy's `?org=` join runs before the shell),
+  leaving the organization, account deletion, email verification, or the
+  billing/checkout routes themselves. `/billing`, `/settings/subscription`, and
+  the self-scoped `/user/me` account area are exempt from the shell gate; logout,
+  the org switcher, and leave-organization are controls inside the gate.
+- Only a member with `billing:manage` gets the plan picker/checkout. A member
+  without it sees the ask-an-owner notice instead. The gate reads and clears the
+  `signup_plan` localStorage handoff written by `/auth?plan=…` so the signup
+  plan is preselected.
 
 ## Frontend surfaces
 
@@ -432,8 +491,8 @@ super-admin branch to the billing path.
   ungated.
 - **To gate non-HTTP work** (agent tools, MCP, Inngest activities): check
   `billingEnabled()` first (billing-off = allow/self-host behavior), then enforce via
-  `SubscriptionService.getCreditsFrom`/`recordCredit` or the relevant count — mirror the
-  existing early-return pattern.
+  `SubscriptionService.getCreditsFrom`/`recordCredit`, the shared `checkAssistantAccess` helper for
+  assistant surfaces, or the relevant count — mirror the existing early-return pattern.
 - Never bypass the 402 path for super-admins, tests of "paid" behavior, or internal
   callers; the sanctioned bypass is configuring no payment provider (self-host).
 - Webhook changes live in the provider adapter's `receiveWebhook` (vendor payload →
@@ -588,8 +647,12 @@ super-admin branch to the billing path.
   refuses organizations with a pending claim, so a concurrent join cannot preserve an
   organization whose vendor subscription was already cancelled. An unconfirmed claim expires
   after 15 minutes so a crash between claiming and cancelling cannot block joins forever; a claim
-  with a recorded vendor cancellation never expires and stays until the erasure completes. The
-  cancellation outcome stays on the intent until the local teardown commits (the organization
+  with a recorded vendor cancellation stays until the erasure completes, except that it is
+  released automatically when the organization has a live subscription with a binding different
+  from the cancelled row snapshot recorded on the intent (a resubscription or plan grant) — the
+  just-cancelled local row left for teardown does not release it — and can be released by an
+  operator via `DELETE /admin/orgs/:orgId/deletion-claim`.
+  The cancellation outcome stays on the intent until the local teardown commits (the organization
   delete cascades it); if the
   local transaction fails after a vendor cancellation, the error tells the caller to retry and
   the intent records the failure so the retry finishes the erasure rather than leaving a
@@ -613,7 +676,7 @@ super-admin branch to the billing path.
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.
-- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and defers a decrease's proration credit to period end (`proration_behavior: 'create_prorations'`).
+- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. A `past_due` add-on (reported by the provider's optional `listPastDueAddonTypes`) is in dunning: its column is left untouched in the update payload and the preserved column remains in the stored extras, so a failed renewal or a declined up-front increase keeps the previously paid packs and pruning disables nothing for that add-on. When that add-on is finally cancelled — or when an active add-on's quantity is explicitly lowered — the sync writes the lower quantity and pruning disables excess capacity. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and applies a decrease with no proration (`proration_behavior: 'none'`): the lower quantity takes effect immediately without issuing a credit for the unused time, so packs cannot be raised, consumed and lowered for a subsequent invoice credit.
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
@@ -665,6 +728,10 @@ super-admin branch to the billing path.
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
   `payments-expire-canceled` tears it down after `cancelAt` (Stripe/manual rows are excluded from that query).
+  A PayPal mid-period `subscription.canceled` event (marked `preservePaidTime`) for the same
+  provider ref does not tear down a row that already has a future `cancelAt`: it is recorded and
+  left for that cron. Refund/void/revoke/delete cancellations from every provider still tear down
+  immediately.
   The sweep stamps `Subscription.expiryCheckedAt` on every row it visits and orders never-checked
   rows first, then oldest-checked, so a row that cannot be torn down rotates through the capped
   batch instead of blocking newer expired rows.
