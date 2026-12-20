@@ -9143,5 +9143,11 @@
   "verify_email_address": "Vérifier l'adresse e-mail",
 "re_enable_member": "Réactiver le membre",
   "re_enable_team_member_failed": "Impossible de réactiver le membre de l’équipe",
-  "team_member_reenabled": "Membre de l’équipe réactivé"
+  "team_member_reenabled": "Membre de l’équipe réactivé",
+  "billing_payment_failed_title": "Le paiement a échoué",
+  "billing_payment_failed_grace": "Nous n'avons pas pu débiter votre moyen de paiement. Mettez-le à jour avant le {{date}} pour conserver votre forfait.",
+  "billing_payment_failed_lapsed": "Nous n'avons pas pu débiter votre moyen de paiement. Mettez-le à jour pour restaurer votre forfait.",
+  "billing_subscription_ended_title": "Abonnement terminé",
+  "billing_subscription_ended_description": "Votre abonnement est terminé. Mettez à jour votre moyen de paiement ou choisissez un nouveau forfait pour continuer.",
+  "billing_update_payment_method": "Mettre à jour le moyen de paiement"
 }

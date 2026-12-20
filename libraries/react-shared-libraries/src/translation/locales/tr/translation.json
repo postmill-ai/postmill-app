@@ -9135,5 +9135,11 @@
   "verify_email_address": "E-posta adresini doğrula",
 "re_enable_member": "Üyeyi yeniden etkinleştir",
   "re_enable_team_member_failed": "Ekip üyesi yeniden etkinleştirilemedi",
-  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi"
+  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi",
+  "billing_payment_failed_title": "Ödeme başarısız",
+  "billing_payment_failed_grace": "Ödeme yönteminizden tahsilat yapamadık. Planınızı korumak için {{date}} tarihinden önce güncelleyin.",
+  "billing_payment_failed_lapsed": "Ödeme yönteminizden tahsilat yapamadık. Planınızı geri yüklemek için güncelleyin.",
+  "billing_subscription_ended_title": "Abonelik sona erdi",
+  "billing_subscription_ended_description": "Aboneliğiniz sona erdi. Devam etmek için ödeme yönteminizi güncelleyin veya yeni bir plan seçin.",
+  "billing_update_payment_method": "Ödeme Yöntemini Güncelle"
 }

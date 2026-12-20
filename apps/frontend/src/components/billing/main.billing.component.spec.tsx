@@ -311,6 +311,125 @@ describe('MainBillingComponent cancellation actions', () => {
   });
 });
 
+describe('MainBillingComponent subscription lifecycle', () => {
+  const hoursFromNow = (hours: number) =>
+    new Date(Date.now() + hours * 60 * 60 * 1000);
+
+  it('shows the payment-failed state instead of a current plan past the grace period', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, {
+          gracePeriodEnd: hoursFromNow(-1),
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    expect(screen.getByText('Payment failed')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'We could not charge your payment method. Update it to restore your plan.'
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method' })
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Current Plan' })).toBeNull();
+  });
+
+  it('shows the ended state instead of a current plan when cancelAt has passed', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(hoursFromNow(-1), {
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    expect(screen.getByText('Subscription ended')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method' })
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Current Plan' })).toBeNull();
+    expect(screen.queryByText(/will be canceled at/)).toBeNull();
+  });
+
+  it('disables the lapsed old-plan purchase so recovery goes through Update Payment Method', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'noop' }),
+    });
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, {
+          gracePeriodEnd: hoursFromNow(-1),
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    const oldPlanButton = within(
+      screen.getByText('TEAM').parentElement!
+    ).getByRole('button', { name: 'Purchase' }) as HTMLButtonElement;
+    expect(oldPlanButton.disabled).toBe(true);
+    expect(
+      (
+        within(screen.getByText('PRO').parentElement!).getByRole('button', {
+          name: 'Purchase',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(false);
+
+    fireEvent.click(oldPlanButton);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockFetch).not.toHaveBeenCalledWith('/billing/subscribe', expect.anything());
+    expect(mockToast).not.toHaveBeenCalledWith('Subscription updated successfully');
+  });
+
+  it('disables the ended plan purchase when cancelAt has passed', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(hoursFromNow(-1), {
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    const oldPlanButton = within(
+      screen.getByText('TEAM').parentElement!
+    ).getByRole('button', { name: 'Purchase' }) as HTMLButtonElement;
+    expect(oldPlanButton.disabled).toBe(true);
+    expect(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    ).toBeTruthy();
+  });
+
+  it('warns inside the grace period but keeps the current plan', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, {
+          gracePeriodEnd: hoursFromNow(24),
+        })}
+      />
+    );
+
+    expect(screen.getByText('Payment failed')).toBeTruthy();
+    expect(
+      screen.getByText(
+        /We could not charge your payment method\. Update it before .* to keep your plan\./
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Current Plan' })
+    ).toBeTruthy();
+  });
+});
+
 describe('MainBillingComponent billing permission gating', () => {
   it('hides purchase actions until permissions resolve (KAN-2437)', () => {
     mockIsResolved.mockReturnValue(false);

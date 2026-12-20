@@ -9315,5 +9315,11 @@
   "verify_email_address": "Zweryfikuj adres e-mail",
 "re_enable_member": "Ponownie włącz członka",
   "re_enable_team_member_failed": "Nie udało się ponownie włączyć członka zespołu",
-  "team_member_reenabled": "Członek zespołu został ponownie włączony"
+  "team_member_reenabled": "Członek zespołu został ponownie włączony",
+  "billing_payment_failed_title": "Płatność nie powiodła się",
+  "billing_payment_failed_grace": "Nie udało się obciążyć Twojej metody płatności. Zaktualizuj ją przed {{date}}, aby zachować plan.",
+  "billing_payment_failed_lapsed": "Nie udało się obciążyć Twojej metody płatności. Zaktualizuj ją, aby przywrócić plan.",
+  "billing_subscription_ended_title": "Subskrypcja zakończona",
+  "billing_subscription_ended_description": "Twoja subskrypcja zakończyła się. Zaktualizuj metodę płatności lub wybierz nowy plan, aby kontynuować.",
+  "billing_update_payment_method": "Zaktualizuj metodę płatności"
 }

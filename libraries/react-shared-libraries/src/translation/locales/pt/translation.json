@@ -9143,5 +9143,11 @@
   "verify_email_address": "Verificar endereço de e-mail",
 "re_enable_member": "Reativar membro",
   "re_enable_team_member_failed": "Falha ao reativar o membro da equipe",
-  "team_member_reenabled": "Membro da equipe reativado"
+  "team_member_reenabled": "Membro da equipe reativado",
+  "billing_payment_failed_title": "Falha no pagamento",
+  "billing_payment_failed_grace": "Não foi possível cobrar seu método de pagamento. Atualize-o antes de {{date}} para manter seu plano.",
+  "billing_payment_failed_lapsed": "Não foi possível cobrar seu método de pagamento. Atualize-o para restaurar seu plano.",
+  "billing_subscription_ended_title": "Assinatura encerrada",
+  "billing_subscription_ended_description": "Sua assinatura foi encerrada. Atualize seu método de pagamento ou escolha um novo plano para continuar.",
+  "billing_update_payment_method": "Atualizar método de pagamento"
 }

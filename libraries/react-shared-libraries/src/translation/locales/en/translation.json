@@ -9135,5 +9135,11 @@
   "verify_email_address": "Verify email address",
 "re_enable_member": "Re-enable",
   "re_enable_team_member_failed": "Failed to re-enable team member",
-  "team_member_reenabled": "Team member re-enabled"
+  "team_member_reenabled": "Team member re-enabled",
+  "billing_payment_failed_title": "Payment failed",
+  "billing_payment_failed_grace": "We could not charge your payment method. Update it before {{date}} to keep your plan.",
+  "billing_payment_failed_lapsed": "We could not charge your payment method. Update it to restore your plan.",
+  "billing_subscription_ended_title": "Subscription ended",
+  "billing_subscription_ended_description": "Your subscription has ended. Update your payment method or choose a new plan to continue.",
+  "billing_update_payment_method": "Update Payment Method"
 }

@@ -9135,5 +9135,11 @@
   "verify_email_address": "验证邮箱地址",
 "re_enable_member": "重新启用成员",
   "re_enable_team_member_failed": "重新启用团队成员失败",
-  "team_member_reenabled": "团队成员已重新启用"
+  "team_member_reenabled": "团队成员已重新启用",
+  "billing_payment_failed_title": "付款失败",
+  "billing_payment_failed_grace": "我们无法从您的付款方式扣款。请在 {{date}} 之前更新以保留您的方案。",
+  "billing_payment_failed_lapsed": "我们无法从您的付款方式扣款。请更新以恢复您的方案。",
+  "billing_subscription_ended_title": "订阅已结束",
+  "billing_subscription_ended_description": "您的订阅已结束。请更新付款方式或选择新方案以继续。",
+  "billing_update_payment_method": "更新付款方式"
 }

@@ -36,6 +36,12 @@ import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-b
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { SubscriptionStatusNotice } from '@postmill-ai/frontend/components/billing/subscription-status-notice';
+import {
+  getSubscriptionLifecycleState,
+  isCancelScheduled,
+  isSubscriptionLapsed,
+} from '@postmill-ai/frontend/components/billing/subscription-lifecycle';
 
 type TierKey = PlanInterface['current'];
 
@@ -389,6 +395,16 @@ export const MainBillingComponent: FC<{
   const manualOrLifetime =
     !!subscription &&
     (subscription.isLifetime || subscription.provider === 'manual');
+  const cancelScheduled = isCancelScheduled(subscription);
+  const lifecycle = manualOrLifetime
+    ? 'active'
+    : getSubscriptionLifecycleState(subscription);
+  const lapsed = isSubscriptionLapsed(lifecycle);
+  // A lapsed row keeps its old tier for recovery, but re-selecting the same
+  // tier and period would be a provider-side no-op; Update Payment Method is
+  // the same-plan recovery path. Other tiers remain purchasable.
+  const isLapsedOldPlan = (tier: string) =>
+    lapsed && subscription?.subscriptionTier === tier;
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
   // A scheduled cancellation blocks plan changes here too: Stripe keeps the cancellation
   // and charges a prorated amount, so the customer must resume first.
@@ -396,7 +412,7 @@ export const MainBillingComponent: FC<{
     canManageBilling &&
     configReady &&
     !managedByStore &&
-    !subscription?.cancelAt &&
+    !cancelScheduled &&
     (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -450,8 +466,13 @@ export const MainBillingComponent: FC<{
     if (period === 'MONTHLY' && monthlyOrYearly === 'on') {
       return '';
     }
+    // A lapsed row is no longer entitled to its old plan, so no plan card may
+    // present it as the current plan; the notice carries the recovery action.
+    if (lapsed) {
+      return '';
+    }
     return subscription?.subscriptionTier;
-  }, [subscription, monthlyOrYearly, period]);
+  }, [subscription, monthlyOrYearly, period, lapsed]);
 
   const handleCancelOrReactivate = useCallback(
     (reactivate = false) => async () => {
@@ -720,6 +741,30 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
+      {lifecycle !== 'active' && (
+        <SubscriptionStatusNotice
+          state={lifecycle}
+          gracePeriodEndLabel={
+            subscription?.gracePeriodEnd
+              ? formatDateForLanguage(
+                  newDayjs(subscription.gracePeriodEnd).local(),
+                  t('billing_date_format', 'D MMM, YYYY')
+                )
+              : undefined
+          }
+          action={
+            canManageBilling &&
+            !!subscription?.id &&
+            !managedByStore &&
+            !manualOrLifetime &&
+            can('portal') ? (
+              <Button onClick={updatePayment}>
+                {t('billing_update_payment_method', 'Update Payment Method')}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
       <div className="flex gap-[16px] [@media(max-width:1024px)]:flex-col [@media(max-width:1024px)]:text-center">
         {Object.entries(pricing).map(([name, values]) => (
           <div
@@ -728,7 +773,8 @@ export const MainBillingComponent: FC<{
           >
             <div className="text-[18px]">{name}</div>
             {subscription?.pendingTier === name.toUpperCase() &&
-              !subscription.cancelAt && (
+              !cancelScheduled &&
+              !lapsed && (
                 <div className="text-[12px] font-[500] text-amber-500">
                   {tierRank(subscription.pendingTier) >
                   tierRank(subscription.subscriptionTier)
@@ -755,7 +801,7 @@ export const MainBillingComponent: FC<{
             <div className="text-[14px] flex gap-[10px]">
               {canManageBilling &&
               currentPackage === name.toUpperCase() &&
-              subscription?.cancelAt &&
+              cancelScheduled &&
               !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
                   <div>
@@ -784,23 +830,27 @@ export const MainBillingComponent: FC<{
               ) : !canPurchase ? null : (
                 <Button
                   loading={loading}
-                  disabled={currentPackage === name.toUpperCase()}
+                  disabled={
+                    currentPackage === name.toUpperCase() ||
+                    isLapsedOldPlan(name.toUpperCase())
+                  }
                   onClick={moveToCheckout(name.toUpperCase() as TierKey)}
                 >
                   {currentPackage === name.toUpperCase()
                     ? t('billing_current_plan', 'Current Plan')
-                    : user?.allowTrial
-                    ? t(
-                        'start_30_days_free_trial',
-                        'Start 30 days free trial'
-                      )
-                    : t('billing_purchase', 'Purchase')}
+                    : user?.allowTrial && !isLapsedOldPlan(name.toUpperCase())
+                      ? t(
+                          'start_30_days_free_trial',
+                          'Start 30 days free trial'
+                        )
+                      : t('billing_purchase', 'Purchase')}
                 </Button>
               )}
               {permissions.isResolved &&
                 canManageBilling &&
                 subscription &&
-                !subscription.cancelAt &&
+                !cancelScheduled &&
+                !lapsed &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
                 can('proration') &&
@@ -838,7 +888,7 @@ export const MainBillingComponent: FC<{
       )}
       {canManageBilling && !!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
-          {can('portal') && (
+          {can('portal') && lifecycle === 'active' && (
             <Button onClick={updatePayment}>
               {t(
                 'update_payment_method_invoices_history',
@@ -862,7 +912,7 @@ export const MainBillingComponent: FC<{
           {t('billing_managed_by_admin', 'Managed by your administrator')}
         </div>
       )}
-      {subscription?.cancelAt && (
+      {cancelScheduled && subscription?.cancelAt && (
         <div className="text-center">
           {t(
             'your_subscription_will_be_canceled_at',

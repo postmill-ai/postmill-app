@@ -9143,5 +9143,11 @@
   "verify_email_address": "Verifica indirizzo email",
 "re_enable_member": "Riattiva membro",
   "re_enable_team_member_failed": "Impossibile riattivare il membro del team",
-  "team_member_reenabled": "Membro del team riattivato"
+  "team_member_reenabled": "Membro del team riattivato",
+  "billing_payment_failed_title": "Pagamento non riuscito",
+  "billing_payment_failed_grace": "Non siamo riusciti ad addebitare il tuo metodo di pagamento. Aggiornalo entro il {{date}} per mantenere il tuo piano.",
+  "billing_payment_failed_lapsed": "Non siamo riusciti ad addebitare il tuo metodo di pagamento. Aggiornalo per ripristinare il tuo piano.",
+  "billing_subscription_ended_title": "Abbonamento terminato",
+  "billing_subscription_ended_description": "Il tuo abbonamento è terminato. Aggiorna il metodo di pagamento o scegli un nuovo piano per continuare.",
+  "billing_update_payment_method": "Aggiorna metodo di pagamento"
 }

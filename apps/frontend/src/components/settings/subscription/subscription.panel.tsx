@@ -38,6 +38,12 @@ import {
   type UsageData,
   type UsageLimits,
 } from '@postmill-ai/frontend/components/settings/subscription/use-subscription';
+import { SubscriptionStatusNotice } from '@postmill-ai/frontend/components/billing/subscription-status-notice';
+import {
+  getSubscriptionLifecycleState,
+  isCancelScheduled,
+  isSubscriptionLapsed,
+} from '@postmill-ai/frontend/components/billing/subscription-lifecycle';
 import type { Subscription } from '@prisma/client';
 
 // Browser-safe mirrors of the server-side ADDON_* env vars. Every var must be
@@ -405,10 +411,20 @@ export const SubscriptionPanel: React.FC = () => {
   const currentTier = (subscription?.subscriptionTier as SubscriptionTier) ?? 'STARTER';
   const period: 'MONTHLY' | 'YEARLY' =
     subscription?.period === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+  const cancelScheduled = isCancelScheduled(subscription);
+  const lifecycle = manualOrLifetime
+    ? 'active'
+    : getSubscriptionLifecycleState(subscription);
+  const lapsedState =
+    lifecycle === 'payment_failed' || lifecycle === 'ended'
+      ? lifecycle
+      : null;
+  const lapsed = isSubscriptionLapsed(lifecycle);
   // The renewal / period-end date is the pending switch date. `cancelAt` is
   // only the day a cancelled subscription stops, so keep the two separate.
   const renewalDate = formatDate(subscription?.currentPeriodEnd);
   const cancellationDate = formatDate(subscription?.cancelAt);
+  const gracePeriodEndDate = formatDate(subscription?.gracePeriodEnd);
 
   const usageData: UsageData | null = usage?.usage ?? null;
   const limits: UsageLimits | null = usage?.limits ?? null;
@@ -477,8 +493,36 @@ export const SubscriptionPanel: React.FC = () => {
     confirmSubscriptionTier,
   ]);
 
+  const updatePayment = useCallback(async () => {
+    try {
+      const res = await fetch('/billing/portal');
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.portal) {
+        // A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          toaster.show(
+            billingErrorMessage(
+              t,
+              body,
+              'error_occurred',
+              'An error occurred. Please try again.'
+            ),
+            'warning'
+          );
+        }
+        return;
+      }
+      window.location.href = body.portal;
+    } catch {
+      toaster.show(
+        t('error_occurred', 'An error occurred. Please try again.'),
+        'warning'
+      );
+    }
+  }, [fetch, toaster, t]);
+
   const handleCancel = useCallback(async () => {
-    const resuming = !!subscription?.cancelAt;
+    const resuming = cancelScheduled;
     let feedback = {};
     if (!resuming) {
       const confirmed = await decision.open({
@@ -521,7 +565,7 @@ export const SubscriptionPanel: React.FC = () => {
     } finally {
       setCancelLoading(false);
     }
-  }, [fetch, toaster, t, subscription?.cancelAt, decision, openCancellationFeedback]);
+  }, [fetch, toaster, t, cancelScheduled, decision, openCancellationFeedback]);
 
   useEffect(() => {
     if (searchParams.get('cancellationFeedback') !== '1') {
@@ -731,6 +775,59 @@ export const SubscriptionPanel: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-[24px]">
+      {lifecycle === 'grace' && (
+        <SubscriptionStatusNotice
+          state="grace"
+          gracePeriodEndLabel={gracePeriodEndDate}
+          action={
+            canManageBilling &&
+            !manualOrLifetime &&
+            !managedByStore &&
+            can('portal') ? (
+              <Button onClick={updatePayment}>
+                {t('billing_update_payment_method', 'Update Payment Method')}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+      {lapsedState ? (
+        <SubscriptionStatusNotice
+          state={lapsedState}
+          action={
+            canManageBilling && !manualOrLifetime ? (
+              <>
+                {!managedByStore && can('portal') && (
+                  <Button onClick={updatePayment}>
+                    {t('billing_update_payment_method', 'Update Payment Method')}
+                  </Button>
+                )}
+                {managedByStore && manageUrl && (
+                  <a href={manageUrl} target="_blank" rel="noreferrer">
+                    <Button secondary>
+                      {t('billing_manage_in_store', 'Manage subscription')}
+                    </Button>
+                  </a>
+                )}
+                {!managedByStore &&
+                  configReady &&
+                  !cancelScheduled &&
+                  lifecycle === 'payment_failed' && (
+                    <Button
+                      loading={cancelLoading}
+                      secondary
+                      danger
+                      onClick={handleCancel}
+                    >
+                      {t('cancel_subscription_1', 'Cancel subscription')}
+                    </Button>
+                  )}
+              </>
+            ) : undefined
+          }
+        />
+      ) : (
+      <>
       {/* Current plan */}
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[12px]">
@@ -753,9 +850,10 @@ export const SubscriptionPanel: React.FC = () => {
                   : t('billing_slash_month', '/month')}
               </span>
             </div>
-            {(subscription?.cancelAt || renewalDate) && (
+            {((cancelScheduled && cancellationDate) ||
+              (lifecycle === 'active' && renewalDate)) && (
               <div className="text-[13px] text-newTableText">
-                {subscription?.cancelAt
+                {cancelScheduled
                   ? t('active_until_date', 'Active until {{date}}', { date: cancellationDate })
                   : t('renews_on_date', 'Renews on {{date}}', { date: renewalDate })}
               </div>
@@ -776,18 +874,18 @@ export const SubscriptionPanel: React.FC = () => {
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
               </a>
             ) : null
-          ) : !configReady ? null : subscription?.cancelAt && !can('periodEndCancel') ? (
+          ) : !configReady ? null : cancelScheduled && !can('periodEndCancel') ? (
             <span className="text-[13px] text-newTableText">
               {t('billing_resubscribe_after_end', 'You can subscribe again once the current period ends.')}
             </span>
           ) : (
             <Button
               loading={cancelLoading}
-              secondary={!subscription?.cancelAt}
-              danger={!subscription?.cancelAt}
+              secondary={!cancelScheduled}
+              danger={!cancelScheduled}
               onClick={handleCancel}
             >
-              {subscription?.cancelAt
+              {cancelScheduled
                 ? t('resume_subscription', 'Resume subscription')
                 : t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
@@ -802,7 +900,7 @@ export const SubscriptionPanel: React.FC = () => {
         {subscription?.pendingTier && (
           <div className="rounded-[4px] bg-amber-500/10 border border-amber-500/20 p-[12px] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[12px]">
             <span className="text-[13px] text-textColor">
-              {subscription.cancelAt
+              {cancelScheduled
                 ? t(
                     'pending_tier_ends',
                     'Your plan ends on {{date}}.',
@@ -817,7 +915,7 @@ export const SubscriptionPanel: React.FC = () => {
                     }
                   )}
             </span>
-            {canManageBilling && !subscription.cancelAt && can('planChange') && !managedByStore && (
+            {canManageBilling && !cancelScheduled && can('planChange') && !managedByStore && (
               <Button
                 loading={changeLoading}
                 secondary
@@ -829,6 +927,8 @@ export const SubscriptionPanel: React.FC = () => {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Usage */}
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
@@ -894,7 +994,7 @@ export const SubscriptionPanel: React.FC = () => {
       </div>
 
       {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow; hidden while a cancellation is scheduled — plans change only after an explicit resume) */}
-      {canManageBilling && can('planChange') && !managedByStore && !subscription?.cancelAt && (
+      {canManageBilling && can('planChange') && !managedByStore && !cancelScheduled && !lapsed && (
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <h3 className="text-[16px] font-semibold text-textColor">
           {t('change_plan', 'Change plan')}
@@ -925,7 +1025,7 @@ export const SubscriptionPanel: React.FC = () => {
       <BillingContact />
 
       {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — for providers without them, and while a cancellation is scheduled: the base and its add-ons end at the period end) */}
-      {canManageBilling && !subscription?.isLifetime && subscription?.provider !== 'manual' && !subscription?.cancelAt && can('addons') && (
+      {canManageBilling && !subscription?.isLifetime && subscription?.provider !== 'manual' && !cancelScheduled && !lapsed && can('addons') && (
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
           <h3 className="text-[16px] font-semibold text-textColor">
             {t('addons', 'Add-ons')}

@@ -9135,5 +9135,11 @@
   "verify_email_address": "Verifikasi alamat email",
 "re_enable_member": "Aktifkan kembali anggota",
   "re_enable_team_member_failed": "Gagal mengaktifkan kembali anggota tim",
-  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali"
+  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali",
+  "billing_payment_failed_title": "Pembayaran gagal",
+  "billing_payment_failed_grace": "Kami tidak dapat menagih metode pembayaran Anda. Perbarui sebelum {{date}} untuk mempertahankan paket Anda.",
+  "billing_payment_failed_lapsed": "Kami tidak dapat menagih metode pembayaran Anda. Perbarui untuk memulihkan paket Anda.",
+  "billing_subscription_ended_title": "Langganan berakhir",
+  "billing_subscription_ended_description": "Langganan Anda telah berakhir. Perbarui metode pembayaran Anda atau pilih paket baru untuk melanjutkan.",
+  "billing_update_payment_method": "Perbarui Metode Pembayaran"
 }
