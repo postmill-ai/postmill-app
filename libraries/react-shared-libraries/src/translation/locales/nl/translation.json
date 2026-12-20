@@ -9134,5 +9134,11 @@
   "verify_email_address": "E-mailadres verifiëren",
 "re_enable_member": "Lid opnieuw inschakelen",
   "re_enable_team_member_failed": "Kan teamlid niet opnieuw inschakelen",
-  "team_member_reenabled": "Teamlid opnieuw ingeschakeld"
+  "team_member_reenabled": "Teamlid opnieuw ingeschakeld",
+  "billing_payment_failed_title": "Betaling mislukt",
+  "billing_payment_failed_grace": "We konden uw betaalmethode niet belasten. Werk deze vóór {{date}} bij om uw abonnement te behouden.",
+  "billing_payment_failed_lapsed": "We konden uw betaalmethode niet belasten. Werk deze bij om uw abonnement te herstellen.",
+  "billing_subscription_ended_title": "Abonnement beëindigd",
+  "billing_subscription_ended_description": "Uw abonnement is beëindigd. Werk uw betaalmethode bij of kies een nieuw abonnement om verder te gaan.",
+  "billing_update_payment_method": "Betaalmethode bijwerken"
 }

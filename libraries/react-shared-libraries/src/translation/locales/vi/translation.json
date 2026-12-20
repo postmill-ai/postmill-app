@@ -9134,5 +9134,11 @@
   "verify_email_address": "Xác minh địa chỉ email",
 "re_enable_member": "Kích hoạt lại thành viên",
   "re_enable_team_member_failed": "Không thể kích hoạt lại thành viên nhóm",
-  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại"
+  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại",
+  "billing_payment_failed_title": "Thanh toán thất bại",
+  "billing_payment_failed_grace": "Chúng tôi không thể thu tiền từ phương thức thanh toán của bạn. Hãy cập nhật trước ngày {{date}} để giữ gói của bạn.",
+  "billing_payment_failed_lapsed": "Chúng tôi không thể thu tiền từ phương thức thanh toán của bạn. Hãy cập nhật để khôi phục gói của bạn.",
+  "billing_subscription_ended_title": "Gói đăng ký đã kết thúc",
+  "billing_subscription_ended_description": "Gói đăng ký của bạn đã kết thúc. Hãy cập nhật phương thức thanh toán hoặc chọn gói mới để tiếp tục.",
+  "billing_update_payment_method": "Cập nhật phương thức thanh toán"
 }

@@ -9134,5 +9134,11 @@
   "verify_email_address": "E-Mail-Adresse bestätigen",
 "re_enable_member": "Mitglied erneut aktivieren",
   "re_enable_team_member_failed": "Team-Mitglied konnte nicht erneut aktiviert werden",
-  "team_member_reenabled": "Team-Mitglied erneut aktiviert"
+  "team_member_reenabled": "Team-Mitglied erneut aktiviert",
+  "billing_payment_failed_title": "Zahlung fehlgeschlagen",
+  "billing_payment_failed_grace": "Wir konnten Ihre Zahlungsmethode nicht belasten. Aktualisieren Sie sie vor {{date}}, um Ihren Plan zu behalten.",
+  "billing_payment_failed_lapsed": "Wir konnten Ihre Zahlungsmethode nicht belasten. Aktualisieren Sie sie, um Ihren Plan wiederherzustellen.",
+  "billing_subscription_ended_title": "Abonnement beendet",
+  "billing_subscription_ended_description": "Ihr Abonnement ist beendet. Aktualisieren Sie Ihre Zahlungsmethode oder wählen Sie einen neuen Plan, um fortzufahren.",
+  "billing_update_payment_method": "Zahlungsmethode aktualisieren"
 }

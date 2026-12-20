@@ -9306,5 +9306,11 @@
   "verify_email_address": "Подтвердить адрес электронной почты",
 "re_enable_member": "Повторно включить участника",
   "re_enable_team_member_failed": "Не удалось повторно включить участника команды",
-  "team_member_reenabled": "Участник команды повторно включён"
+  "team_member_reenabled": "Участник команды повторно включён",
+  "billing_payment_failed_title": "Оплата не прошла",
+  "billing_payment_failed_grace": "Не удалось списать средства с вашего способа оплаты. Обновите его до {{date}}, чтобы сохранить план.",
+  "billing_payment_failed_lapsed": "Не удалось списать средства с вашего способа оплаты. Обновите его, чтобы восстановить план.",
+  "billing_subscription_ended_title": "Подписка завершена",
+  "billing_subscription_ended_description": "Ваша подписка завершена. Обновите способ оплаты или выберите новый план, чтобы продолжить.",
+  "billing_update_payment_method": "Обновить способ оплаты"
 }

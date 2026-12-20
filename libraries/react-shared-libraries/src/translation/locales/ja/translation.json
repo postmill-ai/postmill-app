@@ -9134,5 +9134,11 @@
   "verify_email_address": "メールアドレスを確認する",
 "re_enable_member": "メンバーを再有効化",
   "re_enable_team_member_failed": "チームメンバーの再有効化に失敗しました",
-  "team_member_reenabled": "チームメンバーを再有効化しました"
+  "team_member_reenabled": "チームメンバーを再有効化しました",
+  "billing_payment_failed_title": "お支払いに失敗しました",
+  "billing_payment_failed_grace": "お支払い方法から請求できませんでした。プランを維持するには{{date}}までに更新してください。",
+  "billing_payment_failed_lapsed": "お支払い方法から請求できませんでした。プランを復元するには更新してください。",
+  "billing_subscription_ended_title": "サブスクリプションが終了しました",
+  "billing_subscription_ended_description": "サブスクリプションが終了しました。続けるにはお支払い方法を更新するか、新しいプランを選択してください。",
+  "billing_update_payment_method": "お支払い方法を更新"
 }
