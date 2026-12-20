@@ -315,7 +315,7 @@ export class PostsService {
       );
     } catch (e) {
       Logger.warn(`getMissingContent error: ${(e as Error)?.message}`);
-      if (e instanceof RefreshTokenError) {
+      if (e instanceof RefreshTokenError && !forceRefresh) {
         return this.getMissingContent(orgId, postId, true);
       }
     }
