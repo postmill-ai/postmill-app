@@ -5066,6 +5066,30 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
           400,
         ),
     ],
+    [
+      'x',
+      'X rejected the reply: You are not allowed to create a Tweet with duplicate content',
+      () =>
+        new BadBody(
+          'x',
+          '{}',
+          '{}',
+          'X rejected the reply: You are not allowed to create a Tweet with duplicate content',
+          403,
+        ),
+    ],
+    [
+      'bluesky',
+      'Bluesky rejected the reply: Parent not found',
+      () =>
+        new BadBody(
+          'bluesky',
+          '{}',
+          '{}',
+          'Bluesky rejected the reply: Parent not found',
+          403,
+        ),
+    ],
   ])(
     'releases the claim for a definite %s rejection so a same-key retry reaches the provider again',
     async (providerId, message, makeError) => {
