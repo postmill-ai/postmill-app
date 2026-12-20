@@ -7600,7 +7600,7 @@
   "delete_folder_unfile_contents": "Delete folder and move its contents back to No folder?",
   "delete_folder_unfile_contents_all_files": "Delete folder and move contents to All Files?",
   "delete_post_group_scope": "This post is scheduled to multiple channels — deleting it removes it from all of them. Are you sure?",
-  "delete_role_confirm": "Are you sure you want to delete this role? Members assigned to it will need a new role.",
+  "delete_role_confirm": "Are you sure you want to delete this role? You can only delete a role that has no members assigned to it.",
   "delete_session": "Delete session",
   "delete_session_confirm": "Delete this session?",
   "delete_share": "Delete Share",
@@ -7737,6 +7737,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "ZigZag",
   "designer_filter_failed": "Couldn't apply that filter",
+  "designer_layer_cleanup_failed": "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored.",
   "designer_fit_to_canvas": "Fit to canvas",
   "designer_fit_to_frame": "Fit to frame",
   "designer_fitted_to": "fitted to {{size}}px",
@@ -9134,5 +9135,11 @@
   "verify_email_address": "Verify email address",
 "re_enable_member": "Re-enable",
   "re_enable_team_member_failed": "Failed to re-enable team member",
-  "team_member_reenabled": "Team member re-enabled"
+  "team_member_reenabled": "Team member re-enabled",
+  "billing_payment_failed_title": "Payment failed",
+  "billing_payment_failed_grace": "We could not charge your payment method. Update it before {{date}} to keep your plan.",
+  "billing_payment_failed_lapsed": "We could not charge your payment method. Update it to restore your plan.",
+  "billing_subscription_ended_title": "Subscription ended",
+  "billing_subscription_ended_description": "Your subscription has ended. Update your payment method or choose a new plan to continue.",
+  "billing_update_payment_method": "Update Payment Method"
 }

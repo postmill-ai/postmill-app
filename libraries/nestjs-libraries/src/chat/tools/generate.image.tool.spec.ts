@@ -136,6 +136,52 @@ describe('GenerateImageTool', () => {
     expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 
+  it('decodes and saves an inline data:image/png;base64 result without calling safeFetch', async () => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    aiDefaults.textToImage.mockResolvedValue(
+      `data:image/png;base64,${bytes.toString('base64')}`,
+    );
+
+    const res = await run();
+
+    expect(safeFetchMock).not.toHaveBeenCalled();
+    expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, bytes.length);
+    expect(writeBuffer).toHaveBeenCalledWith(bytes, 'image/png');
+    expect(fileService.saveFile).toHaveBeenCalledWith(
+      org.id,
+      expect.stringMatching(/^generated-image-\d+\.png$/),
+      '/uploads/x.png',
+      expect.stringMatching(/^generated-image-\d+\.png$/),
+      undefined,
+      bytes.length,
+      { saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+    );
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
+  });
+
+  it('still downloads an https result through safeFetch', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+
+    await expect(run()).resolves.toEqual({
+      id: 'file-1',
+      path: '/uploads/x.png',
+    });
+
+    expect(safeFetchMock).toHaveBeenCalledTimes(1);
+    expect(safeFetchMock).toHaveBeenCalledWith('https://cdn/img.png');
+    expect(writeBuffer).toHaveBeenCalledWith(Buffer.from([1, 2, 3]), 'image/png');
+  });
+
   it('still returns the saved image when the saved notice fails', async () => {
     safeFetchMock.mockResolvedValue(okResponse());
     notificationService.notifyGeneratedImageSaved.mockRejectedValue(

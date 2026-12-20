@@ -172,7 +172,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   Take a full backup before upgrading, stop the old backend (or its mail sending) before
   `migrate deploy` as described under `EmailLog` below, run the duplicate release-id check below,
   review the data migrations listed here, and see [Verify migrations](#_5-verify-migrations) for
-  the log line and manual recovery commands.
+  the log line and manual recovery commands. While the backend is stopped on the maintained
+  host, build the render image with
+  `node tools/release/verify-deploy.mjs --build-render-image --skip-sentry`; with `--skip-sentry`
+  and an inactive unit it reads render configuration from the repo `.env` (`--env-file .env` also
+  works).
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -240,8 +244,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261220000005_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
     Knowledge index jobs.
   - `20261220000010_file_storage_provider_backfill` backfills `File.storageProviderId` from the
-    closest ancestor folder's storage-provider mount; generated media rows are repaired on boot from
-    their stored URL by `BackfillService`.
+    closest ancestor folder's storage-provider mount. `BackfillService` then runs a one-time,
+    ledger-gated full repair of non-NULL provenance rows from their stored URL (rewriting only when
+    the path matches a different owner and does not also match the current provider's own prefix),
+    and reconciles NULL rows on every boot for organizations that own at least one non-LOCAL
+    `StorageProviderConfig`.
   - `20261220000006_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
     `0`).
   - `20261220000011_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
@@ -359,6 +366,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
+  - `20261220000030_file_storage_identity_keys_v5_idx` builds the concurrent partial index
+    `File_storageIdentityKeys_v5_current_idx` over rows whose `storageIdentityKeys` lack the v5
+    marker after retained legacy-TIFF paths (`metadata.originalTiffPath`) joined the identity
+    shape; `20261220000031_drop_file_storage_identity_keys_v4_idx` drops the superseded v4
+    `File_storageIdentityKeys_v4_current_idx` index. Boot reconciliation rewrites v2/v3/v4 rows to
+    the v5 format including the retained-TIFF identity.
   - `20261220000026_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
     `RedeemedLifetimeCode` from existing `UsedCodes` receipts, and adds triggers that detach
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
@@ -397,7 +410,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     until the unique index is rebuilt.
   - `20261218234500_drop_unused_file_storage_identity_keys_empty_idx` drops the superseded
     empty-array partial index `File_storageIdentityKeys_empty_idx` concurrently; lookups use the
-    v4 marker predicate instead, so the index had no reader but was maintained on every `File`
+    current marker predicate instead, so the index had no reader but was maintained on every `File`
     write.
   - `20261219100000_file_ready_notice_pending_idx` builds the concurrent partial index
     `File_readyNoticePending_createdAt_idx` on `File(createdAt)` for rows whose
@@ -410,7 +423,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261220000000_payment_refund_decision` creates `PaymentRefundDecision` (unique per
     `(provider, chargeId)`, indexed by `organizationId`) to record the operator's
     cancel-or-keep decision for each refunded charge.
-  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus four concurrent
+  - Sixteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus five concurrent
     `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -429,14 +442,18 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261218100000_file_storage_identity_keys_v4_idx`
     (`File_storageIdentityKeys_v4_current_idx`),
     `20261219100000_file_ready_notice_pending_idx`
-    (`File_readyNoticePending_createdAt_idx`). The concurrent drops are
+    (`File_readyNoticePending_createdAt_idx`),
+    `20261220000030_file_storage_identity_keys_v5_idx`
+    (`File_storageIdentityKeys_v5_current_idx`). The concurrent drops are
     `20261218100100_drop_file_storage_identity_keys_legacy_idx`
     (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
     (`File_storageIdentityKeys_v3_current_idx`),
     `20261218234000_email_log_provider_message_idx_drop`
-    (`EmailLog_provider_providerMessageId_idx`), and
+    (`EmailLog_provider_providerMessageId_idx`),
     `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`
-    (`File_storageIdentityKeys_empty_idx`).
+    (`File_storageIdentityKeys_empty_idx`), and
+    `20261220000031_drop_file_storage_identity_keys_v4_idx`
+    (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -479,11 +496,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   The two unique table constraints, `20261218150000_email_log_delivery_identity_unique_idx`
   (`EmailLog`) and `20261220000027_file_save_attempt_key_unique_constraint` (`File`), are not
   concurrent builds: each runs in a transaction and blocks writes to its table while PostgreSQL
-  builds the index, so stop the old backend before `migrate deploy`. If one fails (a duplicate row,
-  for example a sentinel `EmailLog` row a pre-v2.0.0 backend wrote after `20261218140000`), it rolls
-  back without leaving an index; remove the duplicate, mark the migration rolled back with
-  `migrate resolve --rolled-back`, and rerun [Verify migrations](#_5-verify-migrations).
-  See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
+  builds the index, so stop the old backend before `migrate deploy`. If one fails (a duplicate
+  row, for example a sentinel `EmailLog` row a pre-v2.0.0 backend wrote after `20261218140000`),
+  it rolls back without leaving an index; remove the duplicate, mark the migration rolled back
+  with `migrate resolve --rolled-back`, and rerun [Verify migrations](#_5-verify-migrations).
+  See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration). While the
+  backend is stopped on the maintained host, build the render image with
+  `node tools/release/verify-deploy.mjs --build-render-image --skip-sentry`.
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
   `Post.integrationId` as required, so this query must return no rows before you roll back:
   ```sql
@@ -581,11 +600,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   uploads stored before the upload MIME map learned `.tif` are `document` rows, and legacy inline
   Designer TIFF assets are `image` rows containing TIFF bytes; the `BackfillService` converts
   single-page files to PNG so browsers and pickers can display them and updates the rows to the new
-  PNG paths. The original TIFF objects stay in storage, so multi-page scans, layered files and CMYK
-  masters remain recoverable from the uploads volume or bucket. Multi-page document-row TIFFs are
-  left untouched as documents rather than flattened to a first-page image, and TIFFs larger than
-  the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`, default 50 MB) are skipped before reading and
-  left unchanged. No manual step or environment variable is required.
+  PNG paths and record the original TIFF path on the row so file deletion, trash purge and
+  organization erasure remove it too. The original TIFF objects stay in storage until then, so
+  multi-page scans, layered files and CMYK masters remain recoverable from the uploads volume or
+  bucket. Multi-page document-row TIFFs are left untouched as documents rather than flattened to a
+  first-page image, and TIFFs larger than the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`,
+  default 50 MB), undecodable TIFFs and multi-page document rows are marked as skipped so later
+  boots do not re-download them. No manual step or environment variable is required.
 - **Permission changes.**
   - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
     `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without
@@ -698,9 +719,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   repair failed submissions whose error code was previously overwritten by `cleanup_pending`; no
   manual SQL is needed. See [Inngest & Cron → Repairing submissions](./inngest-and-cron.md).
 - **`SENTRY_RELEASE` and production checks.** Set `SENTRY_RELEASE` in the backend environment on
-  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. `NOT_SECURED` no
-  longer bypasses the production fail-fast configuration exit, and a production browser-extension
-  build requires `NEXT_PUBLIC_BACKEND_URL`.
+  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. Run the render-image
+  step (`--build-render-image --skip-sentry`) while the backend is stopped; with `--skip-sentry`
+  and an inactive unit it reads the render configuration from the repo `.env` (or pass
+  `--env-file .env`). The running-unit and process-freshness checks remain part of the release
+  verification. `NOT_SECURED` no longer bypasses the production fail-fast configuration exit, and
+  a production browser-extension build requires `NEXT_PUBLIC_BACKEND_URL`.
 
 ## v1.6.0
 

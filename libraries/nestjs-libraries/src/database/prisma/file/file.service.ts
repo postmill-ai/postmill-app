@@ -27,6 +27,7 @@ import {
   canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   storagePathForLog,
@@ -447,7 +448,12 @@ export class FileService {
   }): string[] {
     return [
       ...new Set(
-        [file.path, file.thumbnail, generatedPosterUrlFromMetadata(file.metadata)].filter(
+        [
+          file.path,
+          file.thumbnail,
+          generatedPosterUrlFromMetadata(file.metadata),
+          originalTiffPathFromMetadata(file.metadata),
+        ].filter(
           (path): path is string => typeof path === 'string' && !!path
         )
       ),
@@ -456,9 +462,10 @@ export class FileService {
 
   /**
    * Resolve the owning provider config id for a row's secondary objects
-   * (thumbnail and generated poster). Cross-provider moves copy only the
-   * primary path, so those objects can still live on the source provider; the
-   * returned map lets deletion route each one to the adapter that holds it.
+   * (thumbnail, generated poster and retained original TIFF). Cross-provider
+   * moves copy only the primary path, so those objects can still live on the
+   * source provider; the returned map lets deletion route each one to the
+   * adapter that holds it.
    * Unmatched paths are omitted and callers fall back to the row's provenance.
    */
   async #resolveSecondaryStorageOwners(
@@ -568,7 +575,7 @@ export class FileService {
       return { resolverAvailable: true, metadata };
     }
     // Do not swallow lookup failures: cleanup callers must fail closed and
-    // persistence callers must persist an unresolved (non-v4) identity rather
+    // persistence callers must persist an unresolved (non-v5) identity rather
     // than provider/path-only scopes that can miss same-bucket aliases.
     const resolved = await resolver.call(this._storageService, orgId, ids);
     if (resolved instanceof Map) {
@@ -730,9 +737,10 @@ export class FileService {
       input.generatedPosterUrl !== undefined
         ? input.generatedPosterUrl
         : generatedPosterUrlFromMetadata(input.metadata);
+    const originalTiffPath = originalTiffPathFromMetadata(input.metadata);
     const secondaryPaths = [
       ...new Set(
-        [input.thumbnail, generatedPosterUrl].filter(
+        [input.thumbnail, generatedPosterUrl, originalTiffPath].filter(
           (path): path is string => typeof path === 'string' && !!path
         )
       ),
@@ -1617,14 +1625,22 @@ export class FileService {
 
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._fileRepository.getFileById(org, data.id);
+    // The settings dialog resends the row's existing thumbnail on every save
+    // (for example when only alt text changed). Legacy rows can sit outside
+    // the organization's current storage prefixes, so leave an unchanged
+    // thumbnail untouched and validate only a client-supplied change.
+    const thumbnailUnchanged =
+      data.thumbnail !== undefined && data.thumbnail === existing?.thumbnail;
     // Validate and canonicalize a client thumbnail before it is persisted or
     // feeds the storage-identity writer. An external URL is not a storage
     // object and must not disable cleanup through the unresolved guard.
-    const canonicalThumbnail = await this.#canonicalizeSecondaryStoragePath(
-      org,
-      data.thumbnail,
-      'Thumbnail',
-    );
+    const canonicalThumbnail = thumbnailUnchanged
+      ? undefined
+      : await this.#canonicalizeSecondaryStoragePath(
+          org,
+          data.thumbnail,
+          'Thumbnail',
+        );
     const effectiveThumbnail =
       canonicalThumbnail === undefined
         ? existing?.thumbnail
@@ -2119,9 +2135,10 @@ export class FileService {
     }
 
     const generatedPosterUrl = generatedPosterUrlFromMetadata(file.metadata);
+    const originalTiffPath = originalTiffPathFromMetadata(file.metadata);
     const secondaryPaths = [
       ...new Set(
-        [file.thumbnail, generatedPosterUrl].filter(
+        [file.thumbnail, generatedPosterUrl, originalTiffPath].filter(
           (path): path is string => typeof path === 'string' && !!path
         )
       ),
@@ -2197,7 +2214,7 @@ export class FileService {
     // reference the same source object through its path, thumbnail, poster, or
     // an equivalent storage identity alias. Resolve the source adapter/config
     // identity and pass it to the global guard so flat-key aliases match the
-    // v4 identities persisted on rows in any organization. Only remove the
+    // v5 identities persisted on rows in any organization. Only remove the
     // source when the guard confirms nothing else references it; fail closed
     // if metadata or the guard cannot be resolved.
     let sourceStillReferenced = true;
@@ -2847,6 +2864,9 @@ export class FileService {
                   row.thumbnail,
                   typeof metadata?.generatedPosterUrl === 'string'
                     ? metadata.generatedPosterUrl
+                    : null,
+                  typeof metadata?.originalTiffPath === 'string'
+                    ? metadata.originalTiffPath
                     : null,
                 ].filter(
                   (value): value is string =>

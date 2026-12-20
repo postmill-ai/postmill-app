@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Ordner löschen und Inhalte zurück nach Kein Ordner verschieben?",
   "delete_folder_unfile_contents_all_files": "Ordner löschen und Inhalte nach Alle Dateien verschieben?",
   "delete_post_group_scope": "Dieser Beitrag ist für mehrere Kanäle geplant — beim Löschen wird er von allen entfernt. Bist du sicher?",
-  "delete_role_confirm": "Möchtest du diese Rolle wirklich löschen? Zugewiesene Mitglieder benötigen dann eine neue Rolle.",
+  "delete_role_confirm": "Möchtest du diese Rolle wirklich löschen? Du kannst nur Rollen löschen, denen keine Mitglieder zugewiesen sind.",
   "delete_session": "Sitzung löschen",
   "delete_session_confirm": "Diese Sitzung löschen?",
   "delete_share": "Freigabe löschen",
@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "Zickzack",
   "designer_filter_failed": "Der Filter konnte nicht angewendet werden",
+  "designer_layer_cleanup_failed": "Die Ebene konnte nicht gespeichert und die hochgeladene Kopie nicht gelöscht werden. Sie bleibt gespeichert.",
   "designer_fit_to_canvas": "An Canvas anpassen",
   "designer_fit_to_frame": "An Rahmen anpassen",
   "designer_fitted_to": "angepasst an {{size}} px",
@@ -9134,5 +9135,11 @@
   "verify_email_address": "E-Mail-Adresse bestätigen",
 "re_enable_member": "Mitglied erneut aktivieren",
   "re_enable_team_member_failed": "Team-Mitglied konnte nicht erneut aktiviert werden",
-  "team_member_reenabled": "Team-Mitglied erneut aktiviert"
+  "team_member_reenabled": "Team-Mitglied erneut aktiviert",
+  "billing_payment_failed_title": "Zahlung fehlgeschlagen",
+  "billing_payment_failed_grace": "Wir konnten Ihre Zahlungsmethode nicht belasten. Aktualisieren Sie sie vor {{date}}, um Ihren Plan zu behalten.",
+  "billing_payment_failed_lapsed": "Wir konnten Ihre Zahlungsmethode nicht belasten. Aktualisieren Sie sie, um Ihren Plan wiederherzustellen.",
+  "billing_subscription_ended_title": "Abonnement beendet",
+  "billing_subscription_ended_description": "Ihr Abonnement ist beendet. Aktualisieren Sie Ihre Zahlungsmethode oder wählen Sie einen neuen Plan, um fortzufahren.",
+  "billing_update_payment_method": "Zahlungsmethode aktualisieren"
 }

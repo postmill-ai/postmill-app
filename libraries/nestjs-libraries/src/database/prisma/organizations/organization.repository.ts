@@ -624,12 +624,26 @@ export class OrganizationRepository {
       select: {
         subscription: true,
         organizationDeletionIntent: {
-          select: { id: true, vendorCanceledAt: true, updatedAt: true },
+          select: {
+            id: true,
+            vendorCanceledAt: true,
+            updatedAt: true,
+            canceledSubscriptionId: true,
+            canceledSubscriptionProvider: true,
+            canceledSubscriptionRef: true,
+            canceledSubscriptionIdentifier: true,
+          },
         },
       },
     });
 
-    if (isOrganizationDeletionClaimActive(organization?.organizationDeletionIntent)) {
+    if (
+      isOrganizationDeletionClaimActive(
+        organization?.organizationDeletionIntent,
+        new Date(),
+        organization?.subscription
+      )
+    ) {
       return 'invitation_join_failed';
     }
 

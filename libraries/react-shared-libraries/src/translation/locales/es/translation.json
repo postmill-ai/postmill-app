@@ -7605,7 +7605,7 @@
   "delete_folder_unfile_contents": "¿Eliminar la carpeta y mover su contenido de vuelta a Sin carpeta?",
   "delete_folder_unfile_contents_all_files": "¿Eliminar la carpeta y mover el contenido a Todos los archivos?",
   "delete_post_group_scope": "Esta publicación está programada en varios canales: eliminarla la quita de todos ellos. ¿Seguro?",
-  "delete_role_confirm": "¿Seguro que quieres eliminar este rol? Los miembros asignados a él necesitarán un rol nuevo.",
+  "delete_role_confirm": "¿Seguro que quieres eliminar este rol? Solo puedes eliminar un rol que no tenga miembros asignados.",
   "delete_session": "Eliminar sesión",
   "delete_session_confirm": "¿Eliminar esta sesión?",
   "delete_share": "Eliminar uso compartido",
@@ -7742,6 +7742,7 @@
   "designer_filter_wind": "Viento",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "No se pudo aplicar ese filtro",
+  "designer_layer_cleanup_failed": "No se pudo guardar la capa ni eliminar la copia subida. Sigue almacenada.",
   "designer_fit_to_canvas": "Ajustar al lienzo",
   "designer_fit_to_frame": "Ajustar al marco",
   "designer_fitted_to": "ajustado a {{size}} px",
@@ -9142,5 +9143,11 @@
   "verify_email_address": "Verificar dirección de correo electrónico",
 "re_enable_member": "Reactivar miembro",
   "re_enable_team_member_failed": "No se pudo reactivar al miembro del equipo",
-  "team_member_reenabled": "Miembro del equipo reactivado"
+  "team_member_reenabled": "Miembro del equipo reactivado",
+  "billing_payment_failed_title": "Error en el pago",
+  "billing_payment_failed_grace": "No pudimos efectuar el cargo en tu método de pago. Actualízalo antes del {{date}} para conservar tu plan.",
+  "billing_payment_failed_lapsed": "No pudimos efectuar el cargo en tu método de pago. Actualízalo para recuperar tu plan.",
+  "billing_subscription_ended_title": "Suscripción finalizada",
+  "billing_subscription_ended_description": "Tu suscripción ha finalizado. Actualiza tu método de pago o elige un plan nuevo para continuar.",
+  "billing_update_payment_method": "Actualizar método de pago"
 }

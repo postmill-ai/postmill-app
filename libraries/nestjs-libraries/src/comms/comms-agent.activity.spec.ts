@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CommsAgentActivity } from './comms-agent.activity';
+import { ASSISTANT_NOT_INCLUDED_REPLY } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 
 const PARAMS = {
   orgId: 'org-1',
@@ -21,6 +22,7 @@ describe('CommsAgentActivity', () => {
   let saveMessagesMock: any;
   let gate: any;
   let links: any;
+  let subscriptionService: any;
 
   beforeEach(() => {
     budget = { checkBudget: vi.fn().mockResolvedValue({ allowed: true }) };
@@ -58,6 +60,10 @@ describe('CommsAgentActivity', () => {
     links = {
       isOrgMember: vi.fn().mockResolvedValue({ userId: 'user-1' }),
     };
+    subscriptionService = {
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+    };
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
     activity = new CommsAgentActivity(
       budget,
       mastraService,
@@ -67,7 +73,12 @@ describe('CommsAgentActivity', () => {
       gate,
       roles,
       links,
+      subscriptionService,
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('builds a deterministic thread id', () => {
@@ -259,6 +270,31 @@ describe('CommsAgentActivity', () => {
       expect(gate.executeConfirmed).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['free tier', { subscriptionTier: 'STARTER' }],
+      ['missing subscription row', null],
+      ['lapsed grace window', { subscriptionTier: 'PRO', gracePeriodEnd: new Date(Date.now() - 1) }],
+      ['soft-deleted subscription', { subscriptionTier: 'PRO', deletedAt: new Date(Date.now() - 60_000) }],
+      ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }],
+    ])('refuses a confirmed action for a hosted %s org without executing or spending budget', async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(subscription);
+      const outcome = await activity.runConfirmedAction({ ...base, pending });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toBe(ASSISTANT_NOT_INCLUDED_REPLY);
+      expect(outcome.error).toContain('not included in this plan');
+      expect(gate.executeConfirmed).not.toHaveBeenCalled();
+      expect(budget.checkBudget).not.toHaveBeenCalled();
+    });
+
+    it('executes a confirmed action for a hosted plan with the assistant entitlement', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({ subscriptionTier: 'PRO' });
+      const outcome = await activity.runConfirmedAction({ ...base, pending });
+      expect(outcome).toEqual({ ok: true, result: { output: ['post-1'] } });
+      expect(gate.executeConfirmed).toHaveBeenCalled();
+    });
+
     it('refuses a parked write when the linked user is no longer an active member', async () => {
       links.isOrgMember.mockResolvedValue(null);
       const outcome = await activity.runConfirmedAction({ ...base, pending });
@@ -266,6 +302,43 @@ describe('CommsAgentActivity', () => {
       expect(outcome.error).toContain('no longer active');
       expect(gate.executeConfirmed).not.toHaveBeenCalled();
       expect(budget.checkBudget).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assistant plan entitlement', () => {
+    it.each([
+      ['free tier', { subscriptionTier: 'STARTER' }],
+      ['missing subscription row', null],
+      ['lapsed grace window', { subscriptionTier: 'PRO', gracePeriodEnd: new Date(Date.now() - 1) }],
+      ['soft-deleted subscription', { subscriptionTier: 'PRO', deletedAt: new Date(Date.now() - 60_000) }],
+      ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }],
+    ])('refuses a hosted %s org with the fixed plan reply and no turn or budget spend', async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(subscription);
+      const result = await activity.generateReply(PARAMS);
+      expect(result.text).toBe(ASSISTANT_NOT_INCLUDED_REPLY);
+      expect(result.text).toContain('not included in this plan');
+      expect(generateMock).not.toHaveBeenCalled();
+      expect(budget.checkBudget).not.toHaveBeenCalled();
+      expect(aiModelProvider.resolveConfigForScope).not.toHaveBeenCalled();
+    });
+
+    it('generates for a hosted plan that includes the assistant', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({ subscriptionTier: 'PRO' });
+      const result = await activity.generateReply(PARAMS);
+      expect(result.text).toBe('reply text');
+      expect(generateMock).toHaveBeenCalledTimes(1);
+      expect(budget.checkBudget).toHaveBeenCalled();
+    });
+
+    it('generates when billing is off (self-host) with no subscription row', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(null);
+      const result = await activity.generateReply(PARAMS);
+      expect(result.text).toBe('reply text');
+      expect(generateMock).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.getSubscriptionByOrganizationId).not.toHaveBeenCalled();
     });
   });
 

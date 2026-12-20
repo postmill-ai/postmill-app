@@ -6,6 +6,7 @@ import {
   bucketFlatKeyScope,
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storedFileStorageIdentityKeys,
   type StorageConfigIdentityMetadata,
   type StoredStorageIdentityOptions,
@@ -310,8 +311,9 @@ export class StorageRepository {
         return undefined;
       };
       const poster = generatedPosterUrlFromMetadata(existing.metadata);
+      const originalTiffPath = originalTiffPathFromMetadata(existing.metadata);
       const secondaryOwners = new Map<string, string | null>();
-      for (const secondary of [existing.thumbnail, poster]) {
+      for (const secondary of [existing.thumbnail, poster, originalTiffPath]) {
         if (!secondary || secondary === path) continue;
         secondaryOwners.set(
           secondary,
@@ -373,6 +375,9 @@ export class StorageRepository {
     const poster = existing
       ? generatedPosterUrlFromMetadata(existing.metadata)
       : null;
+    const originalTiffPath = existing
+      ? originalTiffPathFromMetadata(existing.metadata)
+      : null;
     return this._file.model.file.update({
       where: { id, organizationId: orgId },
       data: {
@@ -386,7 +391,8 @@ export class StorageRepository {
                 path,
                 existing.thumbnail,
                 poster,
-                resolvedIdentityOptions
+                resolvedIdentityOptions,
+                originalTiffPath
               ),
             }
           : {}),

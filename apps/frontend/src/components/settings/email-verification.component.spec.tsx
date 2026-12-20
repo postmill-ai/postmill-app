@@ -1,67 +1,144 @@
-import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import React, { ReactNode } from 'react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import useSWR, { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fetchMock, userState } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
-  userState: {
-    current: null as Record<string, unknown> | null,
-  },
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => fetchMock,
+  useFetch: () => mocks.fetch,
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
-vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => userState.current,
-}));
 
+import { UserContext } from '@postmill-ai/frontend/components/layout/user.context';
 import { EmailVerificationComponent } from './email-verification.component';
 
+type TestUser = {
+  email: string;
+  emailVerified: boolean;
+  impersonate?: boolean;
+};
+
+let currentUser: TestUser;
+
 const response = (body: unknown, ok = true) =>
-  ({ ok, json: vi.fn(async () => body) }) as unknown as Response;
+  ({ ok, status: ok ? 200 : 500, json: vi.fn(async () => body) }) as unknown as Response;
+
+const mockUserSelf = () => {
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === '/user/self') {
+      return response(currentUser);
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+};
+
+const mockEmailVerification = (post: () => Response) => {
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === '/user/self') {
+      return response(currentUser);
+    }
+    if (url === '/user/email-verification') {
+      return post();
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+};
+
+const UserShell = ({ children }: { children: ReactNode }) => {
+  const { data: user } = useSWR(
+    '/user/self',
+    async (url: string) => {
+      const res = await mocks.fetch(url);
+      if (!res.ok) {
+        throw new Error(`Failed to load ${url}: ${res.status}`);
+      }
+      return res.json();
+    },
+    {
+      revalidateOnFocus: false,
+      revalidateIfStale: false,
+    }
+  );
+  if (!user) {
+    return null;
+  }
+  return (
+    <UserContext.Provider value={user as any}>{children}</UserContext.Provider>
+  );
+};
+
+const renderWithUser = () =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <UserShell>
+        <EmailVerificationComponent />
+      </UserShell>
+    </SWRConfig>
+  );
+
+const userSelfReads = () =>
+  mocks.fetch.mock.calls.filter(([url]) => url === '/user/self').length;
 
 describe('EmailVerificationComponent', () => {
   beforeEach(() => {
-    fetchMock.mockReset();
-    userState.current = {
+    mocks.fetch.mockReset();
+    currentUser = {
       email: 'jane@acme.com',
       emailVerified: false,
+      impersonate: false,
     };
+    mockUserSelf();
   });
 
   afterEach(cleanup);
 
-  it('shows the verified state without a resend button', () => {
-    userState.current = { email: 'jane@acme.com', emailVerified: true };
-    render(<EmailVerificationComponent />);
+  it('shows the verified state without a resend button', async () => {
+    currentUser = {
+      email: 'jane@acme.com',
+      emailVerified: true,
+      impersonate: false,
+    };
+    renderWithUser();
 
-    expect(screen.getByText('Verified')).toBeTruthy();
+    await screen.findByText('Verified');
     expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
   });
 
   it('requests a verification email and confirms it was sent', async () => {
-    fetchMock.mockResolvedValue(response({ sent: true }));
-    render(<EmailVerificationComponent />);
+    mockEmailVerification(() => response({ sent: true }));
+    renderWithUser();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Send verification email' })
+    );
 
     await screen.findByText('Verification email sent. Check your inbox for the link.');
-    expect(fetchMock).toHaveBeenCalledWith('/user/email-verification', {
+    expect(mocks.fetch).toHaveBeenCalledWith('/user/email-verification', {
       method: 'POST',
     });
   });
 
   it('switches to verified when the server reports the address is already verified', async () => {
-    fetchMock.mockResolvedValue(
+    mockEmailVerification(() =>
       response({ sent: false, alreadyVerified: true })
     );
-    render(<EmailVerificationComponent />);
+    renderWithUser();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Send verification email' })
+    );
 
     await screen.findByText('Verified');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -69,12 +146,14 @@ describe('EmailVerificationComponent', () => {
   });
 
   it('shows the server error when the email cannot be sent', async () => {
-    fetchMock.mockResolvedValue(
+    mockEmailVerification(() =>
       response({ message: 'Email delivery is not configured' }, false)
     );
-    render(<EmailVerificationComponent />);
+    renderWithUser();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Send verification email' })
+    );
 
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toBe(
@@ -83,18 +162,67 @@ describe('EmailVerificationComponent', () => {
     );
   });
 
-  it('explains that placeholder addresses cannot be verified', () => {
-    userState.current = {
+  it('explains that placeholder addresses cannot be verified', async () => {
+    currentUser = {
       email: 'wallet_abc123',
       emailVerified: false,
+      impersonate: false,
     };
-    render(<EmailVerificationComponent />);
+    renderWithUser();
 
-    expect(
-      screen.getByText(
-        'This account uses a placeholder address that cannot receive email, so it cannot be verified.'
-      )
-    ).toBeTruthy();
+    await screen.findByText(
+      'This account uses a placeholder address that cannot receive email, so it cannot be verified.'
+    );
     expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
+  });
+
+  it('revalidates /user/self on focus after a link is sent and shows verified once confirmed', async () => {
+    mockEmailVerification(() => response({ sent: true }));
+    renderWithUser();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Send verification email' })
+    );
+    await screen.findByText('Verification email sent. Check your inbox for the link.');
+    expect(screen.getByText('Not verified')).toBeTruthy();
+
+    // The user confirms the link in another tab; the server now reports verified.
+    currentUser = { ...currentUser, emailVerified: true };
+    const readsBefore = userSelfReads();
+
+    fireEvent(window, new Event('focus'));
+
+    await waitFor(() => expect(screen.getByText('Verified')).toBeTruthy());
+    expect(userSelfReads()).toBeGreaterThan(readsBefore);
+    expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
+  });
+
+  it('does not revalidate /user/self on focus before a link is sent', async () => {
+    renderWithUser();
+    await screen.findByRole('button', { name: 'Send verification email' });
+    const readsBefore = userSelfReads();
+
+    fireEvent(window, new Event('focus'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(userSelfReads()).toBe(readsBefore);
+  });
+
+  it('renders the card read-only while impersonating', async () => {
+    currentUser = {
+      email: 'customer@acme.com',
+      emailVerified: false,
+      impersonate: true,
+    };
+    renderWithUser();
+
+    await screen.findByText('customer@acme.com');
+    expect(screen.getByText('Not verified')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
+    expect(
+      mocks.fetch.mock.calls.some(([url]) => url === '/user/email-verification')
+    ).toBe(false);
   });
 });

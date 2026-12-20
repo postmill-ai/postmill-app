@@ -158,6 +158,7 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
     }));
     recordSpend = vi.fn();
     releaseReservation = vi.fn();
+    estimateCost = vi.fn().mockResolvedValue(null);
   },
 }));
 
@@ -3737,6 +3738,29 @@ describe('AIModelProvider', () => {
       const longReservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
       expect(longReservation).toBeGreaterThan(shortReservation);
       expect(longReservation).toBeLessThan(1);
+    });
+
+    it('prices a large-model lease with the model-aware pricing-engine rate (KAN-2820)', async () => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        defaultModel: 'gpt-4',
+        imageModel: undefined,
+        credentials: { apiKey: 'sk-test-key' },
+      });
+      (budget.estimateCost as any).mockResolvedValueOnce(0.075);
+      (budget.checkBudget as any).mockClear();
+
+      await provider.generateText('utility', 'Hello world', { orgId: 'org-123' });
+
+      expect(budget.estimateCost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'openai',
+          model: 'gpt-4',
+          outputTokens: 1000,
+        }),
+      );
+      const reservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
+      expect(reservation).toBeCloseTo(0.075);
     });
 
     it('uses the caller output-token budget when pricing a model-call reservation', async () => {

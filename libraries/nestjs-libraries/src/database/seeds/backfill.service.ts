@@ -14,6 +14,7 @@ import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import {
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
@@ -36,7 +37,10 @@ import {
   getTiffPageCount,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import {
   pickPostCounters,
   POST_COUNTER_METRICS,
@@ -44,6 +48,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 
 // Providers whose pre-KAN-1136 channel analytics stored a lifetime or
 // multi-day range total on a single day. Their stored rows are rebuilt by the
@@ -62,6 +67,9 @@ const TIFF_CONVERSION_CONCURRENCY = 4;
 // by default, overridable via UPLOAD_IMAGE_MAX_BYTES) so a huge scan cannot be
 // buffered into memory on every boot.
 const TIFF_BACKFILL_MAX_BYTES = UPLOAD_LIMITS.image.maxBytes;
+// KAN-2822: deterministic skips (over the cap, multi-page, undecodable) are
+// permanently marked so later boots and other instances do not re-download them.
+const TIFF_BACKFILL_SKIPPED_KEY = 'tiffBackfillSkipped';
 // A compare-and-set repoint can lose to a concurrent save or to another
 // worker converting a second inline asset in the same document. Re-read and
 // re-apply a bounded number of times before giving the row back for a later boot.
@@ -155,7 +163,7 @@ async function readStoredTiffCapped(
   }
   const buffer = await adapter.readFile(path);
   if (buffer.length > maxBytes) {
-    throw new Error(reason);
+    throw new CappedStreamError(reason);
   }
   return buffer;
 }
@@ -288,6 +296,21 @@ export class BackfillService {
   ) {}
 
   async backfill() {
+    // KAN-2824: record the Pinterest click-rate cutoff before any slower boot
+    // step runs. The backend already serves traffic while those steps work; if
+    // the cutoff were recorded only when the click-rate step is reached, rows
+    // written by v2 in that window would carry a createdAt before the cutoff
+    // and be multiplied by 100 again. Persist it once here and reuse it below;
+    // if recording fails, skip the conversion rather than taking a later cutoff
+    // and retry on the next boot.
+    let pinClickRateCutoff: Date | null = null;
+    if (!(await this._wasApplied(PIN_CLICK_RATE_LEDGER_KEY))) {
+      try {
+        pinClickRateCutoff = await this.persistPinClickRateCutoff();
+      } catch (e) {
+        this._logSkipped('Pinterest pin click rate percent', e);
+      }
+    }
     // Each step runs in its OWN transaction. Backfill steps are phase-dependent and
     // idempotent — a column/table a step touches may not exist yet (pre-expand) or
     // anymore (post-contract). Postgres aborts the ENTIRE transaction on any errored
@@ -401,13 +424,25 @@ export class BackfillService {
       'agent design preview visibility',
       () => this.backfillAgentDesignPreviews(),
     );
+    // KAN-1171/KAN-2823: one-time full repair for rows whose provenance was
+    // already populated (by the folder-derived migration or an old backend) but
+    // disagrees with the stored path. The original KAN-1171 ledger marker may
+    // already be applied on existing deployments, so this uses its own key.
+    // Runs outside a single interactive transaction and compares-and-sets each
+    // row; only organizations with a non-LOCAL storage config can own one.
+    await this._runOneTimeStepOutsideTransaction(
+      'file storage provenance repair',
+      () => this.repairFileStorageProvenance(),
+    );
     // KAN-1171/KAN-2743: reconcile NULL provenance rows from the stored path.
     // Old backends during a rolling deploy (and v1.x replicas after the old
     // one-time ledger marker) write `storageProviderId = NULL` even when the
     // bytes live in an org's BYO bucket, so this must run every boot instead of
-    // being ledger-gated. Runs outside a single interactive transaction: it
-    // pages the NULL rows in idempotent batches, which would exceed Prisma's 5s
-    // transaction timeout on a real deployment. Partial progress is safe to keep.
+    // being ledger-gated. Limited to organizations that own a non-LOCAL storage
+    // config so platform-only deployments never scan File on boot. Runs outside
+    // a single interactive transaction: it pages the NULL rows in idempotent
+    // batches, which would exceed Prisma's 5s transaction timeout on a real
+    // deployment. Partial progress is safe to keep.
     await this._runReconciliationStepOutsideTransaction(
       'file storage provenance',
       () => this.backfillFileStorageProvenance(),
@@ -451,8 +486,9 @@ export class BackfillService {
     // so this step also writes its own ledger marker in the same transaction
     // (see `_runStep`'s `ledgerInTransaction`) and selects rows by write time,
     // not value — weekly flow sums can exceed 1 and a corrected 0.45% read is
-    // indistinguishable from a legacy 45% fraction.
-    await this._runPinClickRatePercentBackfill();
+    // indistinguishable from a legacy 45% fraction. The cutoff was persisted
+    // at boot start above (KAN-2824), before the slow steps that precede this.
+    await this._runPinClickRatePercentBackfill(pinClickRateCutoff);
     // KAN-1136 upgrades: rebuild the daily channel flow points written by the
     // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
     // existing 90-day per-integration backfill (idempotent upserts) once. X and
@@ -478,6 +514,15 @@ export class BackfillService {
       'alert rules for deleted channels',
       (tx) => this.deleteAlertRulesForDeletedChannels(tx),
       true,
+    );
+    // KAN-2791: digest rows queued before enqueue-side eligibility checks could
+    // belong to placeholder login recipients (wallet/Farcaster ids without `@`
+    // or synthetic `*.login.postmill.local` addresses) that can never be
+    // mailed. Those rows could never be delivered or cleaned by the digest
+    // sender, so remove them once at upgrade.
+    await this._runOneTimeStepOutsideTransaction(
+      'digest rows for placeholder recipients',
+      () => this.deleteDigestRowsForPlaceholderRecipients(),
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
@@ -582,6 +627,46 @@ export class BackfillService {
         `Backfill step "${label}" skipped: ${
           (e as Error).message.split('\n')[0]
         }`
+      );
+    }
+  }
+
+  // KAN-2791: remove queued/staged digest rows for placeholder login addresses
+  // that can never receive mail. Pages the User table so a large deployment
+  // does not load every account at once, and deletes each batch with its own
+  // statement so partial progress commits.
+  private async deleteDigestRowsForPlaceholderRecipients(): Promise<void> {
+    let cursor: string | undefined;
+    let removedQueue = 0;
+    let removedDelivery = 0;
+    for (;;) {
+      const users = await this.prisma.user.findMany({
+        where: cursor ? { id: { gt: cursor } } : undefined,
+        orderBy: { id: 'asc' },
+        select: { id: true, email: true },
+        take: BACKFILL_BATCH_SIZE,
+      });
+      if (users.length === 0) break;
+      cursor = users[users.length - 1].id;
+      const ids = users
+        .filter((user) => isPlaceholderLoginEmail(user.email))
+        .map((user) => user.id);
+      if (ids.length > 0) {
+        const [queue, delivery] = await Promise.all([
+          this.prisma.notificationDigestQueue.deleteMany({
+            where: { userId: { in: ids } },
+          }),
+          this.prisma.notificationDigestDelivery.deleteMany({
+            where: { userId: { in: ids } },
+          }),
+        ]);
+        removedQueue += queue.count;
+        removedDelivery += delivery.count;
+      }
+    }
+    if (removedQueue || removedDelivery) {
+      this._logger.log(
+        `digest rows for placeholder recipients: removed ${removedQueue} queued and ${removedDelivery} staged row(s)`,
       );
     }
   }
@@ -852,6 +937,10 @@ export class BackfillService {
       where: { organizationId: null, isSystem: true },
     });
     const appRoleByKey = new Map<string, string>(appRoles.map((r: { key: string; id: string }) => [r.key, r.id]));
+    const ownerRoleIds = appRoles
+      .filter((r: { key: string }) => r.key === 'owner')
+      .map((r: { id: string }) => r.id);
+    const ownerIdSet = new Set(ownerRoleIds);
 
     const ownerRoleId = appRoleByKey.get('owner');
     const memberRoleId = appRoleByKey.get('member');
@@ -870,12 +959,25 @@ export class BackfillService {
         orderBy: { createdAt: 'asc' },
       });
 
-      const earliestId = memberships[0]?.id;
+      // Never mint a second enabled owner: only promote the earliest roleless
+      // membership when the organization has no enabled owner yet. Disabled
+      // owners do not count, and existing owners may hold any system owner
+      // role id (pre-reconciliation duplicates).
+      const hasEnabledOwner = memberships.some(
+        (m: { roleId: string | null; disabled?: boolean }) =>
+          !m.disabled && !!m.roleId && ownerIdSet.has(m.roleId),
+      );
+      const earliestRolelessId = memberships.find(
+        (m: { roleId: string | null }) => !m.roleId,
+      )?.id;
 
       for (const m of memberships) {
         if (m.roleId) continue;
 
-        const roleId = m.id === earliestId ? ownerRoleId : memberRoleId;
+        const roleId =
+          !hasEnabledOwner && m.id === earliestRolelessId
+            ? ownerRoleId
+            : memberRoleId;
         // Compare-and-set: only fill the role while the membership is still
         // unassigned, so a concurrent invite/role change is never overwritten.
         await tx.userOrganization.updateMany({
@@ -1261,10 +1363,12 @@ export class BackfillService {
 
   /**
    * Persist the cutoff from the first attempt outside the conversion
-   * transaction. If the conversion transaction times out or rolls back, the
-   * marker is gone but this cutoff remains, so a later successful boot still
-   * ignores rows the v2 adapter wrote after the upgrade. The unique key + skip
-   * duplicates makes concurrent first boots converge on one recorded cutoff.
+   * transaction. Called at the start of `backfill()` (KAN-2824) so the cutoff
+   * predates any v2 write made while the slower boot steps run. If the
+   * conversion transaction times out or rolls back, the marker is gone but this
+   * cutoff remains, so a later successful boot still ignores rows the v2
+   * adapter wrote after the upgrade. The unique key + skip duplicates makes
+   * concurrent first boots converge on one recorded cutoff.
    */
   private async persistPinClickRateCutoff(): Promise<Date> {
     const db = this.prisma;
@@ -1284,10 +1388,9 @@ export class BackfillService {
     return row.appliedAt;
   }
 
-  private async _runPinClickRatePercentBackfill() {
-    if (await this._wasApplied(PIN_CLICK_RATE_LEDGER_KEY)) return;
+  private async _runPinClickRatePercentBackfill(cutoff: Date | null) {
+    if (!cutoff) return;
     try {
-      const cutoff = await this.persistPinClickRateCutoff();
       await this._runStep(
         'Pinterest pin click rate percent',
         (tx) => this.backfillPinClickRatePercent(tx, cutoff),
@@ -1400,6 +1503,20 @@ export class BackfillService {
           deletedAt: null,
           type: 'document',
           path: { contains: '.tif', mode: 'insensitive' },
+          OR: [
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: Prisma.AnyNull,
+              },
+            },
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: false,
+              },
+            },
+          ],
           // Keyset paging on the id, not a Prisma cursor: a converted row no
           // longer matches `type: 'document'`, so a cursor + skip would drop
           // the first unprocessed row of the page.
@@ -1461,6 +1578,7 @@ export class BackfillService {
           `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
           `conversion cap`,
       );
+      await this._markTiffRowSkipped(db, row, 'document');
       return 'failed';
     }
 
@@ -1477,19 +1595,34 @@ export class BackfillService {
       return 'failed';
     }
 
-    let png: ConvertedPng;
+    let tiff: Buffer;
     try {
-      const tiff = await readStoredTiffCapped(
+      tiff = await readStoredTiffCapped(
         adapter,
         row.path,
         TIFF_BACKFILL_MAX_BYTES,
       );
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      if (e instanceof CappedStreamError) {
+        await this._markTiffRowSkipped(db, row, 'document');
+      }
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
       const pages = await getTiffPageCount(tiff);
       if (pages > 1) {
         this._logger.warn(
           `TIFF media row ${row.id} left as a document: multi-page TIFF ` +
             `(${pages} pages) is not converted`,
         );
+        await this._markTiffRowSkipped(db, row, 'document');
         return 'failed';
       }
       png = await convertTiffToPng(tiff);
@@ -1499,6 +1632,7 @@ export class BackfillService {
           (e as Error).message.split('\n')[0]
         }`,
       );
+      await this._markTiffRowSkipped(db, row, 'document');
       return 'failed';
     }
 
@@ -1514,6 +1648,13 @@ export class BackfillService {
       return 'failed';
     }
 
+    const nextMetadata = {
+      ...metadataRecord(row.metadata),
+      mimeType: 'image/png',
+      width: png.width,
+      height: png.height,
+      originalTiffPath: row.path,
+    };
     let count = 0;
     try {
       const identityOptions = await this.storedFileIdentityOptions(
@@ -1521,7 +1662,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: row.metadata,
+          metadata: nextMetadata as Prisma.JsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,
@@ -1546,19 +1687,15 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
-            generatedPosterUrlFromMetadata(row.metadata),
+            generatedPosterUrlFromMetadata(nextMetadata),
             identityOptions,
+            originalTiffPathFromMetadata(nextMetadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
           fileSize: png.data.length,
-          metadata: {
-            ...metadataRecord(row.metadata),
-            mimeType: 'image/png',
-            width: png.width,
-            height: png.height,
-          } as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.InputJsonValue,
         },
       });
       count = result.count;
@@ -1584,6 +1721,46 @@ export class BackfillService {
     // so deleting the object would make the original bytes unrecoverable. Live
     // posts that still reference the old path keep working too.
     return 'converted';
+  }
+
+  /**
+   * KAN-2822: permanently mark a deterministic TIFF skip (over the cap,
+   * multi-page or undecodable) so later boots and other instances do not
+   * re-download it. Compare-and-set against the scanned row leaves a
+   * concurrently edited row retryable instead of clobbering it.
+   */
+  private async _markTiffRowSkipped(
+    db: Pick<PrismaService, 'file'>,
+    row: TiffBackfillRow,
+    type: 'document' | 'image',
+  ): Promise<void> {
+    try {
+      await db.file.updateMany({
+        where: {
+          id: row.id,
+          type,
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          metadata: {
+            ...metadataRecord(row.metadata),
+            [TIFF_BACKFILL_SKIPPED_KEY]: true,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id}: could not record the skipped marker (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+    }
   }
 
   private async _removeTiffObject(
@@ -1688,6 +1865,20 @@ export class BackfillService {
           deletedAt: null,
           type: 'image',
           path: { contains: '.tif', mode: 'insensitive' },
+          OR: [
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: Prisma.AnyNull,
+              },
+            },
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: false,
+              },
+            },
+          ],
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: {
@@ -1750,6 +1941,7 @@ export class BackfillService {
           `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
           `conversion cap`,
       );
+      await this._markTiffRowSkipped(db, row, 'image');
       return 'failed';
     }
 
@@ -1766,13 +1958,27 @@ export class BackfillService {
       return 'failed';
     }
 
-    let png: ConvertedPng;
+    let tiff: Buffer;
     try {
-      const tiff = await readStoredTiffCapped(
+      tiff = await readStoredTiffCapped(
         adapter,
         row.path,
         TIFF_BACKFILL_MAX_BYTES,
       );
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      if (e instanceof CappedStreamError) {
+        await this._markTiffRowSkipped(db, row, 'image');
+      }
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
       png = await convertTiffToPng(tiff);
     } catch (e) {
       this._logger.warn(
@@ -1780,6 +1986,7 @@ export class BackfillService {
           (e as Error).message.split('\n')[0]
         }`,
       );
+      await this._markTiffRowSkipped(db, row, 'image');
       return 'failed';
     }
 
@@ -1839,6 +2046,12 @@ export class BackfillService {
     // The converted row dedupes by its PNG hash from now on, matching #1839's
     // store-time path, rather than carrying the hash of the old TIFF bytes.
     const pngHash = createHash('sha256').update(png.data).digest('hex');
+    const nextMetadata = {
+      ...metadataRecord(row.metadata),
+      mime: 'image/png',
+      designerInlineSha256: pngHash,
+      originalTiffPath: row.path,
+    };
     let count = 0;
     try {
       const identityOptions = await this.storedFileIdentityOptions(
@@ -1846,7 +2059,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: row.metadata,
+          metadata: nextMetadata as Prisma.JsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,
@@ -1869,17 +2082,14 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
-            generatedPosterUrlFromMetadata(row.metadata),
+            generatedPosterUrlFromMetadata(nextMetadata),
             identityOptions,
+            originalTiffPathFromMetadata(nextMetadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
-          metadata: {
-            ...metadataRecord(row.metadata),
-            mime: 'image/png',
-            designerInlineSha256: pngHash,
-          } as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.InputJsonValue,
         },
       });
       count = result.count;
@@ -2271,9 +2481,10 @@ export class BackfillService {
   ): Promise<StoredStorageIdentityOptions> {
     const primaryProviderId = row.storageProviderId ?? null;
     const poster = generatedPosterUrlFromMetadata(row.metadata);
+    const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
     const secondaryPaths = [
       ...new Set(
-        [row.thumbnail, poster].filter(
+        [row.thumbnail, poster, originalTiffPath].filter(
           (path): path is string => typeof path === 'string' && !!path,
         ),
       ),
@@ -2303,7 +2514,7 @@ export class BackfillService {
     };
     const providerIds = [
       ...new Set(
-        [row.path, row.thumbnail, poster]
+        [row.path, row.thumbnail, poster, originalTiffPath]
           .filter((path): path is string => typeof path === 'string' && !!path)
           .map((path) => entryProvider(path))
           .filter((id): id is string => typeof id === 'string' && !!id),
@@ -2462,6 +2673,7 @@ export class BackfillService {
               row.thumbnail,
               generatedPosterUrlFromMetadata(row.metadata),
               identityOptions,
+              originalTiffPathFromMetadata(row.metadata),
             ),
           },
         });
@@ -2685,23 +2897,14 @@ export class BackfillService {
   }
 
   /**
-   * KAN-1171/KAN-2743: repair legacy/rolling-deploy `File.storageProviderId`
-   * from the file's stored path (rewritten by every move) against each storage
-   * config's public URL / bucket plus the platform prefixes.
-   *
-   * Only rows whose provenance is still NULL are selected (using the
-   * `File_storageProviderId_idx` index), and the scan runs on every boot.
-   * Rows written by a v1.x replica during a rolling deploy get NULL and are
-   * healed on the next boot; rows that already carry a provenance value are
-   * never rewritten (even when two configs share a public base URL and the
-   * resolver's tie-break picks the other one). Unmatched paths and paths that
-   * resolve to the platform base (NULL, matching the row's current provider)
-   * are left untouched. Idempotent. Includes trashed rows: `restore` puts them
-   * back into use and permanent delete removes their object, both through the
-   * provenance column.
+   * Load storage configs and build the path resolver. Only organizations that
+   * own at least one non-LOCAL config can carry BYO provenance, so platform-only
+   * deployments skip the File scan entirely. LOCAL configs of those organizations
+   * are still passed through: under an S3 platform base they identify the
+   * distinct local-disk backend that matchesProvider() must recognize.
    */
-  private async backfillFileStorageProvenance(
-    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  private async _fileStorageProvenanceContext(
+    db: Pick<PrismaService, 'storageProviderConfig'>,
   ) {
     const configs = await db.storageProviderConfig.findMany({
       select: {
@@ -2714,11 +2917,106 @@ export class BackfillService {
         endpoint: true,
       },
     });
+    const byoConfigs = configs.filter(
+      (config) => config.type !== StorageProviderType.LOCAL,
+    );
+    if (!byoConfigs.length) return null;
+    const organizationIds = [
+      ...new Set(byoConfigs.map((config) => config.organizationId)),
+    ];
+    const organizationIdSet = new Set(organizationIds);
     const resolve = createStorageProvenanceResolver(
-      configs,
+      configs.filter((config) => organizationIdSet.has(config.organizationId)),
       getPlatformStorageConfig(),
       process.env.FRONTEND_URL || '',
     );
+    return { organizationIds, resolve };
+  }
+
+  /**
+   * KAN-1171/KAN-2823: one-time full pass that corrects wrong folder-derived
+   * `File.storageProviderId` values (e.g. generated media written to platform
+   * storage while filed under a BYO mount). Rewrites a non-NULL value only when
+   * the stored path resolves to a different owner and does not also match the
+   * current provider's own prefix. Scoped to organizations with a non-LOCAL
+   * storage config; paged outside a transaction with a compare-and-set per row.
+   */
+  private async repairFileStorageProvenance(
+    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  ) {
+    const context = await this._fileStorageProvenanceContext(db);
+    if (!context) return;
+    const { organizationIds, resolve } = context;
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageProviderId: { not: null },
+          organizationId: { in: organizationIds },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        if (row.storageProviderId === null) continue;
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        if (
+          resolve.matchesProvider(
+            row.organizationId,
+            row.path,
+            row.storageProviderId,
+          )
+        ) {
+          continue;
+        }
+        // Compare-and-set on the provenance value we read: a row deleted or
+        // given new provenance since the page was read is skipped, and
+        // updateMany never throws P2025 when the row is gone.
+        await db.file.updateMany({
+          where: { id: row.id, storageProviderId: row.storageProviderId },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
+    }
+  }
+
+  /**
+   * KAN-1171/KAN-2743: repair legacy/rolling-deploy `File.storageProviderId`
+   * from the file's stored path (rewritten by every move) against each storage
+   * config's public URL / bucket plus the platform prefixes.
+   *
+   * Only rows whose provenance is still NULL are selected (using the
+   * `File_storageProviderId_idx` index), limited to organizations that own a
+   * non-LOCAL storage config, and the scan runs on every boot. Rows written by
+   * a v1.x replica during a rolling deploy get NULL and are healed on the next
+   * boot; rows that already carry a provenance value are never rewritten here.
+   * Unmatched paths, paths that resolve to the platform base (NULL, matching
+   * the row's current provider), and paths matching the current provider's own
+   * prefix are left untouched. Idempotent. Includes trashed rows: `restore`
+   * puts them back into use and permanent delete removes their object, both
+   * through the provenance column.
+   */
+  private async backfillFileStorageProvenance(
+    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  ) {
+    const context = await this._fileStorageProvenanceContext(db);
+    if (!context) return;
+    const { organizationIds, resolve } = context;
 
     const batchSize = 500;
     let cursor: string | undefined;
@@ -2726,6 +3024,7 @@ export class BackfillService {
       const rows = await db.file.findMany({
         where: {
           storageProviderId: null,
+          organizationId: { in: organizationIds },
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: {
@@ -2746,6 +3045,9 @@ export class BackfillService {
         if (row.storageProviderId !== null) continue;
         const resolved = resolve(row.organizationId, row.path);
         if (resolved === undefined || resolved === row.storageProviderId) continue;
+        if (resolve.matchesProvider(row.organizationId, row.path, null)) {
+          continue;
+        }
         // Compare-and-set on the provenance value we read: a row deleted or
         // given provenance since the page was read is skipped, and updateMany
         // never throws P2025 when the row is gone.

@@ -1015,18 +1015,18 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   namespace, resolves the owning adapter, and compares the adapter-resolved object identity (for
   example a flat org-mounted S3/R2/MediaLocker key extracted from the last path segment, a platform
   S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
-  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
-  `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
+  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`,
+  `metadata.generatedPosterUrl`, or `metadata.originalTiffPath` under any equivalent owned public base — including a same-basename
   flat-key alias under another directory of the same concrete bucket. Flat-key identities are
   restricted to adapters that actually use flat keys and scoped to the concrete provider/bucket
   (not the bare origin); unscoped basename or every-suffix identities must never be treated as
-  ownership, and each secondary object (thumbnail/poster) is scoped to its own owning provider, so
+  ownership, and each secondary object (thumbnail/poster/retained original TIFF) is scoped to its own owning provider, so
   equal basenames in different directories, buckets, providers, or organizations do not block
   deletion or strand the deleted object's bytes. Organization-erasure tasks resolve the same
   bucket-scoped scope from their snapshot bucket/endpoint metadata. A failed or incomplete config-metadata
   lookup during cleanup fails closed (keeping the row/object/task for retry) and during identity
-  persistence writes only the global unresolved guard without the v4 marker, never weaker provider-only
-  v4 scopes. Stale/unresolved guard rows are scoped to the candidate's organization or same-bucket
+  persistence writes only the global unresolved guard without the v5 marker, never weaker provider-only
+  v5 scopes. Stale/unresolved guard rows are scoped to the candidate's organization or same-bucket
   provider configs so an unrelated tenant's unresolved row cannot disable deletion; confirmed
   references stay global. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.

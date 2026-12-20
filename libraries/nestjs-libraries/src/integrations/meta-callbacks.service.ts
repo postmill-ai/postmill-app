@@ -384,8 +384,10 @@ export class MetaCallbacksService {
 
     // A Postmill account created via "Login with Facebook" carries Meta data
     // too. Account deletion is never triggered from an inbound webhook — the
-    // status tells the person how to ask for it.
-    if (family === 'facebook') {
+    // status tells the person how to ask for it. Only the operator-controlled
+    // platform app owns Facebook Login accounts; a tenant-owned app secret must
+    // not probe for or report them across organizations.
+    if (family === 'facebook' && !scopes) {
       const ssoUser = await this._usersRepository.getUserByProvider(userId, Provider.FACEBOOK).catch(() => null);
       if (ssoUser) {
         notes.push(
@@ -410,7 +412,11 @@ export class MetaCallbacksService {
       channels: integrations.length,
       notes,
     };
-    await ioRedis.set(metaDeletionStatusKey(code), JSON.stringify(status), 'EX', DELETION_STATUS_TTL_SECONDS);
+    // A tenant-signed request that matched no channel has no deletion work to
+    // report; do not let it create an observable status record.
+    if (!scopes || integrations.length) {
+      await ioRedis.set(metaDeletionStatusKey(code), JSON.stringify(status), 'EX', DELETION_STATUS_TTL_SECONDS);
+    }
     this._logger.log(
       failed
         ? `meta data-deletion (${family}): incomplete purge for ${integrations.length} channel(s) for user ${userId}, confirmation ${code}`

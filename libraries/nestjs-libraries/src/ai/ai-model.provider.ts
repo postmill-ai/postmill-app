@@ -1533,7 +1533,12 @@ export class AIModelProvider {
               primaryConfig,
               async (config) => {
                 const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, {
-                  reservationUsd: this._tokenReservationUsd(config.providerId, opts, 0),
+                  reservationUsd: await this._tokenReservationUsd(
+                    config.providerId,
+                    config.modelId,
+                    opts,
+                    0,
+                  ),
                 });
                 if (!budgetCheck.allowed) {
                   throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
@@ -1597,8 +1602,9 @@ export class AIModelProvider {
 
     const generateWith = async (attempt: ResolvedConfig, opts: any) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-        reservationUsd: this._textReservationUsd(
+        reservationUsd: await this._textReservationUsd(
           attempt.providerId,
+          attempt.modelId,
           opts?.prompt,
           opts?.maxOutputTokens,
           opts?.maxTokens,
@@ -1634,8 +1640,9 @@ export class AIModelProvider {
     const streamWith = async (attempt: ResolvedConfig, opts: any) => {
       const { [DEFER_STREAM_SUCCESS]: deferSuccess = false, ...streamOpts } = opts ?? {};
       const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-        reservationUsd: this._textReservationUsd(
+        reservationUsd: await this._textReservationUsd(
           attempt.providerId,
+          attempt.modelId,
           opts?.prompt,
           opts?.maxOutputTokens,
           opts?.maxTokens,
@@ -2114,8 +2121,9 @@ export class AIModelProvider {
 
     const invokeWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-        reservationUsd: this._textReservationUsd(
+        reservationUsd: await this._textReservationUsd(
           attempt.providerId,
+          attempt.modelId,
           input,
           options?.maxTokens,
           options?.maxOutputTokens,
@@ -2147,8 +2155,9 @@ export class AIModelProvider {
 
     const streamWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-        reservationUsd: this._textReservationUsd(
+        reservationUsd: await this._textReservationUsd(
           attempt.providerId,
+          attempt.modelId,
           input,
           options?.maxTokens,
           options?.maxOutputTokens,
@@ -2262,8 +2271,9 @@ export class AIModelProvider {
         config,
         async (attempt) => {
           const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-            reservationUsd: this._textReservationUsd(
+            reservationUsd: await this._textReservationUsd(
               attempt.providerId,
+              attempt.modelId,
               input,
               options?.maxTokens,
               options?.maxOutputTokens,
@@ -2346,8 +2356,9 @@ export class AIModelProvider {
         config,
         async (attempt) => {
           const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
-            reservationUsd: this._textReservationUsd(
+            reservationUsd: await this._textReservationUsd(
               attempt.providerId,
+              attempt.modelId,
               input,
               options?.maxTokens,
               options?.maxOutputTokens,
@@ -2625,24 +2636,33 @@ export class AIModelProvider {
     return DEFAULT_RESERVATION_OUTPUT_TOKENS;
   }
 
-  private _tokenReservationUsd(
+  private async _tokenReservationUsd(
     providerId: string,
+    modelId: string,
     input: unknown,
     outputTokens: number,
-  ): number {
-    return Math.max(
-      this._estimateCost(this._estimateInputTokens(input), outputTokens, providerId),
-      MIN_RESERVATION_USD,
-    );
+  ): Promise<number> {
+    const inputTokens = this._estimateInputTokens(input);
+    const engineCost = await this._budget.estimateCost({
+      provider: providerId,
+      model: modelId,
+      inputTokens,
+      outputTokens,
+    });
+    const cost =
+      engineCost ?? this._estimateCost(inputTokens, outputTokens, providerId);
+    return Math.max(cost, MIN_RESERVATION_USD);
   }
 
-  private _textReservationUsd(
+  private async _textReservationUsd(
     providerId: string,
+    modelId: string,
     input: unknown,
     ...outputTokenBudgets: unknown[]
-  ): number {
+  ): Promise<number> {
     return this._tokenReservationUsd(
       providerId,
+      modelId,
       input,
       this._reservationOutputTokens(...outputTokenBudgets),
     );
@@ -2827,7 +2847,11 @@ export class AIModelProvider {
     const generated = await this._withFallback(
       async (config) => {
         const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId, {
-          reservationUsd: this._textReservationUsd(config.providerId, [systemPrompt, checkedPrompt]),
+          reservationUsd: await this._textReservationUsd(
+            config.providerId,
+            config.modelId,
+            [systemPrompt, checkedPrompt],
+          ),
         });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
@@ -2916,7 +2940,11 @@ export class AIModelProvider {
     return this._withFallback(
       async (config) => {
         const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId, {
-          reservationUsd: this._textReservationUsd(config.providerId, [systemPrompt, checkedPrompt]),
+          reservationUsd: await this._textReservationUsd(
+            config.providerId,
+            config.modelId,
+            [systemPrompt, checkedPrompt],
+          ),
         });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
@@ -3040,8 +3068,9 @@ export class AIModelProvider {
         if (orgId) span.setAttribute('ai.organizationId', orgId);
 
         const check = await this._budget.checkBudget('utility', orgId, providerId, {
-          reservationUsd: this._textReservationUsd(
+          reservationUsd: await this._textReservationUsd(
             providerId,
+            effectiveModel,
             [args.system, args.messages ?? args.prompt],
             args.maxTokens,
           ),
@@ -3183,8 +3212,9 @@ export class AIModelProvider {
         if (orgId) span.setAttribute('ai.organizationId', orgId);
 
         const check = await this._budget.checkBudget('utility', orgId, providerId, {
-          reservationUsd: this._textReservationUsd(
+          reservationUsd: await this._textReservationUsd(
             providerId,
+            effectiveModel,
             [args.system, args.messages ?? args.prompt],
           ),
         });
