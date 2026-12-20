@@ -327,6 +327,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
         return false;
       }
+      const scope = { outputIndex: before.currentOutput, pageIndex: before.currentPage };
       const target = await resolveTarget();
       if (!target) return false;
 
@@ -342,15 +343,24 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
       target.ctx.putImageData(data, 0, 0);
 
       const result = await commitBuffer(target.element.id, fetchFn);
-      if (result && store.getState().updateElement(target.element.id, {
-        src: result.src,
-        fileId: result.fileId,
-      })) {
-        store.getState().pushHistory();
-        return true;
+      if (result) {
+        const state = store.getState();
+        const accepted = state.updateElementsSilent(
+          [target.element.id],
+          {
+            src: result.src,
+            fileId: result.fileId,
+          },
+          scope
+        );
+        if (accepted) {
+          state.pushHistory();
+          return true;
+        }
       }
       reconcileBuffersWithDoc(store.getState().doc);
-      await discardRefusedCommit(result);
+      // A refused write deletes its upload and says the layer was not saved.
+      await discardRefusedCommit(result, !!result);
       return false;
     },
     [resolveTarget, coverageFor, fetchFn, store, toaster, t, discardRefusedCommit]
