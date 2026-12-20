@@ -1625,14 +1625,22 @@ export class FileService {
 
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._fileRepository.getFileById(org, data.id);
+    // The settings dialog resends the row's existing thumbnail on every save
+    // (for example when only alt text changed). Legacy rows can sit outside
+    // the organization's current storage prefixes, so leave an unchanged
+    // thumbnail untouched and validate only a client-supplied change.
+    const thumbnailUnchanged =
+      data.thumbnail !== undefined && data.thumbnail === existing?.thumbnail;
     // Validate and canonicalize a client thumbnail before it is persisted or
     // feeds the storage-identity writer. An external URL is not a storage
     // object and must not disable cleanup through the unresolved guard.
-    const canonicalThumbnail = await this.#canonicalizeSecondaryStoragePath(
-      org,
-      data.thumbnail,
-      'Thumbnail',
-    );
+    const canonicalThumbnail = thumbnailUnchanged
+      ? undefined
+      : await this.#canonicalizeSecondaryStoragePath(
+          org,
+          data.thumbnail,
+          'Thumbnail',
+        );
     const effectiveThumbnail =
       canonicalThumbnail === undefined
         ? existing?.thumbnail

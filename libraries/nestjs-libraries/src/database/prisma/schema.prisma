@@ -429,17 +429,24 @@ model SubscriptionGrantIntent {
 // is in flight. The vendor cancellation outcome survives a failed local teardown
 // (the retry completes the erasure and the organization delete cascades this row).
 model OrganizationDeletionIntent {
-  id                String            @id @default(cuid())
-  organizationId    String            @unique
-  requestedByUserId String?
-  provider          String?
-  customerRef       String?
-  status            String            @default("pending")
-  vendorCanceledAt  DateTime?
-  lastError         String?
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id                             String            @id @default(cuid())
+  organizationId                 String            @unique
+  requestedByUserId              String?
+  provider                       String?
+  customerRef                    String?
+  status                         String            @default("pending")
+  vendorCanceledAt               DateTime?
+  // Identity of the local Subscription row cancelled at the vendor. Membership
+  // admission releases a vendor-cancelled claim only when the org now has a
+  // live subscription with a different binding, never the just-cancelled row.
+  canceledSubscriptionId         String?
+  canceledSubscriptionProvider   String?
+  canceledSubscriptionRef        String?
+  canceledSubscriptionIdentifier String?
+  lastError                      String?
+  createdAt                      DateTime          @default(now())
+  updatedAt                      DateTime          @updatedAt
+  organization                   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([status])
 }

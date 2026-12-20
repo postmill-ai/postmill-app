@@ -43,7 +43,7 @@ export const USAGE_KEY = '/dashboard/usage';
 
 export const useSubscription = () => {
   const fetch = useFetch();
-  const load = useCallback(async (): Promise<Subscription> => {
+  const load = useCallback(async (): Promise<Subscription | null> => {
     const res = await fetch('/billing/');
     if (!res.ok) {
       throw createFetchError(
@@ -51,10 +51,17 @@ export const useSubscription = () => {
         'Failed to load subscription'
       );
     }
-    return res.json();
+    // GET /billing/ returns 200 with an empty body when the organization has
+    // no subscription row. Read text first so that empty body resolves to null
+    // (the panel's "no subscription yet" state) instead of rejecting in json().
+    const text = await res.text();
+    if (!text.trim()) {
+      return null;
+    }
+    return JSON.parse(text) as Subscription;
   }, [fetch]);
 
-  return useSWR<Subscription>(SUBSCRIPTION_KEY, load, {
+  return useSWR<Subscription | null>(SUBSCRIPTION_KEY, load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
   });

@@ -2875,6 +2875,152 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
     tx = makeTx();
   });
 
+  it('never creates a second owner when the organization already has an enabled owner', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'member', id: 'role-member' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      {
+        id: 'm-owner',
+        roleId: 'role-owner',
+        disabled: false,
+        createdAt: new Date('2026-01-01'),
+      },
+      {
+        id: 'm-1',
+        roleId: null,
+        disabled: false,
+        createdAt: new Date('2026-01-02'),
+      },
+      {
+        id: 'm-2',
+        roleId: null,
+        disabled: true,
+        createdAt: new Date('2026-01-03'),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-2', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+    expect(tx.userOrganization.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { roleId: 'role-owner' } })
+    );
+  });
+
+  it('counts an enabled owner holding any duplicate system owner role id', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'owner', id: 'role-owner-dup' },
+      { key: 'member', id: 'role-member' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      {
+        id: 'm-owner',
+        roleId: 'role-owner-dup',
+        disabled: false,
+        createdAt: new Date('2026-01-01'),
+      },
+      {
+        id: 'm-1',
+        roleId: null,
+        disabled: false,
+        createdAt: new Date('2026-01-02'),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+  });
+
+  it('promotes the earliest roleless membership when the only owner is disabled', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'member', id: 'role-member' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      {
+        id: 'm-disabled-owner',
+        roleId: 'role-owner',
+        disabled: true,
+        createdAt: new Date('2026-01-01'),
+      },
+      {
+        id: 'm-1',
+        roleId: null,
+        disabled: false,
+        createdAt: new Date('2026-01-02'),
+      },
+      {
+        id: 'm-2',
+        roleId: null,
+        disabled: false,
+        createdAt: new Date('2026-01-03'),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-owner' },
+    });
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-2', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+  });
+
+  it('promotes the earliest roleless membership when an earlier membership already has a role', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'member', id: 'role-member' },
+      { key: 'viewer', id: 'role-viewer' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      {
+        id: 'm-viewer',
+        roleId: 'role-viewer',
+        disabled: false,
+        createdAt: new Date('2026-01-01'),
+      },
+      {
+        id: 'm-1',
+        roleId: null,
+        disabled: false,
+        createdAt: new Date('2026-01-02'),
+      },
+    ]);
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-owner' },
+    });
+  });
+
   it('only assigns a role while the membership still has roleId null', async () => {
     tx.appRole.findMany.mockResolvedValue([
       { key: 'owner', id: 'role-owner' },

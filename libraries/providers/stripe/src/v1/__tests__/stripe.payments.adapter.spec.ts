@@ -377,6 +377,7 @@ describe('receiveWebhook', () => {
         type: 'payment.refunded',
         customerRef: 'cus_1',
         providerChargeRef: 'ch_owned',
+        isAddon: false,
         amountCents: 2900,
         currency: 'usd',
         fullRefund: true,
@@ -403,9 +404,159 @@ describe('receiveWebhook', () => {
         type: 'payment.refunded',
         customerRef: 'cus_1',
         providerChargeRef: 'ch_owned',
+        isAddon: false,
         amountCents: 1000,
         currency: 'usd',
         fullRefund: false,
+      },
+    ]);
+  });
+
+  it('carries the paid subscription and add-on flag on refund and dispute events', async () => {
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [
+        {
+          invoice: {
+            id: 'in_base',
+            parent: { subscription_details: { subscription: 'sub_live' } },
+          },
+        },
+      ],
+    });
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_live',
+      metadata: { service: 'postmill', billing: 'TEAM' },
+    });
+    const baseRefund = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_refund_base',
+        type: 'charge.refunded',
+        data: {
+          object: stripeCharge({
+            id: 'ch_base',
+            customer: 'cus_1',
+            payment_intent: 'pi_base',
+            metadata: { service: 'postmill' },
+            refunded: true,
+            amount_refunded: 2900,
+          }),
+        },
+      })
+    );
+    expect(baseRefund.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'cus_1',
+        providerChargeRef: 'ch_base',
+        providerSubscriptionRef: 'sub_live',
+        isAddon: false,
+        amountCents: 2900,
+        currency: 'usd',
+        fullRefund: true,
+      },
+    ]);
+
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [
+        {
+          invoice: {
+            id: 'in_addon',
+            parent: { subscription_details: { subscription: 'sub_addon' } },
+          },
+        },
+      ],
+    });
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_addon',
+      metadata: { service: 'postmill', addon: 'storage' },
+    });
+    mockStripe.charges.retrieve.mockResolvedValue(
+      stripeCharge({
+        id: 'ch_addon',
+        customer: 'cus_1',
+        payment_intent: 'pi_addon',
+        metadata: { service: 'postmill' },
+      })
+    );
+    const addonDispute = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_dispute_addon',
+        type: 'charge.dispute.created',
+        data: {
+          object: {
+            id: 'dp_addon',
+            charge: 'ch_addon',
+            amount: 2900,
+            currency: 'usd',
+            reason: 'fraudulent',
+          },
+        },
+      })
+    );
+    expect(addonDispute.events).toEqual([
+      {
+        type: 'payment.disputed',
+        customerRef: 'cus_1',
+        providerChargeRef: 'ch_addon',
+        providerSubscriptionRef: 'sub_addon',
+        isAddon: true,
+        providerDisputeRef: 'dp_addon',
+        amountCents: 2900,
+        currency: 'usd',
+        reason: 'fraudulent',
+      },
+    ]);
+  });
+
+  it('resolves the charge subscription through the payment intent invoice when ownership is proven by the invoice', async () => {
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({
+      id: 'pi_invoice',
+      metadata: {},
+    });
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [
+        {
+          invoice: {
+            id: 'in_linked',
+            parent: {
+              subscription_details: {
+                subscription: 'sub_linked',
+                metadata: { service: 'postmill' },
+              },
+            },
+          },
+        },
+      ],
+    });
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_linked',
+      metadata: { service: 'postmill', addon: 'channels' },
+    });
+    const r = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_refund_linked',
+        type: 'charge.refunded',
+        data: {
+          object: stripeCharge({
+            id: 'ch_linked',
+            customer: 'cus_shared',
+            payment_intent: 'pi_invoice',
+            refunded: true,
+            amount_refunded: 2900,
+          }),
+        },
+      })
+    );
+    expect(r.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'cus_shared',
+        providerChargeRef: 'ch_linked',
+        providerSubscriptionRef: 'sub_linked',
+        isAddon: true,
+        amountCents: 2900,
+        currency: 'usd',
+        fullRefund: true,
       },
     ]);
   });
@@ -504,6 +655,7 @@ describe('receiveWebhook', () => {
         type: 'payment.disputed',
         customerRef: 'cus_1',
         providerChargeRef: 'ch_disputed',
+        isAddon: false,
         providerDisputeRef: 'dp_1',
         amountCents: 2900,
         currency: 'usd',
@@ -1880,7 +2032,7 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
   });
 
-  it('defers an add-on quantity decrease to period end with create_prorations', async () => {
+  it('applies an add-on quantity decrease without proration so no credit is issued', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         {
@@ -1899,9 +2051,10 @@ describe('discounts, add-ons, charges', () => {
       cancel_at_period_end: false,
       items: [{ id: 'si_a1', quantity: 2 }],
       metadata: { service: 'postmill', addon: 'storage' },
-      proration_behavior: 'create_prorations',
+      proration_behavior: 'none',
     });
     expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+    expect(mockStripe.invoices.createPreview).not.toHaveBeenCalled();
   });
 
   it('cancels an existing incomplete add-on and creates a fresh subscription with a non-replaying key', async () => {

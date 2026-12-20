@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { commitCanvas, disposeAllBuffers } from './raster-layers';
+import { commitCanvas, discardCommit, disposeAllBuffers } from './raster-layers';
 
 const canvasWithBlob = (blob: Blob | null) => ({
   toBlob: (callback: BlobCallback) => callback(blob),
@@ -57,5 +57,37 @@ describe('commitCanvas working assets', () => {
     const fetch = vi.fn().mockResolvedValue(uploadResponse(true, { id: 'working-file' }));
     const blob = new Blob(['paint'], { type: 'image/png' });
     await expect(commitCanvas(canvasWithBlob(blob), 'layer-1', fetch)).resolves.toBeNull();
+  });
+});
+
+describe('discardCommit', () => {
+  it('deletes the uploaded design asset and reports success', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+
+    await expect(
+      discardCommit({ src: '/uploads/working.png', fileId: 'working-file' }, fetch)
+    ).resolves.toBe(true);
+
+    expect(fetch).toHaveBeenCalledWith('/files/working-file', { method: 'DELETE' });
+  });
+
+  it('reports retention when cleanup is refused or the request fails', async () => {
+    const refused = vi.fn().mockResolvedValue(new Response(null, { status: 403 }));
+    const failed = vi.fn().mockRejectedValue(new Error('network down'));
+
+    await expect(
+      discardCommit({ src: '/uploads/working.png', fileId: 'working-file' }, refused)
+    ).resolves.toBe(false);
+    await expect(
+      discardCommit({ src: '/uploads/working.png', fileId: 'working-file' }, failed)
+    ).resolves.toBe(false);
+  });
+
+  it('skips the request when nothing was uploaded and reports an unknown file id', async () => {
+    const fetch = vi.fn();
+
+    await expect(discardCommit(null, fetch)).resolves.toBe(true);
+    await expect(discardCommit({ src: '/uploads/working.png' }, fetch)).resolves.toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

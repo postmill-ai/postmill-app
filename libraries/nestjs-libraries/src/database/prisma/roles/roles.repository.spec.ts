@@ -368,3 +368,88 @@ describe('RolesRepository.updateRole', () => {
     expect(createMany).not.toHaveBeenCalled();
   });
 });
+
+describe('RolesRepository.deleteRole', () => {
+  let appRoleModel: {
+    findFirst: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let userOrganizationModel: { count: ReturnType<typeof vi.fn> };
+  let txAppRole: {
+    findFirst: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let txUserOrganization: { count: ReturnType<typeof vi.fn> };
+  let transaction: ReturnType<typeof vi.fn>;
+  let repository: RolesRepository;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    appRoleModel = {
+      findFirst: vi.fn(),
+      deleteMany: vi.fn(),
+    };
+    userOrganizationModel = { count: vi.fn() };
+    txAppRole = {
+      findFirst: vi
+        .fn()
+        .mockResolvedValue({ id: 'r1', organizationId: 'o1', isSystem: false }),
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    txUserOrganization = { count: vi.fn().mockResolvedValue(0) };
+    transaction = vi.fn(async (callback: (tx: unknown) => unknown) =>
+      callback({
+        appRole: txAppRole,
+        userOrganization: txUserOrganization,
+        $executeRaw: vi.fn(async () => 1),
+        $queryRaw: vi.fn(async () => [{ pg_advisory_xact_lock: '' }]),
+      })
+    );
+
+    repository = new RolesRepository(
+      { model: { appRole: appRoleModel } } as never,
+      { model: { permission: {} } } as never,
+      { model: { appRolePermission: {} } } as never,
+      { model: { userOrganization: userOrganizationModel } } as never,
+      { model: { $transaction: transaction } } as never
+    );
+  });
+
+  it('returns null without deleting when the role does not resolve in the org', async () => {
+    txAppRole.findFirst.mockResolvedValue(null);
+
+    await expect(repository.deleteRole('o1', 'r1')).resolves.toBeNull();
+
+    expect(txUserOrganization.count).not.toHaveBeenCalled();
+    expect(txAppRole.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses with 409 and keeps the role when any membership references it', async () => {
+    txUserOrganization.count.mockResolvedValue(2);
+
+    await expect(repository.deleteRole('o1', 'r1')).rejects.toMatchObject({
+      status: 409,
+      message: 'Cannot delete a role that is assigned to 2 members. Reassign them to another role first.',
+    });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(txUserOrganization.count).toHaveBeenCalledWith({
+      where: { roleId: 'r1' },
+    });
+    expect(txAppRole.deleteMany).not.toHaveBeenCalled();
+    expect(appRoleModel.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deletes the role in the same transaction when no membership references it', async () => {
+    await expect(repository.deleteRole('o1', 'r1')).resolves.toEqual({ id: 'r1' });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(txUserOrganization.count).toHaveBeenCalledWith({
+      where: { roleId: 'r1' },
+    });
+    expect(txAppRole.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'r1', organizationId: 'o1', isSystem: false },
+    });
+    expect(appRoleModel.deleteMany).not.toHaveBeenCalled();
+  });
+});

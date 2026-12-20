@@ -809,7 +809,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         ...(token ? { pagination_token: token } : {}),
       });
 
-      allTweets.push(...tweets.data.data);
+      allTweets.push(...(tweets.data?.data ?? []));
       pages++;
 
       // meta.next_token is the authoritative signal that another timeline

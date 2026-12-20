@@ -6,6 +6,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationRepository } from './integration.repository';
 
 function makeRepository(prisma: any, transactionRepo?: any) {
@@ -335,6 +336,95 @@ describe('IntegrationRepository channel admission (integration)', () => {
           },
         })
       ).toBe(3);
+    } finally {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      await prisma.organization
+        .delete({ where: { id: organizationId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('stores fresh extension cookies and clears refreshNeeded for a flagged channel', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `channel-extension-refresh-org-${suffix}`;
+    const channelId = `channel-extension-refresh-${suffix}`;
+    const cookies = JSON.stringify({ auth_token: 'fresh-cookie' });
+    const encryptedCookies = AuthService.fixedEncryption(cookies);
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Extension refresh org' },
+      });
+      await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'STARTER',
+          totalChannels: 1,
+        },
+      });
+      await prisma.integration.create({
+        data: {
+          id: channelId,
+          internalId: channelId,
+          organizationId,
+          name: 'Skool',
+          providerIdentifier: 'skool',
+          type: 'social',
+          token: 'old-token',
+          disabled: false,
+          refreshNeeded: true,
+          customInstanceDetails: 'enc:stale-cookies',
+        },
+      });
+
+      // Extension re-auth omits the refresh-only target id so a flagged row
+      // takes the locked admission path that clears refreshNeeded.
+      await expect(
+        repository.createOrUpdateIntegration(
+          undefined,
+          false,
+          organizationId,
+          'Skool',
+          undefined,
+          'social',
+          channelId,
+          'skool',
+          'fresh-access-token',
+          '',
+          3600,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          encryptedCookies,
+          undefined,
+          undefined,
+          undefined,
+          undefined
+        )
+      ).resolves.toMatchObject({ id: channelId });
+
+      const repaired = await prisma.integration.findUniqueOrThrow({
+        where: { id: channelId },
+      });
+      expect(repaired.refreshNeeded).toBe(false);
+      expect(repaired.customInstanceDetails).toBe(encryptedCookies);
+      expect(AuthService.fixedDecryption(repaired.token)).toBe(
+        'fresh-access-token'
+      );
+      expect(
+        await prisma.integration.count({
+          where: {
+            organizationId,
+            deletedAt: null,
+            refreshNeeded: false,
+          },
+        })
+      ).toBe(1);
     } finally {
       delete process.env.STRIPE_PUBLISHABLE_KEY;
       await prisma.organization
