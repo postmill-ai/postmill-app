@@ -316,4 +316,42 @@ describe('Late smart-filter bakes', () => {
     expect(store.getState().history).toHaveLength(historyBefore + 1);
     expect(toasterShowMock).not.toHaveBeenCalled();
   });
+
+  it('propagates a page-1 smart-filter bake to linked formats', async () => {
+    rebakeMock.mockResolvedValue({ src: '/baked.png', fileId: 'baked-file' });
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'filter-linked', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: '/filter.png', qr,
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 256, height: 256 }
+    )).toBe(true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setSelectedIds(['filter-linked']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+
+    await act(async () => result.current.onFilter('blur'));
+    await waitFor(() =>
+      expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].src).toBe('/baked.png')
+    );
+
+    const primary = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const linked = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
+    expect(primary).toMatchObject({
+      src: '/baked.png',
+      fileId: 'baked-file',
+      qr,
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(linked.originId).toBe(primary.originId);
+    expect(linked).toMatchObject({
+      src: '/baked.png',
+      fileId: 'baked-file',
+      qr,
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
 });

@@ -400,4 +400,125 @@ describe('usePaintTools active-page painting', () => {
     expect(toasterShowMock).not.toHaveBeenCalled();
   });
 
+  it('propagates a page-1 paint stroke to linked formats', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'paint-linked', type: 'raster', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 400, height: 400 }
+    )).toBe(true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setSelectedIds(['paint-linked']);
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const historyBefore = store.getState().history.length;
+    commitMock.mockResolvedValueOnce({ src: '/painted.png', fileId: 'painted-file' });
+
+    await act(async () => {
+      await result.current.endPaint();
+    });
+
+    const primary = store.getState().doc.outputs[0].children[0];
+    const linked = store.getState().doc.outputs[1].children[0];
+    expect(primary).toMatchObject({ id: 'paint-linked', src: '/painted.png', fileId: 'painted-file' });
+    expect(linked.originId).toBe(primary.originId);
+    expect(linked).toMatchObject({ src: '/painted.png', fileId: 'painted-file' });
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates a page-1 mask stroke to linked formats', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'mask-linked', type: 'image', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false, src: '/owner.png',
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 400, height: 400 }
+    )).toBe(true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setSelectedIds(['mask-linked']);
+    store.getState().setMaskTarget('mask-linked');
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    commitMock.mockResolvedValueOnce({ src: '/mask.png', fileId: 'mask-file' });
+
+    await act(async () => {
+      await result.current.endPaint();
+    });
+
+    const primary = store.getState().doc.outputs[0].children[0];
+    const linked = store.getState().doc.outputs[1].children[0];
+    expect(primary).toMatchObject({
+      maskSrc: '/mask.png',
+      maskFileId: 'mask-file',
+      maskEnabled: true,
+    });
+    expect(linked).toMatchObject({
+      maskSrc: '/mask.png',
+      maskFileId: 'mask-file',
+      maskEnabled: true,
+    });
+  });
+
+  it('keeps a page-1 paint stroke local when edit format only is on', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'paint-local', type: 'raster', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 400, height: 400 }
+    )).toBe(true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setEditFormatOnly(true);
+    store.getState().setSelectedIds(['paint-local']);
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    commitMock.mockResolvedValueOnce({ src: '/painted.png', fileId: 'painted-file' });
+
+    await act(async () => {
+      await result.current.endPaint();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      src: '/painted.png',
+      fileId: 'painted-file',
+    });
+    expect(store.getState().doc.outputs[1].children[0].src).toBeUndefined();
+  });
+
+  it('leaves frozen linked formats untouched by a page-1 paint stroke', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'paint-frozen-linked', type: 'raster', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 400, height: 400 }
+    )).toBe(true);
+    store.getState().setOutputFrozen(1, true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setSelectedIds(['paint-frozen-linked']);
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    commitMock.mockResolvedValueOnce({ src: '/painted.png', fileId: 'painted-file' });
+
+    await act(async () => {
+      await result.current.endPaint();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      src: '/painted.png',
+      fileId: 'painted-file',
+    });
+    expect(store.getState().doc.outputs[1].children[0].src).toBeUndefined();
+  });
+
 });
