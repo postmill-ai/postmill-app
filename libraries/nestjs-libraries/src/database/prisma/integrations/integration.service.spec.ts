@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { IntegrationService } from './integration.service';
 import { IntegrationRepository } from './integration.repository';
 import { incompleteAnalytics } from '@postmill-ai/provider-kernel';
@@ -644,6 +645,24 @@ describe('IntegrationService.checkAnalytics', () => {
       service.checkAnalytics(org, 'i1', '30', false, false, { offsetDays: 30 })
     ).resolves.toEqual(rows);
     expect(analytics).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes once then records the failure when the provider keeps throwing RefreshTokenError', async () => {
+    const analytics = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' });
+    const { service } = build(analytics, refresh);
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      RefreshTokenError
+    );
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(analytics).toHaveBeenCalledTimes(2);
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
   });
 
   it('runs the analytics fetch on the channel VPN dispatcher', async () => {
