@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Ordner löschen und Inhalte zurück nach Kein Ordner verschieben?",
   "delete_folder_unfile_contents_all_files": "Ordner löschen und Inhalte nach Alle Dateien verschieben?",
   "delete_post_group_scope": "Dieser Beitrag ist für mehrere Kanäle geplant — beim Löschen wird er von allen entfernt. Bist du sicher?",
-  "delete_role_confirm": "Möchtest du diese Rolle wirklich löschen? Zugewiesene Mitglieder benötigen dann eine neue Rolle.",
+  "delete_role_confirm": "Möchtest du diese Rolle wirklich löschen? Du kannst nur Rollen löschen, denen keine Mitglieder zugewiesen sind.",
   "delete_session": "Sitzung löschen",
   "delete_session_confirm": "Diese Sitzung löschen?",
   "delete_share": "Freigabe löschen",

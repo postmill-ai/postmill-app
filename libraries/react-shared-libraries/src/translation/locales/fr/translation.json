@@ -7605,7 +7605,7 @@
   "delete_folder_unfile_contents": "Supprimer le dossier et renvoyer son contenu vers Aucun dossier ?",
   "delete_folder_unfile_contents_all_files": "Supprimer le dossier et déplacer son contenu vers Tous les fichiers ?",
   "delete_post_group_scope": "Cette publication est planifiée sur plusieurs canaux — la supprimer la retire de tous. Voulez-vous continuer ?",
-  "delete_role_confirm": "Voulez-vous vraiment supprimer ce rôle ? Les membres qui y sont associés devront recevoir un nouveau rôle.",
+  "delete_role_confirm": "Voulez-vous vraiment supprimer ce rôle ? Vous ne pouvez supprimer qu'un rôle auquel aucun membre n'est associé.",
   "delete_session": "Supprimer la session",
   "delete_session_confirm": "Supprimer cette session ?",
   "delete_share": "Supprimer le partage",

@@ -7730,7 +7730,7 @@
   "delete_folder_unfile_contents": "Usunąć folder i przenieść jego zawartość z powrotem do Brak folderu?",
   "delete_folder_unfile_contents_all_files": "Usunąć folder i przenieść zawartość do Wszystkich plików?",
   "delete_post_group_scope": "Ten post jest zaplanowany w wielu kanałach — usunięcie go spowoduje usunięcie go ze wszystkich. Czy na pewno?",
-  "delete_role_confirm": "Czy na pewno chcesz usunąć tę rolę? Przypisani do niej członkowie będą potrzebować nowej roli.",
+  "delete_role_confirm": "Czy na pewno chcesz usunąć tę rolę? Możesz usunąć tylko rolę, do której nie są przypisani żadni członkowie.",
   "delete_session": "Usuń sesję",
   "delete_session_confirm": "Usunąć tę sesję?",
   "delete_share": "Usuń udostępnianie",
