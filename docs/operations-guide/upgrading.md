@@ -240,8 +240,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261220000005_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
     Knowledge index jobs.
   - `20261220000010_file_storage_provider_backfill` backfills `File.storageProviderId` from the
-    closest ancestor folder's storage-provider mount; generated media rows are repaired on boot from
-    their stored URL by `BackfillService`.
+    closest ancestor folder's storage-provider mount. `BackfillService` then runs a one-time,
+    ledger-gated full repair of non-NULL provenance rows from their stored URL (rewriting only when
+    the path matches a different owner and does not also match the current provider's own prefix),
+    and reconciles NULL rows on every boot for organizations that own at least one non-LOCAL
+    `StorageProviderConfig`.
   - `20261220000006_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
     `0`).
   - `20261220000011_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index

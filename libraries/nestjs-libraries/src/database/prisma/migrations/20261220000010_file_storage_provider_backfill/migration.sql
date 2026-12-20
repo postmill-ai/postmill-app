@@ -7,9 +7,13 @@
 -- moment they were written, but release never rewrote that key when a file moved.
 -- A metadata override here therefore cannot distinguish "generated into a folder
 -- on another backend" (metadata is authoritative) from "moved after generation"
--- (metadata is stale), so it is NOT used. The app-level BackfillService step
--- repairs those rows from the stored URL (path), which is rewritten by every move
--- and is the only value that proves where the bytes live now.
+-- (metadata is stale), so it is NOT used. The app-level BackfillService runs a
+-- one-time, ledger-gated full repair of non-NULL provenance rows from the stored
+-- URL (path), which every move rewrites and is the only value that proves where
+-- the bytes live now; it rewrites a row only when the path matches a different
+-- owner and does not also match the current provider's own prefix. It also
+-- reconciles NULL provenance rows on every boot, limited to organizations that
+-- own at least one non-LOCAL StorageProviderConfig.
 WITH RECURSIVE ancestry AS (
   SELECT
     f."id" AS folder_id,
