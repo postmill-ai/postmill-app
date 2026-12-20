@@ -182,6 +182,8 @@ describe('organization portability across two deployments', () => {
         data: { organizationId: sourceOrg.id, name: 'Assets' },
       });
       sourceAsset = path.join(sourceStorage, 'present.png');
+      const sourcePoster = path.join(sourceStorage, 'source-poster.jpg');
+      const retainedSourceTiff = path.join(sourceStorage, 'retained-original.tif');
       const missingAsset = path.join(sourceStorage, 'missing.png');
       writeFileSync(sourceAsset, 'portable image bytes', { mode: 0o600 });
       const presentFile = await source.file.create({
@@ -194,7 +196,11 @@ describe('organization portability across two deployments', () => {
           type: 'video',
           thumbnail: 'https://source.example.test/thumbnail.jpg',
           thumbnailTimestamp: 1,
-          metadata: { mime: 'video/mp4' },
+          metadata: {
+            mime: 'video/mp4',
+            generatedPosterUrl: sourcePoster,
+            originalTiffPath: retainedSourceTiff,
+          },
         },
       });
       const missingFile = await source.file.create({
@@ -549,6 +555,20 @@ describe('organization portability across two deployments', () => {
       expect(importedFile.path.startsWith(destinationStorage)).toBe(true);
       expect(importedFile.thumbnail).toBeNull();
       expect(importedFile.thumbnailTimestamp).toBeNull();
+      // The generated poster and the retained source TIFF are not archived, so their foreign paths must not
+      // survive on the imported row or block cleanup of the source object.
+      expect(importedFile.metadata).toEqual({ mime: 'video/mp4' });
+      expect(
+        importedFile.storageIdentityKeys.some((key: string) =>
+          key.includes(sourcePoster) || key.includes(retainedSourceTiff),
+        ),
+      ).toBe(false);
+      await expect(
+        quotaFileRepository.findStorageReference({
+          identityKeys: [`path:${sourcePoster}`, `path:${retainedSourceTiff}`],
+          rawPaths: [sourcePoster, retainedSourceTiff],
+        }),
+      ).resolves.toBeNull();
       expect(readFileSync(importedFile.path, 'utf8')).toBe('portable image bytes');
       expect(inngest.send).toHaveBeenCalledWith(expect.objectContaining({
         name: 'media/video-thumbnail.generate',

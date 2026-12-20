@@ -8,6 +8,11 @@ import { TelemetryService } from '@postmill-ai/nestjs-libraries/ai/governance/te
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import {
+  ASSISTANT_NOT_INCLUDED_REPLY,
+  checkAssistantAccess,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 import {
   CommsConfirmationGate,
   PendingAction,
@@ -80,6 +85,7 @@ export class CommsAgentActivity {
     private _gate: CommsConfirmationGate,
     private _rolesService: RolesService,
     private _links: CommsLinkRepository,
+    private _subscriptionService: SubscriptionService,
   ) {}
 
   threadId(linkId: string, externalThreadKey: string): string {
@@ -103,6 +109,17 @@ export class CommsAgentActivity {
         `Comms agent reply refused for ${orgId}: user ${userId} is not an active member`,
       );
       return { text: ACCESS_REVOKED_REPLY, threadId };
+    }
+
+    // The chat-app agent is part of the paid AI-assistant entitlement, gated
+    // like web chat and MCP. Billing-off (self-host) still allows; hosted free
+    // or lapsed orgs get the fixed plan reply before any budget/AI work.
+    const assistantAccess = await checkAssistantAccess(this._subscriptionService, orgId);
+    if (!assistantAccess.allowed) {
+      this._logger.warn(
+        `Comms agent reply refused for ${orgId}: assistant not included in plan (${assistantAccess.reason})`,
+      );
+      return { text: ASSISTANT_NOT_INCLUDED_REPLY, threadId };
     }
 
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
@@ -205,6 +222,14 @@ export class CommsAgentActivity {
         `Comms confirmed action refused for ${orgId}: user ${userId} is not an active member`,
       );
       return { ok: false, error: 'your access to this workspace is no longer active' };
+    }
+
+    const assistantAccess = await checkAssistantAccess(this._subscriptionService, orgId);
+    if (!assistantAccess.allowed) {
+      this._logger.warn(
+        `Comms confirmed action refused for ${orgId}: assistant not included in plan (${assistantAccess.reason})`,
+      );
+      return { ok: false, error: ASSISTANT_NOT_INCLUDED_REPLY };
     }
 
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });

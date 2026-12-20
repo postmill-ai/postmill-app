@@ -7605,7 +7605,7 @@
   "delete_folder_unfile_contents": "Eliminare la cartella e spostare il contenuto di nuovo in Nessuna cartella?",
   "delete_folder_unfile_contents_all_files": "Eliminare la cartella e spostare i contenuti in Tutti i file?",
   "delete_post_group_scope": "Questo post è programmato su più canali — eliminarlo lo rimuove da tutti. Sei sicuro?",
-  "delete_role_confirm": "Sei sicuro di voler eliminare questo ruolo? I membri a esso assegnati avranno bisogno di un nuovo ruolo.",
+  "delete_role_confirm": "Sei sicuro di voler eliminare questo ruolo? Puoi eliminare solo un ruolo a cui non sono assegnati membri.",
   "delete_session": "Elimina sessione",
   "delete_session_confirm": "Eliminare questa sessione?",
   "delete_share": "Elimina condivisione",
@@ -7742,6 +7742,7 @@
   "designer_filter_wind": "Vento",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Impossibile applicare quel filtro",
+  "designer_layer_cleanup_failed": "Impossibile salvare il livello e eliminare la copia caricata. Resta archiviata.",
   "designer_fit_to_canvas": "Adatta alla tela",
   "designer_fit_to_frame": "Adatta alla cornice",
   "designer_fitted_to": "adattato a {{size}} px",
@@ -9142,5 +9143,11 @@
   "verify_email_address": "Verifica indirizzo email",
 "re_enable_member": "Riattiva membro",
   "re_enable_team_member_failed": "Impossibile riattivare il membro del team",
-  "team_member_reenabled": "Membro del team riattivato"
+  "team_member_reenabled": "Membro del team riattivato",
+  "billing_payment_failed_title": "Pagamento non riuscito",
+  "billing_payment_failed_grace": "Non siamo riusciti ad addebitare il tuo metodo di pagamento. Aggiornalo entro il {{date}} per mantenere il tuo piano.",
+  "billing_payment_failed_lapsed": "Non siamo riusciti ad addebitare il tuo metodo di pagamento. Aggiornalo per ripristinare il tuo piano.",
+  "billing_subscription_ended_title": "Abbonamento terminato",
+  "billing_subscription_ended_description": "Il tuo abbonamento è terminato. Aggiorna il metodo di pagamento o scegli un nuovo piano per continuare.",
+  "billing_update_payment_method": "Aggiorna metodo di pagamento"
 }

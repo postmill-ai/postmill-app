@@ -34,7 +34,7 @@ interface ChargeLookupCache {
   invoices: Map<string, Promise<Stripe.Invoice | null>>;
   invoiceOwnership: Map<string, Promise<boolean>>;
   invoiceObjectOwnership: WeakMap<object, Promise<boolean>>;
-  subscriptions: Map<string, Promise<boolean>>;
+  subscriptions: Map<string, Promise<Stripe.Subscription | null>>;
   invoicePayments: Map<string, Promise<any[]>>;
 }
 
@@ -257,17 +257,23 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       case 'charge.refunded': {
         const charge = event.data.object as Stripe.Charge;
-        if (!(await this._chargeIsOwned(charge, true))) {
+        const lookup = createChargeLookupCache();
+        if (!(await this._chargeIsOwned(charge, true, lookup))) {
           return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
         const customerRef = this._chargeCustomerId(charge);
         if (!customerRef) {
           break;
         }
+        const target = await this._chargeSubscriptionInfo(charge, lookup, true);
         events.push({
           type: 'payment.refunded',
           customerRef,
           ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          ...(target.providerSubscriptionRef
+            ? { providerSubscriptionRef: target.providerSubscriptionRef }
+            : {}),
+          isAddon: target.isAddon,
           amountCents: charge.amount_refunded,
           currency: charge.currency,
           fullRefund: charge.refunded === true,
@@ -288,17 +294,23 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           }
           throw err;
         }
-        if (!charge || !(await this._chargeIsOwned(charge, true))) {
+        const lookup = createChargeLookupCache();
+        if (!charge || !(await this._chargeIsOwned(charge, true, lookup))) {
           return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
         const customerRef = this._chargeCustomerId(charge);
         if (!customerRef) {
           break;
         }
+        const target = await this._chargeSubscriptionInfo(charge, lookup, true);
         events.push({
           type: 'payment.disputed',
           customerRef,
           ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          ...(target.providerSubscriptionRef
+            ? { providerSubscriptionRef: target.providerSubscriptionRef }
+            : {}),
+          isAddon: target.isAddon,
           ...(dispute.id ? { providerDisputeRef: dispute.id } : {}),
           amountCents: dispute.amount,
           currency: dispute.currency,
@@ -1177,12 +1189,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
-        // Charge an increase immediately so added capacity is paid up front;
-        // a reduction is credited on the next invoice (deferred to period end).
+        // Charge an increase immediately so added capacity is paid up front.
+        // A reduction takes effect without proration: no credit is issued for
+        // the unused time, so packs cannot be raised, consumed and lowered for
+        // a prorated refund on the next invoice (KAN-2795).
         ...(quantity > currentQuantity
           ? { proration_behavior: 'always_invoice' as const }
           : quantity < currentQuantity
-            ? { proration_behavior: 'create_prorations' as const }
+            ? { proration_behavior: 'none' as const }
             : {}),
       });
       return;
@@ -1254,6 +1268,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       quantities[type] = (quantities[type] || 0) + (sub.items.data[0]?.quantity ?? 1);
     }
     return quantities;
+  }
+
+  async listPastDueAddonTypes(customerRef: string): Promise<string[]> {
+    const addons = (await this._listSubscriptions(customerRef, { status: 'past_due' })).filter(
+      (s) => s.status === 'past_due' && s.metadata?.addon,
+    );
+    return [...new Set(addons.map((s) => s.metadata!.addon as string))];
   }
 
   // ---------------------------------------------------------------- charges
@@ -1429,14 +1450,75 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (typeof ref === 'object') {
       return ref.metadata?.service === SERVICE_TAG;
     }
-    return cached(cache.subscriptions, ref as string, async () => {
+    const subscription = await this._resolveSubscription(
+      ref as string,
+      cache,
+      propagateTransient,
+    );
+    return subscription?.metadata?.service === SERVICE_TAG;
+  }
+
+  private _resolveSubscription(
+    ref: string,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<Stripe.Subscription | null> {
+    return cached(cache.subscriptions, ref, async () => {
       try {
-        const subscription = await this.stripe.subscriptions.retrieve(ref as string);
-        return subscription.metadata?.service === SERVICE_TAG;
+        return await this.stripe.subscriptions.retrieve(ref);
       } catch (err) {
-        return this._ownershipLookupFallback(err, false, propagateTransient);
+        return this._ownershipLookupFallback(err, null, propagateTransient);
       }
     });
+  }
+
+  /**
+   * Resolve the vendor subscription a charge paid for and whether it is an
+   * add-on. Refunds/disputes must only revoke the live base subscription: a
+   * charge can belong to a cancelled duplicate checkout, an add-on invoice, or
+   * a subscription the customer has since replaced (`Charge.invoice` is absent
+   * in current API versions, so the invoice is resolved through the payment
+   * intent when needed).
+   */
+  private async _chargeSubscriptionInfo(
+    charge: Stripe.Charge,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<{ providerSubscriptionRef?: string; isAddon: boolean }> {
+    const directInvoice = await this._resolveInvoice(
+      (charge as any).invoice,
+      cache,
+      propagateTransient,
+    );
+    const paymentIntentId = this._chargePaymentIntentId(charge);
+    const invoice =
+      directInvoice ??
+      (paymentIntentId
+        ? await this._invoiceForPaymentIntent(paymentIntentId, cache, propagateTransient)
+        : null);
+    if (!invoice) {
+      return { isAddon: false };
+    }
+    const details = (invoice as any).parent?.subscription_details;
+    const ref = details?.subscription ?? (invoice as any).subscription;
+    if (!ref) {
+      return { isAddon: false };
+    }
+    if (typeof ref === 'object') {
+      const subscription = ref as Stripe.Subscription;
+      const id = typeof subscription.id === 'string' ? subscription.id : undefined;
+      if (!id) {
+        return { isAddon: false };
+      }
+      const metadata = subscription.metadata ?? details?.metadata;
+      return { providerSubscriptionRef: id, isAddon: !!metadata?.addon };
+    }
+    if (typeof ref !== 'string') {
+      return { isAddon: false };
+    }
+    const subscription = await this._resolveSubscription(ref, cache, propagateTransient);
+    const metadata = subscription?.metadata ?? details?.metadata;
+    return { providerSubscriptionRef: ref, isAddon: !!metadata?.addon };
   }
 
   private _listInvoicePayments(

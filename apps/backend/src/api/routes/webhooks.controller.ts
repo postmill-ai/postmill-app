@@ -51,7 +51,6 @@ export class WebhookController {
   }
 
   @Post('/test-ping/:id')
-  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
   @RequirePermission('webhooks', 'create')
   async testPing(
     @GetOrgFromRequest() org: Organization,

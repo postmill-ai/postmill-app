@@ -5017,6 +5017,62 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(replyRepository.upsertComment).not.toHaveBeenCalled();
   });
 
+  it('keeps a transient Bluesky login rate limit from disconnecting the channel', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new SocialRateLimitError(
+        'bluesky',
+        429,
+        'Bluesky is rate-limiting requests',
+      ),
+    );
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'bluesky-login-rate-limit',
+      ),
+    ).rejects.toBeInstanceOf(SocialRateLimitError);
+
+    expect(replyRefresh).not.toHaveBeenCalled();
+    expect(replyIntegrationService.disconnectChannel).not.toHaveBeenCalled();
+    expect(mockRedisDel).toHaveBeenCalledWith(
+      'idem:org-1:bluesky-login-rate-limit',
+    );
+  });
+
+  it('keeps a lost Bluesky login response ambiguous without disconnecting the channel', async () => {
+    const ambiguous = new SocialCommentAmbiguousError(
+      'bluesky',
+      'Bluesky did not confirm whether the reply was posted. Check the comment on Bluesky before trying again.',
+    );
+    replyProvider.replyToComment.mockRejectedValueOnce(ambiguous);
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'bluesky-login-lost',
+      ),
+    ).rejects.toBe(ambiguous);
+
+    expect(replyRefresh).not.toHaveBeenCalled();
+    expect(replyIntegrationService.disconnectChannel).not.toHaveBeenCalled();
+    expect(mockRedisDel).not.toHaveBeenCalledWith(
+      'idem:org-1:bluesky-login-lost',
+    );
+  });
+
   it.each([
     [
       'reddit',
@@ -5063,6 +5119,42 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
           '{}',
           '{}',
           'Hashnode rejected the reply: Comment not found',
+          400,
+        ),
+    ],
+    [
+      'x',
+      'X rejected the reply: You are not allowed to create a Tweet with duplicate content',
+      () =>
+        new BadBody(
+          'x',
+          '{}',
+          '{}',
+          'X rejected the reply: You are not allowed to create a Tweet with duplicate content',
+          403,
+        ),
+    ],
+    [
+      'bluesky',
+      'Bluesky rejected the reply: Parent not found',
+      () =>
+        new BadBody(
+          'bluesky',
+          '{}',
+          '{}',
+          'Bluesky rejected the reply: Parent not found',
+          403,
+        ),
+    ],
+    [
+      'bluesky-credentials',
+      'Bluesky channel has no stored credentials — reconnect the channel',
+      () =>
+        new BadBody(
+          'bluesky',
+          '{}',
+          '{}',
+          'Bluesky channel has no stored credentials — reconnect the channel',
           400,
         ),
     ],

@@ -922,6 +922,59 @@ describe('NoAuthIntegrationsController — extension cookie refresh', () => {
       verifyJWT.mockRestore();
     }
   });
+
+  it('re-authorizes a refreshNeeded channel without the refresh-only id', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const controller = build(provider);
+    getIntegrationById.mockResolvedValue({
+      ...integration,
+      refreshNeeded: true,
+    });
+    const verifyJWT = vi
+      .spyOn(AuthService, 'verifyJWT')
+      .mockReturnValue({
+        integrationId: integration.id,
+        organizationId: integration.organizationId,
+        internalId: integration.internalId,
+        provider: integration.providerIdentifier,
+      } as any);
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(refreshBody)
+      ).resolves.toEqual({ success: true });
+
+      // Omit the refresh-only target id so the repository clears refreshNeeded
+      // through the locked admission path instead of no-oping on a miss.
+      expect(createOrUpdateIntegration.mock.calls[0][19]).toBeUndefined();
+      const cookies = Buffer.from(refreshBody.cookies, 'base64').toString();
+      expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(`enc:${cookies}`);
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('answers success false when the write matches no row', async () => {
+    createOrUpdateIntegration.mockResolvedValue(null);
+    const provider = makeProvider({ isChromeExtension: true });
+    const controller = build(provider);
+    const verifyJWT = vi
+      .spyOn(AuthService, 'verifyJWT')
+      .mockReturnValue({
+        integrationId: integration.id,
+        organizationId: integration.organizationId,
+        internalId: integration.internalId,
+        provider: integration.providerIdentifier,
+      } as any);
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(refreshBody)
+      ).resolves.toEqual({ success: false });
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
 });
 
 describe('NoAuthIntegrationsController channel egress', () => {

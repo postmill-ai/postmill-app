@@ -161,4 +161,22 @@ describe('BudgetService pricing with real @reaatech/agent-budget-pricing 0.2.0',
       data: expect.objectContaining({ costUsd: 0.02 }),
     });
   });
+
+  it('prices an admission lease with the real model rate and returns null for an unlisted model (KAN-2820)', async () => {
+    const lease = await service.estimateCost({
+      provider: 'anthropic',
+      model: 'claude-opus-4-1',
+      inputTokens: 1000,
+      outputTokens: 1000,
+    });
+    expect(lease).toBeCloseTo(0.09);
+
+    const unlisted = await service.estimateCost({
+      provider: 'anthropic',
+      model: 'model-not-in-table',
+      inputTokens: 1000,
+      outputTokens: 1000,
+    });
+    expect(unlisted).toBeNull();
+  });
 });

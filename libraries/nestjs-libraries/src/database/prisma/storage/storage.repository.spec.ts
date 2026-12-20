@@ -336,7 +336,7 @@ describe('StorageRepository', () => {
         where: { id: 'prov-1', organizationId: 'org-1' },
       });
       const keys = mockModel.file.update.mock.calls[0][0].data.storageIdentityKeys;
-      expect(keys).toContain('storage-identity:v4');
+      expect(keys).toContain('storage-identity:v5');
       expect(keys).toContain(
         'flat:provider:prov-1|file.png'
       );
