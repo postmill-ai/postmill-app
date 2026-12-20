@@ -46,21 +46,32 @@ active plan`. Before setting the first payment-provider key (KAN-2334 step 6), g
 Rick decides on to the existing organizations:
 
 ```bash
-# Dry run — review the organizations and count, no writes:
-DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER>
-# Apply the exact same tier:
-DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --apply
+# Dry run — review the organizations, skips, over-limit orgs and count, no writes:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --created-before <ISO-8601 timestamp>
+# Apply the exact same tier and cutoff:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --created-before <ISO-8601 timestamp> --apply
 ```
 
-`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) is required; there is deliberately no default because
-the plan for existing organizations is a product decision, not something the tool guesses. The
-backfill mirrors `SubscriptionService.addSubscription`: it inserts a `manual`-provider MONTHLY
-subscription with the tier's channel cap and binds the org to `manual:<orgId>` (clearing
-`isTrailing`/`allowTrial`) in one transaction per organization. It selects only organizations with
-no `Subscription` row at all, so it is idempotent (a re-run reports 0 planned) and never overwrites a
-paid, lifetime or soft-deleted row; an insert that loses a race to a concurrent subscription is
-reported skipped without touching the org binding. `--json` prints the machine-readable report.
-Do not set a payment-provider key until the dry-run count of organizations without a row is zero.
+`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) and `--created-before` (an ISO-8601 date/time) are
+both required; there is deliberately no default because the plan for existing organizations is a
+product decision, not something the tool guesses, and the cutoff must be chosen at or before billing
+is enabled. The backfill mirrors `SubscriptionService.addSubscription`: it inserts a
+`manual`-provider MONTHLY subscription with the tier's channel cap and binds the org to
+`manual:<orgId>` (clearing `isTrailing`/`allowTrial`) in one transaction per organization. It selects
+only organizations with no `Subscription` row at all, `paymentId: null` (never touched billing), and
+created strictly before the cutoff. Organizations with a `paymentId` (cancelled customers, open
+checkouts, prior billing identities — KAN-2798) and organizations created at or after the cutoff are
+skipped and listed in the report, never granted a free plan or rebound; the report lists them in
+both dry-run and apply modes. An insert that loses a race to a concurrent subscription is reported
+skipped without touching the org binding, and an organization whose `paymentId` is bound after the
+selection snapshot fails a conditional (`paymentId: null`) update inside the transaction, rolling
+back the subscription insert and keeping the vendor customer binding. The dry run also lists organizations whose enabled
+channels or enabled members exceed the granted tier limits (their first billing event will prune
+them). `--json` prints the machine-readable report. Do not set a payment-provider key until the
+dry-run planned count is zero (only skipped organizations may remain). Run the tool once with a
+cutoff before billing is enabled; a re-run with the same cutoff skips organizations already granted
+(they now have a `Subscription` row) and changes nothing, but it is not a way to grant plans after
+billing is on.
 
 The publish worker enforces the same liveness rule as every other billing gate (`isSubscriptionLive`,
 not merely “a row exists”): a soft-deleted row, a lapsed dunning grace window, or a row more than 24 h
