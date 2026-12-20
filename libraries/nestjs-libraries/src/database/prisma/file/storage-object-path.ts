@@ -37,23 +37,22 @@ function normalizePathSegments(
   allowTrailingSlash: boolean,
   resolveDotSegments: boolean,
 ): { segments: string[]; trailingSlash: boolean } | null {
-  if (rawPath.startsWith('//')) {
-    return null;
-  }
-
   const trailingSlash = rawPath.endsWith('/');
-  if (trailingSlash && !allowTrailingSlash) {
-    return null;
-  }
-
   let body = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+  // Adapters treat repeated separators and a trailing slash as equivalent to
+  // the collapsed path (WHATWG/R2 basename extraction, posix path.normalize),
+  // so collapse empty segments instead of declaring the stored row
+  // uncanonicalizable. Keep the resolved prefix shape via allowTrailingSlash.
   if (trailingSlash) {
-    body = body.slice(0, -1);
+    body = body.replace(/\/+$/, '');
   }
   const rawSegments = body === '' ? [] : body.split('/');
 
   const segments: string[] = [];
   for (const rawSegment of rawSegments) {
+    if (rawSegment === '') {
+      continue;
+    }
     let decoded: string;
     try {
       decoded = decodeURIComponent(rawSegment);
@@ -89,7 +88,7 @@ function normalizePathSegments(
     segments.push(encodeStoragePathSegment(decoded));
   }
 
-  return { segments, trailingSlash };
+  return { segments, trailingSlash: allowTrailingSlash && trailingSlash };
 }
 
 function canonicalizeStorageObjectPathInternal(
@@ -440,11 +439,18 @@ export interface StoredStorageObjectIdentityOptions {
   flatKey?: boolean;
   /**
    * True when the owning config metadata or secondary owner could not be
-   * resolved. Persist only the global unresolved guard (without the v4 schema
+   * resolved. Persist only the global unresolved guard (without the v5 schema
    * marker) so cleanup fails closed and boot reconciliation retries the row
    * instead of accepting weaker provider/path-only scopes.
    */
   unresolved?: boolean;
+  /**
+   * Canonical directory prefixes for objects owned by the organization. A
+   * secondary thumbnail or generated-poster URL outside every prefix is an
+   * external reference, not a storage object, so it contributes no identity
+   * key and cannot trip the unresolved guard.
+   */
+  storagePrefixes?: readonly string[];
 }
 
 export interface StoredStorageIdentityOptions extends StoredStorageObjectIdentityOptions {
@@ -788,22 +794,23 @@ export function unresolvedStorageIdentityKey(): string {
 
 /**
  * Version marker persisted inside every current File.storageIdentityKeys array.
- * v4 scopes flat-key identities to the concrete bucket (not only the endpoint
- * origin) and scopes each secondary object (thumbnail/poster) to its own
- * owning provider config, in addition to dropping the unscoped basename and
- * every-suffix keys (KAN-2486). Rows without it (including v2/v3 rows with
- * unscoped or origin-only keys written by an older replica during a rolling
- * deploy) fail cleanup closed and the boot reconciliation rewrites them with
- * their complete v4 identities before relying on the GIN index.
+ * v5 extends the v4 scoped identity format (flat-key identities scoped to the
+ * concrete bucket, each secondary object scoped to its own owning provider
+ * config, with no unscoped basename or every-suffix keys; KAN-2486) by
+ * persisting the retained legacy-TIFF identity from metadata.originalTiffPath
+ * (KAN-2822). Rows without it (including v2/v3/v4 rows written by an older
+ * replica during a rolling deploy) fail cleanup closed and the boot
+ * reconciliation rewrites them with their complete v5 identities before
+ * relying on the GIN index.
  */
-export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v4';
+export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v5';
 
 /**
- * Identity keys persisted on each File row for its path, thumbnail and
- * metadata.generatedPosterUrl, plus the schema marker used to detect stale
- * rows. Computed from the stored strings at write time (and backfilled for
- * existing rows) so the refusal-cleanup reference guard is a bounded indexed
- * lookup instead of a scan over every File row.
+ * Identity keys persisted on each File row for its path, thumbnail,
+ * metadata.generatedPosterUrl and metadata.originalTiffPath, plus the schema
+ * marker used to detect stale rows. Computed from the stored strings at write
+ * time (and backfilled for existing rows) so the refusal-cleanup reference
+ * guard is a bounded indexed lookup instead of a scan over every File row.
  */
 export function generatedPosterUrlFromMetadata(
   metadata: unknown,
@@ -812,6 +819,22 @@ export function generatedPosterUrlFromMetadata(
     return null;
   }
   const value = (metadata as Record<string, unknown>).generatedPosterUrl;
+  return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * Legacy TIFF bytes retained after the boot backfill converted a row to PNG
+ * (KAN-2744 / KAN-2822). The original object stays owned by the row so file
+ * delete, retention purge, organization erasure and the storage-reference
+ * guard all keep tracking it.
+ */
+export function originalTiffPathFromMetadata(
+  metadata: unknown,
+): string | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return null;
+  }
+  const value = (metadata as Record<string, unknown>).originalTiffPath;
   return typeof value === 'string' && value ? value : null;
 }
 
@@ -838,6 +861,10 @@ function objectIdentityOptionsFor(
     flatKey: entry.flatKey !== undefined ? entry.flatKey : options.flatKey,
     unresolved:
       entry.unresolved !== undefined ? entry.unresolved : options.unresolved,
+    storagePrefixes:
+      entry.storagePrefixes !== undefined
+        ? entry.storagePrefixes
+        : options.storagePrefixes,
   };
 }
 
@@ -878,22 +905,70 @@ export function storedStorageIdentityKeys(
   return [...keys];
 }
 
+function secondaryPathIsExternalReference(
+  rawPath: string,
+  canonicalPrefixes: readonly string[],
+): boolean {
+  if (!canonicalPrefixes.length) return false;
+  const trimmed = rawPath.trim();
+  if (!HTTP_URL.test(trimmed)) return false;
+  const canonical = canonicalizeStoredStorageObjectPath(rawPath);
+  if (canonical) {
+    return !canonicalPrefixes.some(
+      (prefix) =>
+        canonical.startsWith(prefix) && canonical.length > prefix.length,
+    );
+  }
+  // A malformed URL still fails closed as unresolved when its origin belongs
+  // to one of the organization's configured storage prefixes. An unrelated
+  // external origin is not a storage object at all.
+  try {
+    const origin = new URL(trimmed).origin;
+    return !canonicalPrefixes.some((prefix) => {
+      if (!HTTP_URL.test(prefix)) return false;
+      try {
+        return new URL(prefix).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 export function storedFileStorageIdentityKeys(
   orgId: string,
   path: string | null | undefined,
   thumbnail?: string | null,
   generatedPosterUrl?: string | null,
   options: StoredStorageIdentityOptions = {},
+  originalTiffPath?: string | null,
 ): string[] {
   if (options.unresolved) {
     return [unresolvedStorageIdentityKey()];
   }
+  const canonicalPrefixes = (options.storagePrefixes ?? [])
+    .map((prefix) => canonicalizeStoragePrefix(prefix))
+    .filter((prefix): prefix is string => !!prefix);
   const keys = new Set<string>([STORAGE_IDENTITY_KEYS_SCHEMA_KEY]);
-  for (const candidate of [path, thumbnail, generatedPosterUrl]) {
+  const candidates: Array<{ value: string | null | undefined; secondary: boolean }> = [
+    { value: path, secondary: false },
+    { value: thumbnail, secondary: true },
+    { value: generatedPosterUrl, secondary: true },
+    { value: originalTiffPath, secondary: true },
+  ];
+  for (const { value: candidate, secondary } of candidates) {
     if (!candidate) continue;
     const objectOptions = objectIdentityOptionsFor(options, candidate);
     if (objectOptions.unresolved) {
       return [unresolvedStorageIdentityKey()];
+    }
+    if (
+      secondary &&
+      secondaryPathIsExternalReference(candidate, canonicalPrefixes)
+    ) {
+      continue;
     }
     for (const key of storedStorageIdentityKeys(
       orgId,

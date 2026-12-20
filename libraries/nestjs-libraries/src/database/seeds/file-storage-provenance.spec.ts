@@ -60,6 +60,42 @@ describe('createStorageProvenanceResolver — KAN-1171 migration fixtures', () =
     expect(resolve('org-1', '/uploads/org-1/key.png')).toBeNull();
     expect(resolve('org-1', 'https://platform-bucket.example.com/key.png')).toBeNull();
     expect(resolve('org-1', 'https://cdn.r2.example.com/key.png')).toBe('r2-1');
+
+    // LOCAL is a distinct backend under an S3 platform base: its own /uploads
+    // paths still match the LOCAL config id for the repair's ambiguity guard.
+    expect(
+      resolve.matchesProvider(
+        'org-1',
+        'https://app.example.com/uploads/org-1/key.png',
+        'local-1',
+      ),
+    ).toBe(true);
+    expect(
+      resolve.matchesProvider('org-1', '/uploads/org-1/key.png', 'local-1'),
+    ).toBe(true);
+    expect(
+      resolve.matchesProvider(
+        'org-1',
+        'https://platform-bucket.example.com/key.png',
+        'local-1',
+      ),
+    ).toBe(false);
+    expect(
+      resolve.matchesProvider('org-1', 'https://cdn.r2.example.com/key.png', 'local-1'),
+    ).toBe(false);
+  });
+
+  it('does not match a LOCAL config under a local-disk platform base, which normalizes to NULL', () => {
+    const resolve = createStorageProvenanceResolver(
+      [r2, local],
+      { provider: 'local' },
+      frontend,
+    );
+    const path = 'https://app.example.com/uploads/org-1/key.png';
+
+    expect(resolve('org-1', path)).toBeNull();
+    expect(resolve.matchesProvider('org-1', path, 'local-1')).toBe(false);
+    expect(resolve.matchesProvider('org-1', path, null)).toBe(true);
   });
 
   it('leaves an unmatched path for the caller to keep the folder-derived value', () => {
@@ -334,5 +370,31 @@ describe('createStorageProvenanceResolver — custom-endpoint S3 path-style fixt
         'https://account.r2.cloudflarestorage.com/byo-bucket/key.png',
       ),
     ).toBeUndefined();
+  });
+
+  it('reports when a path also matches the current provider prefix despite a longer nested prefix', () => {
+    const nested = {
+      ...r2,
+      id: 'nested-1',
+      publicUrl: 'https://cdn.r2.example.com/nested',
+    };
+    const resolve = createStorageProvenanceResolver(
+      [r2, nested],
+      { provider: 'local' },
+      frontend,
+    );
+    const path = 'https://cdn.r2.example.com/nested/key.png';
+
+    expect(resolve('org-1', path)).toBe('nested-1');
+    expect(resolve.matchesProvider('org-1', path, 'r2-1')).toBe(true);
+    expect(resolve.matchesProvider('org-1', path, 'nested-1')).toBe(true);
+    expect(resolve.matchesProvider('org-1', path, null)).toBe(false);
+    expect(
+      resolve.matchesProvider(
+        'org-1',
+        'https://app.example.com/uploads/org-1/key.png',
+        null,
+      ),
+    ).toBe(true);
   });
 });

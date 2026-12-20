@@ -2,12 +2,13 @@ import {
   PrismaRepository,
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import {
   assertAnotherEnabledOwnerRemains,
   getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 
 @Injectable()
 export class RolesRepository {
@@ -152,16 +153,36 @@ export class RolesRepository {
   }
 
   async deleteRole(orgId: string, roleId: string) {
-    const role = await this._appRole.model.appRole.findFirst({
-      where: { id: roleId, organizationId: orgId, isSystem: false },
-    });
-    if (!role) return null;
+    return this._transaction.model.$transaction(async (tx) => {
+      // Membership admission and role assignment take these locks; hold both
+      // while checking references and deleting so a member cannot be assigned
+      // to the role between the check and the delete (the FK is ON DELETE SET
+      // NULL, which would silently strip the member's role).
+      await lockOrganizationForMembership(tx, orgId);
+      await lockOwnerMembershipChanges(tx, orgId);
 
-    const { count } = await this._appRole.model.appRole.deleteMany({
-      where: { id: roleId, organizationId: orgId, isSystem: false },
+      const role = await tx.appRole.findFirst({
+        where: { id: roleId, organizationId: orgId, isSystem: false },
+      });
+      if (!role) return null;
+
+      const memberCount = await tx.userOrganization.count({
+        where: { roleId },
+      });
+      if (memberCount > 0) {
+        throw new ConflictException(
+          `Cannot delete a role that is assigned to ${memberCount} member${
+            memberCount === 1 ? '' : 's'
+          }. Reassign them to another role first.`,
+        );
+      }
+
+      const { count } = await tx.appRole.deleteMany({
+        where: { id: roleId, organizationId: orgId, isSystem: false },
+      });
+      if (count === 0) return null;
+      return { id: roleId };
     });
-    if (count === 0) return null;
-    return { id: roleId };
   }
 
   getMemberEffectivePermissions(orgId: string, userId: string) {

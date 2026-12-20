@@ -92,61 +92,107 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const query = (extra: Record<string, any> = {}) =>
     ({ startDate: 'x', endDate: 'y', ...extra }) as any;
 
-  it('caps the default response at the hard max and returns a keyset cursor', async () => {
+  it('caps the default response at the hard max and returns numeric cursor plus additive nextCursor', async () => {
     const { ctrl, all } = make(250);
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toHaveLength(100);
-    expect(typeof res.cursor).toBe('string');
-    expect(decodePublicPostsCursor(res.cursor)).toEqual({
+    expect(res.cursor).toBe(100);
+    expect(typeof res.nextCursor).toBe('string');
+    expect(decodePublicPostsCursor(res.nextCursor)).toEqual({
       publishDateMs: all[99].publishDate.getTime(),
       id: all[99].id,
     });
   });
 
-  it('returns a next cursor when paging is explicitly requested', async () => {
+  it('returns both cursors when paging is explicitly requested', async () => {
     const { ctrl } = make(250);
     const res = await ctrl.getPosts(org, query({ limit: 100 }));
     expect(res.posts).toHaveLength(100);
-    expect(typeof res.cursor).toBe('string');
+    expect(res.cursor).toBe(100);
+    expect(typeof res.nextCursor).toBe('string');
   });
 
-  it('returns only the requested page when the repository supplies one lookahead row', async () => {
+  it('advances the numeric cursor for legacy numeric cursor requests', async () => {
     const { ctrl, all, postsService } = make(51);
-    const cursor = encodePublicPostsCursor(all[5]);
-    const pageQuery = query({ limit: 50, cursor });
+    const pageQuery = query({ limit: 50, cursor: 5 });
 
     const res = await ctrl.getPosts(org, pageQuery);
 
     expect(res.posts).toHaveLength(50);
-    expect(res.cursor).toBe(encodePublicPostsCursor(all[49]));
+    expect(res.cursor).toBe(55);
+    expect(res.nextCursor).toBe(encodePublicPostsCursor(all[49]));
     expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, {
       complete: true,
     });
   });
 
-  it('nulls the cursor on the last page', async () => {
+  it('accepts the additive nextCursor keyset cursor on input', async () => {
+    const { ctrl, all, postsService } = make(51);
+    const nextCursor = encodePublicPostsCursor(all[5]);
+    const pageQuery = query({ limit: 50, nextCursor });
+
+    const res = await ctrl.getPosts(org, pageQuery);
+
+    expect(res.posts).toHaveLength(50);
+    expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBe(encodePublicPostsCursor(all[49]));
+    expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, {
+      complete: true,
+    });
+  });
+
+  it('leaves cursor null on a later nextCursor page even with limit 100', async () => {
+    const { ctrl, all, postsService } = make(350);
+    postsService.getPosts.mockResolvedValue(all.slice(100, 201));
+    const nextCursor = encodePublicPostsCursor(all[99]);
+
+    const res = await ctrl.getPosts(org, query({ limit: 100, nextCursor }));
+
+    expect(res.posts).toHaveLength(100);
+    expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBe(encodePublicPostsCursor(all[199]));
+  });
+
+  it('leaves cursor null when both cursor and nextCursor are supplied', async () => {
+    const { ctrl, all } = make(51);
+    const nextCursor = encodePublicPostsCursor(all[5]);
+
+    const res = await ctrl.getPosts(
+      org,
+      query({ limit: 50, cursor: 5, nextCursor })
+    );
+
+    expect(res.posts).toHaveLength(50);
+    expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBe(encodePublicPostsCursor(all[49]));
+  });
+
+  it('nulls both cursors on the last page', async () => {
     const { ctrl } = make(50);
     const res = await ctrl.getPosts(org, query({ limit: 50 }));
     expect(res.posts).toHaveLength(50);
     expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBeNull();
   });
 
-  it('always returns the paged { posts, cursor } shape, even with no paging params', async () => {
+  it('always returns the paged { posts, cursor, nextCursor } shape, even with no paging params', async () => {
     const { ctrl, all } = make(12);
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
     expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBeNull();
   });
 
-  it('forwards the keyset cursor through the complete-window repository path', async () => {
+  it('forwards the additive nextCursor keyset cursor through the complete-window repository path', async () => {
     const { ctrl, all, postsService } = make(101);
-    const cursor = encodePublicPostsCursor(all[0]);
-    const pageQuery = query({ limit: 100, cursor });
+    const nextCursor = encodePublicPostsCursor(all[0]);
+    const pageQuery = query({ limit: 100, nextCursor });
 
     const res = await ctrl.getPosts(org, pageQuery);
 
     expect(res.posts).toEqual(all.slice(0, 100));
-    expect(res.cursor).toBe(encodePublicPostsCursor(all[99]));
+    expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBe(encodePublicPostsCursor(all[99]));
     expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
   });
 
@@ -193,6 +239,7 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
       { id: 'post-1', integration: { id: 'int-1' } },
     ]);
     expect(res.cursor).toBeNull();
+    expect(res.nextCursor).toBeNull();
   });
 });
 
@@ -253,6 +300,9 @@ describe('PublicIntegrationsController.changePostStatus — imported post guard'
       {} as any,
     );
     const startWorkflow = vi.spyOn(postsService, 'startWorkflow').mockResolvedValue(undefined);
+    const permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
     const ctrl = new PublicIntegrationsController(
       {} as any,
       postsService,
@@ -263,12 +313,116 @@ describe('PublicIntegrationsController.changePostStatus — imported post guard'
       {} as any,
       {} as any,
       {} as any,
+      permissionsService as any,
     );
 
     await expect(
       ctrl.changePostStatus({ id: 'org-1' } as any, 'imported-1', { status: 'schedule' }),
     ).rejects.toMatchObject({ status: 400, message: 'Imported posts are read-only' });
     expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('PublicIntegrationsController.changePostStatus — KAN-2754 public scheduling', () => {
+  const make = (post: any) => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue(post),
+      getPostsByGroup: vi.fn().mockResolvedValue([]),
+      changePostStatus: vi.fn().mockResolvedValue(1),
+    };
+    const postsService = new PostsService(
+      postRepository as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const startWorkflow = vi
+      .spyOn(postsService, 'startWorkflow')
+      .mockResolvedValue(undefined);
+    const validatePosts = vi
+      .spyOn(postsService, 'validatePosts')
+      .mockResolvedValue([]);
+    const permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
+    const ctrl = new PublicIntegrationsController(
+      {} as any,
+      postsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      permissionsService as any,
+    );
+    return { ctrl, postRepository, startWorkflow, validatePosts };
+  };
+
+  it('re-queues a failed ERROR post whose publishDate has passed', async () => {
+    const { ctrl, postRepository, startWorkflow, validatePosts } = make({
+      id: 'failed-1',
+      state: 'ERROR',
+      publishDate: new Date('2020-01-01T00:00:00.000Z'),
+      integration: {
+        id: 'int-1',
+        providerIdentifier: 'youtube',
+        providerVersion: 'v1',
+      },
+    });
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'failed-1', {
+        status: 'schedule',
+      })
+    ).resolves.toEqual({ id: 'failed-1', state: 'QUEUE' });
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'failed-1',
+      'QUEUE',
+      'org-1'
+    );
+    expect(validatePosts).not.toHaveBeenCalled();
+    expect(startWorkflow).toHaveBeenCalledWith(
+      'youtube',
+      'failed-1',
+      'org-1',
+      'QUEUE',
+      'v1'
+    );
+  });
+
+  it('still returns 400 for a DRAFT with a past publishDate', async () => {
+    const { ctrl, postRepository, startWorkflow } = make({
+      id: 'draft-1',
+      state: 'DRAFT',
+      publishDate: new Date('2020-01-01T00:00:00.000Z'),
+      integration: { id: 'int-1', providerIdentifier: 'youtube' },
+    });
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'draft-1', {
+        status: 'schedule',
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Cannot schedule a post in the past. Choose a future date before scheduling.',
+    });
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
     expect(startWorkflow).not.toHaveBeenCalled();
   });
 });
@@ -461,6 +615,7 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       {}, // storageService
       {}, // aiDefaults
       {}, // aiMediaService
+      {}, // permissionsService
       { resolve: vi.fn().mockResolvedValue(undefined) } // channelEgressService
     );
 
@@ -612,6 +767,7 @@ describe('PublicIntegrationsController.integration-trigger — channel VPN egres
       {}, // storageService
       {}, // aiDefaults
       {}, // aiMediaService
+      {}, // permissionsService
       channelEgressService
     );
     return { ctrl, seen: () => seen, channelEgressService };
@@ -1204,6 +1360,7 @@ describe('PublicIntegrationsController.integration-trigger channel egress', () =
       {},
       integrationManager,
       { refresh },
+      {},
       {},
       {},
       {},

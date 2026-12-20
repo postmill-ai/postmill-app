@@ -412,8 +412,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - `email_verified` is an **explicit stored proof** (`User.emailVerified`), never
   `User.activated`: OAuth users are created activated, LOCAL users auto-activate when email
   delivery is off, and an email-less provider lets the user type any address. True only after
-  an activation-link click or a provider-asserted verified address; placeholder
-  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified.
+  an activation-link click, a provider-asserted verified address, or the authenticated
+  re-verification flow (Account settings → Security → `POST /user/email-verification`, then
+  the purpose-scoped emailed link consumed by `POST /auth/verify-email`); placeholder
+  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified. Pre-upgrade
+  accounts are not backfilled from `activated` for this reason.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -607,12 +610,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `recordSpend` writes the real spend and drops that lease in the same locked transaction. This
   makes concurrent callers on any instance share headroom instead of each spending the same
   remaining budget. A caller is rejected only once spend plus in-flight leases reaches the cap
-  (minus the reservation buffer), not merely because the default estimate exceeds a small
-  remaining headroom. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never be used
-  immediately before a provider call. Abandoned leases expire after
-  `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is `AI_BUDGET_RESERVATION_USD`. Every lease
-  site must release in a `finally` (streams also on error/cancel), because a leaked lease holds
-  cap headroom until it expires.
+  (minus the reservation buffer), not merely because its estimate exceeds a small remaining
+  headroom. Callers that know the cost pass `reservationUsd`: media paths lease
+  `OPERATION_COST_USD[operation]` (the flat per-operation estimate), AI text wrappers lease a
+  token-based estimate from the prompt and requested/max output tokens, and the AI image wrapper
+  leases `OPERATION_COST_USD.image`; `AI_BUDGET_RESERVATION_USD` is only the fallback when a
+  caller supplies no estimate. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never
+  be used immediately before a provider call. Abandoned leases expire after
+  `AI_BUDGET_RESERVATION_TTL_MS`. Every lease site must release in a `finally` (streams also on
+  error/cancel), because a leaked lease holds cap headroom until it expires.
 
 ## Disk-spooled uploads
 
@@ -660,7 +666,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   masking. Raw errors never reach chat; credentials, attachment contents and stacks must not be logged or
   sent to Sentry.
 
-## MCP scopes — `allowedScopes` is a ceiling
+## MCP scopes — `allowedScopes` and the user's role are ceilings
 
 - Every MCP request must hold `mcp:read` (`DEFAULT_MCP_SCOPES`); that is the only required
   scope. `mcpsettings.allowedScopes` is an allow-list **ceiling**: `createMcpScopeStrategy`
@@ -672,6 +678,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   MCP entirely. The MCP entrypoints and the strategy read `mcpsettings` from
   `AiSettingsManager` per request (never capture it at boot), so disabling MCP or
   revoking a scope applies without a restart.
+- The granting user's **current organization role** is a second ceiling shared by both
+  credential types (`orgApiKeyMcpScopes` / `clampMcpScopesToRole` in
+  `libraries/nestjs-libraries/src/chat/mcp-scopes.ts`): only a system `owner`/`admin` role
+  (or a role-less platform super-admin) may hold `mcp:posts:write`; `viewer`, `member`,
+  `editor`, and custom roles are capped at `mcp:read`. `resolveAuthContext` intersects
+  OAuth `pos_` token scopes with that ceiling on every request, so a consent scope alone
+  never grants write tools and a demotion takes effect immediately. `POST /oauth/authorize`
+  (`apps/backend/src/api/routes/oauth.controller.ts`) resolves the approver's effective
+  role through `RolesService` and clamps the persisted scope with
+  `clampConsentScopeToRole` at consent time; a missing enabled membership fails closed.
 - Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
   **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
   effective role permissions once per turn; every registered tool enforces the exact
@@ -999,18 +1015,20 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   namespace, resolves the owning adapter, and compares the adapter-resolved object identity (for
   example a flat org-mounted S3/R2/MediaLocker key extracted from the last path segment, a platform
   S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
-  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
-  `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
+  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`,
+  `metadata.generatedPosterUrl`, or `metadata.originalTiffPath` under any equivalent owned public base — including a same-basename
   flat-key alias under another directory of the same concrete bucket. Flat-key identities are
   restricted to adapters that actually use flat keys and scoped to the concrete provider/bucket
   (not the bare origin); unscoped basename or every-suffix identities must never be treated as
-  ownership, and each secondary object (thumbnail/poster) is scoped to its own owning provider, so
+  ownership, and each secondary object (thumbnail/poster/retained original TIFF) is scoped to its own owning provider, so
   equal basenames in different directories, buckets, providers, or organizations do not block
   deletion or strand the deleted object's bytes. Organization-erasure tasks resolve the same
   bucket-scoped scope from their snapshot bucket/endpoint metadata. A failed or incomplete config-metadata
   lookup during cleanup fails closed (keeping the row/object/task for retry) and during identity
-  persistence writes only the global unresolved guard without the v4 marker, never weaker provider-only
-  v4 scopes. Removal always passes the canonical spelling so a raw C0,
+  persistence writes only the global unresolved guard without the v5 marker, never weaker provider-only
+  v5 scopes. Stale/unresolved guard rows are scoped to the candidate's organization or same-bucket
+  provider configs so an unrelated tenant's unresolved row cannot disable deletion; confirmed
+  references stay global. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private

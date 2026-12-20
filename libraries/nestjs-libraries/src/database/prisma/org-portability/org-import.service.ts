@@ -65,6 +65,7 @@ import {
 
 import {
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
   unresolvedStorageIdentityKey,
@@ -1039,10 +1040,40 @@ export class OrgImportService {
     if (model === 'File') {
       row.thumbnail = null;
       row.thumbnailTimestamp = null;
+      // The archive carries only File.path bytes, not a retained original TIFF
+      // from the legacy backfill, so keeping a foreign source path would leave
+      // a dangling global storage reference that blocks source cleanup.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'originalTiffPath' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.originalTiffPath;
+        row.metadata = metadata;
+      }
       // Imported assets are staged through the platform base
       // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
       // the archived BYO backend the exported row pointed at.
       row.storageProviderId = null;
+      // The archive carries only File.path bytes, not a separately stored
+      // generated poster; drop the source URL so the imported row does not
+      // keep a dangling cross-organization storage reference.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'generatedPosterUrl' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.generatedPosterUrl;
+        row.metadata = metadata;
+      }
     }
 
     for (const field of ORG_PORTABILITY_SECRET_FIELDS[model] || []) {
@@ -1174,8 +1205,13 @@ export class OrgImportService {
         const thumbnail =
           typeof row.thumbnail === 'string' ? row.thumbnail : null;
         const poster = generatedPosterUrlFromMetadata(row.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
         const secondaryPaths = [
-          ...new Set([thumbnail, poster].filter((path): path is string => !!path)),
+          ...new Set(
+            [thumbnail, poster, originalTiffPath].filter(
+              (path): path is string => !!path
+            )
+          ),
         ].filter((path) => path !== stage.path);
         let owners = new Map<string, string | null>();
         let unresolvedIdentity = false;
@@ -1202,7 +1238,7 @@ export class OrgImportService {
         };
         const providerIds = [
           ...new Set(
-            [stage.path, thumbnail, poster]
+            [stage.path, thumbnail, poster, originalTiffPath]
               .filter((path): path is string => typeof path === 'string' && !!path)
               .map((path) => entryProvider(path))
               .filter((id): id is string => typeof id === 'string' && !!id),
@@ -1262,9 +1298,26 @@ export class OrgImportService {
           for (const path of secondaryPaths) {
             objectOptions.set(path, makeOptions(entryProvider(path)));
           }
+          let storagePrefixes: string[] | undefined;
+          if (
+            secondaryPaths.length &&
+            typeof this._storage?.getOrgStoragePublicPrefixes === 'function'
+          ) {
+            try {
+              const prefixes = await this._storage.getOrgStoragePublicPrefixes(
+                maps.organizationId,
+              );
+              if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+            } catch (err) {
+              this._logger.warn(
+                `Organization import could not resolve storage prefixes; external thumbnail/poster URLs may remain keyed: ${(err as Error)?.message}`,
+              );
+            }
+          }
           const identityOptions: StoredStorageIdentityOptions = {
             ...makeOptions(primaryProviderId),
             objectOptions,
+            ...(storagePrefixes ? { storagePrefixes } : {}),
           };
           row.storageIdentityKeys = storedFileStorageIdentityKeys(
             maps.organizationId,
@@ -1272,6 +1325,7 @@ export class OrgImportService {
             thumbnail,
             poster,
             identityOptions,
+            originalTiffPath,
           );
         }
       }

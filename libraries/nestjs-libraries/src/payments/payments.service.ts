@@ -6,6 +6,7 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Organization } from '@prisma/client';
 import {
   NormalizedPaymentEvent,
@@ -53,6 +54,7 @@ import {
   CANCEL_AT_SLACK_MS,
   isSubscriptionLive,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { isWebhookVerificationError } from './payments.errors';
 import {
   acquireLockWithOwner,
@@ -84,6 +86,22 @@ interface Binding {
   capability: PaymentsCapability;
   /** `Organization.paymentId` when it was issued by this provider, else null. */
   customerRef: string | null;
+}
+
+export interface OrganizationDeletionSubscriptionIdentity {
+  id: string | null;
+  provider: string | null;
+  providerSubscriptionRef: string | null;
+  identifier: string | null;
+}
+
+export interface OrganizationDeletionCancellationPlan {
+  organizationId: string;
+  providerId: string;
+  customerRef: string;
+  capability: PaymentsCapability;
+  /** Local row binding captured before the vendor cancellation. */
+  subscription: OrganizationDeletionSubscriptionIdentity;
 }
 
 interface AddonLease {
@@ -396,9 +414,10 @@ export class PaymentsService {
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
    * checkout; an org whose subscription is billed by this provider → in-place
-   * plan change. Manual (admin-granted) and lifetime rows have no vendor
-   * subscription, so they take the checkout path instead — the plan-change path
-   * must never create a customer.
+   * plan change. Manual (admin-granted) rows have no vendor subscription, so
+   * they take the checkout path instead — the plan-change path must never
+   * create a customer. Lifetime rows are refused: the entitlement exists
+   * outside any vendor subscription, so a checkout would charge for nothing.
    * Response shapes are the historical wire contract.
    */
   async startCheckout(
@@ -410,6 +429,10 @@ export class PaymentsService {
     allowTrial: boolean
   ) {
     const org = await this._org(organizationId);
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    if (current?.isLifetime) {
+      throw new BadRequestException('Checkout is not available for a lifetime subscription');
+    }
     const binding = await this._bind(org);
     const identifier = makeId(10);
     const { billing, period, ...attribution } = body;
@@ -417,7 +440,6 @@ export class PaymentsService {
       Object.entries(attribution).filter(([, v]) => typeof v === 'string' && v !== '')
     ) as Record<string, string>;
 
-    const current = await this._subscriptionService.getSubscription(organizationId);
     // A manual (admin-granted) row has no vendor subscription. Treat it like a
     // first purchase: start a fresh checkout (which creates the customer
     // legitimately) instead of attempting an in-place change at the vendor.
@@ -733,6 +755,214 @@ export class PaymentsService {
     await this._require(binding, 'cancelNow')(customerRef);
     await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
     return { cancelled: true };
+  }
+
+  /**
+   * Resolve what an organization erasure must cancel at the payment vendor
+   * before any rows are removed. This is a read-only preflight: it resolves the
+   * provider, customer reference and live vendor state, and throws a clear
+   * error when the subscription cannot be safely cancelled. Call it for every
+   * organization in a multi-organization account deletion before issuing the
+   * first vendor write, then execute each returned plan with
+   * `cancelPreparedOrganizationDeletion`.
+   *
+   * Manual grants and lifetime codes have no vendor subscription and need no
+   * call. A cancelled/none live vendor state (with the same row-based dunning
+   * fallback the grant path uses) is also a no-op, so a stale local store row
+   * never blocks deletion forever. `recordedCancellation` is a previously
+   * confirmed cancellation recorded on the durable deletion intent; it is used
+   * as proof when the provider configuration disappeared between attempts.
+   */
+  async prepareOrganizationDeletion(
+    organizationId: string,
+    recordedCancellation?: { provider: string; customerRef: string } | null
+  ): Promise<OrganizationDeletionCancellationPlan | null> {
+    const subscription = await this._subscriptionService.getSubscription(organizationId);
+    if (
+      !subscription ||
+      subscription.deletedAt ||
+      subscription.isLifetime ||
+      subscription.provider === MANUAL_PROVIDER
+    ) {
+      return null;
+    }
+
+    const providerId = subscription.provider;
+    const capability = this._config.tryResolve(providerId);
+    if (!capability) {
+      if (recordedCancellation?.provider === providerId) {
+        this._logger.warn(
+          `Provider ${providerId} is no longer configured for org ${organizationId}; using the recorded vendor cancellation ${recordedCancellation.customerRef} on the deletion intent`
+        );
+        return null;
+      }
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    const org = await this._org(organizationId);
+    // A paymentId belongs to the provider in Organization.paymentProvider.
+    // Older rows may have no paymentProvider recorded, in which case the
+    // subscription's provider is the only billing vendor it can belong to.
+    const boundToProvider =
+      !org.paymentProvider ||
+      (org.paymentProvider !== MANUAL_PROVIDER && org.paymentProvider === providerId);
+    const customerRef =
+      (boundToProvider ? org.paymentId : null) ??
+      (recordedCancellation?.provider === providerId
+        ? recordedCancellation.customerRef
+        : null);
+    if (!customerRef) {
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription but no ${providerId} customer reference is stored. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    const vendorState = await this._vendorSubscriptionStateForDeletion(
+      subscription,
+      providerId,
+      customerRef,
+      capability
+    );
+    if (vendorState.status !== 'live') {
+      if (vendorState.status === 'canceled') {
+        this._logger.warn(
+          `Vendor ${providerId} reports no live subscription for org ${organizationId}; the stale local row can be erased without a vendor cancellation`
+        );
+      }
+      return null;
+    }
+
+    if (!capability.cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off. Auto-renew off still reports a live state until expiry, but
+      // `cancelAt` proves no further charge will be attempted, so the local row
+      // can be erased safely.
+      if (vendorState.cancelAt) {
+        this._logger.log(
+          `Store subscription for org ${organizationId} has auto-renew off (ends ${vendorState.cancelAt.toISOString()}); erasing without a vendor cancellation`
+        );
+        return null;
+      }
+      throw new BadRequestException(
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings before deleting the organization.`
+      );
+    }
+
+    return {
+      organizationId,
+      providerId,
+      customerRef,
+      capability,
+      subscription: {
+        id: subscription.id ?? null,
+        provider: subscription.provider ?? null,
+        providerSubscriptionRef: subscription.providerSubscriptionRef ?? null,
+        identifier: subscription.identifier ?? null,
+      },
+    };
+  }
+
+  /**
+   * Execute a vendor cancellation preflighted by `prepareOrganizationDeletion`.
+   * `cancelNow` tears down the base plan and every add-on subscription; local
+   * rows are left for the teardown transaction to remove.
+   */
+  async cancelPreparedOrganizationDeletion(
+    plan: OrganizationDeletionCancellationPlan
+  ): Promise<void> {
+    const cancelNow = plan.capability.cancelNow;
+    if (!cancelNow) {
+      throw new BadRequestException(
+        `The organization has a live ${plan.providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${plan.providerId} subscription settings before deleting the organization.`
+      );
+    }
+
+    let result: Awaited<ReturnType<NonNullable<PaymentsCapability['cancelNow']>>>;
+    try {
+      result = await cancelNow.call(plan.capability, plan.customerRef);
+    } catch (err) {
+      throw new BadRequestException(
+        `Failed to cancel the organization's ${plan.providerId} subscription: ${
+          (err as Error)?.message ?? String(err)
+        }. Cancel it at ${plan.providerId} before deleting the organization.`
+      );
+    }
+    if (result && result.canceled === false) {
+      this._logger.warn(
+        `Vendor ${plan.providerId} reports no live subscription to cancel for org ${plan.organizationId}`
+      );
+      return;
+    }
+
+    this._logger.log(
+      `Cancelled ${plan.providerId} subscription ${plan.customerRef} before deleting organization ${plan.organizationId}`
+    );
+  }
+
+  /**
+   * Cancel any vendor-billed subscription an organization still has before an
+   * account/organization erasure deletes its local rows. Convenience wrapper
+   * around the preflight + execute pair for single-organization callers.
+   */
+  async cancelForOrganizationDeletion(organizationId: string): Promise<void> {
+    const plan = await this.prepareOrganizationDeletion(organizationId);
+    if (plan) {
+      await this.cancelPreparedOrganizationDeletion(plan);
+    }
+  }
+
+  /**
+   * The vendor's view of a subscription an organization is about to erase.
+   * Mirrors the grant-path live-state precheck: an explicit canceled state, or
+   * an absent live state that our local row cannot still bill (dunning grace
+   * included), is safe to erase without a vendor write. A lookup failure is
+   * indeterminate and refuses deletion rather than risk deleting a live
+   * subscription.
+   */
+  private async _vendorSubscriptionStateForDeletion(
+    subscription: NonNullable<
+      Awaited<ReturnType<SubscriptionService['getSubscription']>>
+    >,
+    providerId: string,
+    customerRef: string,
+    capability: PaymentsCapability
+  ): Promise<{
+    status: 'live' | 'canceled' | 'none';
+    cancelAt: Date | null;
+  }> {
+    if (!capability.fetchSubscriptionState) {
+      return {
+        status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+        cancelAt: null,
+      };
+    }
+    let state: NormalizedSubscriptionState | null;
+    try {
+      state = await capability.fetchSubscriptionState({ customerRef });
+    } catch (err) {
+      this._logger.warn(
+        `Could not read ${providerId} subscription state before deleting an organization: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+      throw new BadRequestException(
+        `Could not verify the organization's ${providerId} subscription state before deleting the organization: ${
+          (err as Error)?.message ?? String(err)
+        }. Try again, or cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+    if (state) {
+      return {
+        status: state.status === 'canceled' ? 'canceled' : 'live',
+        cancelAt: state.cancelAt ?? null,
+      };
+    }
+    return {
+      status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+      cancelAt: null,
+    };
   }
 
   /**
@@ -1114,10 +1344,168 @@ export class PaymentsService {
     }));
   }
 
-  async refundCharges(organizationId: string, chargeIds: string[]) {
+  async refundCharges(
+    organizationId: string,
+    chargeIds: string[],
+    cancelSubscription = true
+  ) {
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    return this._require(binding, 'refund')(this._requireCustomer(binding), chargeIds);
+    const customerRef = this._requireCustomer(binding);
+    const currentSubscription = await this._subscriptionService.getSubscription(org.id);
+    const trackedSubscription =
+      currentSubscription &&
+      currentSubscription.provider === binding.providerId &&
+      !currentSubscription.deletedAt
+        ? currentSubscription
+        : null;
+    const decisionBase = {
+      provider: binding.providerId,
+      organizationId: org.id,
+      cancelSubscription,
+      subscriptionId: trackedSubscription?.id ?? null,
+      providerSubscriptionRef: trackedSubscription?.providerSubscriptionRef ?? null,
+      subscriptionIdentifier: trackedSubscription?.identifier ?? null,
+    };
+    // Resolve the refund capability before writing any durable decision rows:
+    // providers that cannot refund (Apple/Google) must reject the request
+    // without leaving orphan pending markers behind.
+    const refund = this._require(binding, 'refund');
+    const attemptId = randomUUID();
+    // Persist the intended per-charge decision BEFORE calling the vendor
+    // refund. Stripe can emit charge.refunded while refunds.create is still in
+    // flight, so the webhook must already see the operator's choice (and the
+    // subscription identity this operator action is cancelling). A failure to
+    // write the marker aborts before any money moves. Finalized decisions and
+    // pending rows left by an earlier attempt are never overwritten by this
+    // prewrite; only rows inserted by this attempt may be cleaned up below.
+    const beginOutcomes = await Promise.allSettled(
+      chargeIds.map((chargeId) =>
+        this._paymentEventRepository.beginRefundDecision({
+          ...decisionBase,
+          chargeId,
+          attemptId,
+        })
+      )
+    );
+    const attemptOwned = new Set(
+      chargeIds.filter((_, index) => {
+        const outcome = beginOutcomes[index];
+        return outcome.status === 'fulfilled' && outcome.value === true;
+      })
+    );
+    const beginFailure = beginOutcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+    );
+    if (beginFailure) {
+      const ownedIds = chargeIds.filter((chargeId) => attemptOwned.has(chargeId));
+      if (ownedIds.length) {
+        await this._paymentEventRepository
+          .deletePendingRefundDecisions(binding.providerId, ownedIds, attemptId)
+          .catch(() => undefined);
+      }
+      throw beginFailure.reason;
+    }
+    let result: Awaited<ReturnType<typeof refund>>;
+    try {
+      result = await refund(customerRef, chargeIds);
+    } catch (err) {
+      const ownedIds = chargeIds.filter((chargeId) => attemptOwned.has(chargeId));
+      if (ownedIds.length) {
+        await this._paymentEventRepository
+          .deletePendingRefundDecisions(binding.providerId, ownedIds, attemptId)
+          .catch((cleanupErr) => {
+            this._logger.warn(
+              `Could not clean up pending refund decisions for org ${organizationId}: ${
+                (cleanupErr as Error)?.message ?? String(cleanupErr)
+              }`
+            );
+          });
+      }
+      throw err;
+    }
+    const refunded = new Set(result.refunded);
+    const notRefundedOwned = chargeIds.filter(
+      (chargeId) => !refunded.has(chargeId) && attemptOwned.has(chargeId)
+    );
+    if (notRefundedOwned.length) {
+      await this._paymentEventRepository
+        .deletePendingRefundDecisions(binding.providerId, notRefundedOwned, attemptId)
+        .catch((cleanupErr) => {
+          this._logger.warn(
+            `Could not clean up refund decisions for unrefunded charges ${notRefundedOwned.join(
+              ', '
+            )}: ${(cleanupErr as Error)?.message ?? String(cleanupErr)}`
+          );
+        });
+    }
+    if (result.refunded.length === 0) {
+      return { ...result, cancelled: false };
+    }
+    const finalizeDecision = (
+      cancelled: boolean,
+      cancellationError: string | null = null
+    ) =>
+      Promise.all(
+        result.refunded.map((chargeId) =>
+          this._paymentEventRepository.recordRefundDecision({
+            ...decisionBase,
+            chargeId,
+            attemptId,
+            pending: false,
+            cancelled,
+            cancellationError,
+          })
+        )
+      );
+    if (!cancelSubscription) {
+      // The pending row already suppresses the webhook's auto-revocation; a
+      // failure to clear `pending` after the vendor refund must not turn a
+      // completed refund into a request error.
+      await finalizeDecision(false).catch((err) => {
+        this._logger.warn(
+          `Refunded ${result.refunded.join(', ')} for org ${organizationId} but could not finalize the keep-active refund decision: ${
+            (err as Error)?.message ?? String(err)
+          }`
+        );
+      });
+      return { ...result, cancelled: false };
+    }
+    const cancelNow = binding.capability.cancelNow;
+    if (!cancelNow) {
+      const message = `${binding.providerId} cannot cancel the subscription`;
+      await finalizeDecision(false, message).catch(() => undefined);
+      throw new BadRequestException(
+        `Refunded ${result.refunded.join(', ')} but ${binding.providerId} cannot cancel the subscription. Cancel it manually.`
+      );
+    }
+    try {
+      await cancelNow.call(binding.capability, customerRef);
+    } catch (err) {
+      const message = (err as Error)?.message ?? String(err);
+      await finalizeDecision(false, message).catch(() => undefined);
+      this._logger.warn(
+        `Refunded ${result.refunded.join(', ')} for org ${organizationId} but ${
+          binding.providerId
+        } cancellation failed: ${message}`
+      );
+      throw new BadRequestException(
+        `Refunded ${result.refunded.join(', ')} but failed to cancel the ${binding.providerId} subscription: ${message}. Cancel it with POST /billing/cancel-subscription.`
+      );
+    }
+    // Record the completed vendor cancellation BEFORE local teardown. If the
+    // local delete is interrupted (or the marker write fails and the request
+    // throws before deleting), the delayed webhook can finish only the matching
+    // local row and still know a later resubscription must be left untouched.
+    await this._paymentEventRepository.markRefundDecisionCancelled(
+      binding.providerId,
+      result.refunded
+    );
+    await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
+    if (org) {
+      await this._auditSubscriptionChanged(org.id, 'deleted');
+    }
+    return { ...result, cancelled: true };
   }
 
   async lifetimeDeal(organizationId: string, code: string) {
@@ -1351,14 +1739,34 @@ export class PaymentsService {
       return { ok: true };
     }
     const quantities = await cap.listAddonQuantities(customerRef);
+    const pastDueTypes = new Set(
+      (cap.listPastDueAddonTypes ? await cap.listPastDueAddonTypes(customerRef) : []).filter(
+        (type): type is AddonType => type in ADDONS
+      )
+    );
     const payload: Partial<Record<AddonExtraColumn, number>> = {};
     for (const type of Object.keys(ADDONS) as AddonType[]) {
+      if (pastDueTypes.has(type)) {
+        // Dunning: leave the previously paid packs and their extra column
+        // untouched. A failed renewal or declined increase (past_due) must not
+        // disable capacity; the add-on's final cancellation syncs the decrease.
+        continue;
+      }
       payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
     }
     // The vendor read is unbounded; if the lease expired or was taken over while
     // it ran, reject before persisting stale quantities.
     await lease?.assertHeld();
-    await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    if (Object.keys(payload).length > 0) {
+      await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    }
+    // Prune on every pass instead of inferring a decrease from the pre-update
+    // snapshot: pruning is idempotent and re-reads the stored extras, so a retry
+    // after the quantity write commits and pruning fails still converges. This
+    // also runs while an add-on is past_due: its column was preserved in the
+    // update above, so pruning leaves its paid capacity in place while still
+    // converging other changes and re-enabling seats after an increase.
+    await this._subscriptionService.pruneToPlanLimits(org.id);
     return { ok: true };
   }
 
@@ -1793,6 +2201,19 @@ export class PaymentsService {
           !this._eventSupersedesSubscription(dbSub, event.previousCustomerRef) &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
+          if (
+            await this._cancelDuplicateSubscription(
+              providerId,
+              cap,
+              event.type,
+              event.customerRef,
+              org,
+              state,
+              dbSub!
+            )
+          ) {
+            return { ok: false };
+          }
           this._warnStaleSubscriptionEvent(
             providerId,
             event.type,
@@ -1922,10 +2343,16 @@ export class PaymentsService {
         const pendingPeriod = previous?.pendingPeriod as PaymentsPeriod | null | undefined;
         const pendingTargetTier = pendingTier ?? previousTier;
         const pendingTargetPeriod = pendingPeriod ?? previousPeriod;
+        // Only PayPal's snapshot exposes the revised plan before it is paid.
+        // Stripe commits `billing`/`pendingTier` metadata at payment time, so a
+        // Stripe snapshot at the pending tier is the commit itself — deferring
+        // it would let the commit-triggered webhook undo a local apply that
+        // raced with it and leave the org on the old tier for another period.
         const pendingRevision =
           paid &&
           !!previous &&
           event.type === 'subscription.updated' &&
+          providerId === 'paypal' &&
           (!!pendingTier || !!pendingPeriod) &&
           !!pendingTargetTier &&
           state.tier === pendingTargetTier &&
@@ -2037,7 +2464,7 @@ export class PaymentsService {
           await this._notifyPaymentFailed(
             providerId,
             event.customerRef,
-            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+            "We couldn't process your latest add-on payment. Your paid add-on capacity stays active while the payment is retried, so please update your billing details.",
             context,
             'notify.payment_failed.addon',
           );
@@ -2081,6 +2508,30 @@ export class PaymentsService {
             event.identifier
           );
           return { ok: false };
+        }
+        // Only a mid-period subscription-level cancellation (PayPal
+        // BILLING.SUBSCRIPTION.CANCELLED, marked preservePaidTime by its
+        // adapter) may defer teardown: when the live row for the same ref
+        // already has a future cancelAt, record the event and keep the paid
+        // access until the expiry sweep tears the row down at cancelAt.
+        // Refund/void/revoke/delete events from any provider tear down at once.
+        const sameSubscriptionRef =
+          !!dbSub &&
+          !!event.providerSubscriptionRef &&
+          (dbSub.providerSubscriptionRef
+            ? dbSub.providerSubscriptionRef === event.providerSubscriptionRef
+            : !!event.identifier && event.identifier === dbSub.identifier);
+        const cancelAt = dbSub?.cancelAt ? new Date(dbSub.cancelAt) : null;
+        if (
+          event.preservePaidTime === true &&
+          dbSub &&
+          isSubscriptionLive(dbSub) &&
+          sameSubscriptionRef &&
+          cancelAt &&
+          Number.isFinite(cancelAt.getTime()) &&
+          cancelAt.getTime() > Date.now()
+        ) {
+          return { ok: true };
         }
         // The BASE subscription ended (an add-on's own end arrives as
         // `addons.changed`). Cancel every remaining add-on too, or a
@@ -2194,6 +2645,148 @@ export class PaymentsService {
           await this._subscriptionService.clearPendingApproval(org.id);
         }
         return { ok: true };
+      }
+      case 'payment.refunded':
+      case 'payment.disputed': {
+        const refundEvent = event.type === 'payment.refunded' ? event : null;
+        const disputeEvent = event.type === 'payment.disputed' ? event : null;
+        const isDisputed = !!disputeEvent;
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        const canRevokeLocally = !!org && dbSub?.provider === providerId && !dbSub.deletedAt;
+        const chargeId = refundEvent?.providerChargeRef ?? disputeEvent?.providerChargeRef;
+        const refundDecision =
+          !isDisputed && refundEvent?.providerChargeRef
+            ? await this._paymentEventRepository.getRefundDecision(
+                providerId,
+                refundEvent.providerChargeRef
+              )
+            : null;
+        // The operator refund HTTP path records whether it intentionally kept
+        // the subscription active or already cancelled it. Only the async
+        // refund webhook for that same provider+charge honors that decision;
+        // disputes always revoke.
+        const operatorKeptActive =
+          !!refundDecision && !refundDecision.cancelSubscription;
+        // Identify whether the live row is the same local subscription the
+        // operator refund HTTP path cancelled. A later resubscription creates a
+        // new row (new id/vendor ref) or upserts the legacy row in place with a
+        // new vendor ref/identifier under the same customer; a delayed refund
+        // webhook must not tear that paying subscription down. Prefer the
+        // vendor ref when recorded because an interrupted local delete can be
+        // overwritten in place by a later checkout. Legacy rows recorded before
+        // providerSubscriptionRef existed must still have a null vendor ref and
+        // an unchanged purchase identifier (and row id when recorded).
+        const recordedProviderRef = refundDecision?.providerSubscriptionRef ?? null;
+        const recordedIdentifier = refundDecision?.subscriptionIdentifier ?? null;
+        const liveProviderRef = dbSub?.providerSubscriptionRef ?? null;
+        const liveIdentifier = dbSub?.identifier ?? null;
+        const cancelledSubscriptionMatches =
+          !!refundDecision &&
+          !!dbSub &&
+          (recordedProviderRef
+            ? liveProviderRef === recordedProviderRef
+            : liveProviderRef === null &&
+              liveIdentifier === recordedIdentifier &&
+              (!!refundDecision.subscriptionId || recordedIdentifier !== null) &&
+              (!refundDecision.subscriptionId ||
+                dbSub.id === refundDecision.subscriptionId));
+        const decisionIdentityRecorded =
+          !!refundDecision?.subscriptionId ||
+          !!refundDecision?.providerSubscriptionRef ||
+          !!refundDecision?.subscriptionIdentifier;
+        const operatorCancelled =
+          !!refundDecision &&
+          refundDecision.cancelSubscription &&
+          (refundDecision.cancelled ||
+            !canRevokeLocally ||
+            (decisionIdentityRecorded && !cancelledSubscriptionMatches));
+        // A refund/dispute event carries the vendor subscription the charge
+        // paid for. Only a charge for the live base subscription may revoke
+        // the entitlement; a charge for an add-on, a cancelled duplicate or
+        // replaced subscription, or an unresolved one only alerts the operator.
+        const chargeSubscriptionRef =
+          refundEvent?.providerSubscriptionRef ?? disputeEvent?.providerSubscriptionRef;
+        const chargeIsAddon = refundEvent?.isAddon ?? disputeEvent?.isAddon ?? false;
+        const targetsLiveBaseSubscription =
+          !!dbSub &&
+          !chargeIsAddon &&
+          !!chargeSubscriptionRef &&
+          dbSub.providerSubscriptionRef === chargeSubscriptionRef;
+        // Policy: a full refund or an opened dispute revokes the entitlement
+        // immediately unless the operator refund path explicitly kept it
+        // active; a partial refund only alerts an operator to decide.
+        const shouldRevoke =
+          !operatorKeptActive &&
+          targetsLiveBaseSubscription &&
+          (isDisputed || refundEvent?.fullRefund === true);
+        const disputeId = disputeEvent?.providerDisputeRef;
+        const amountCents = refundEvent?.amountCents ?? disputeEvent?.amountCents;
+        const currency = refundEvent?.currency ?? disputeEvent?.currency;
+        const reason = disputeEvent?.reason;
+        let autoRevoked = false;
+        let cancellationError: string | undefined;
+        let operatorDecision: 'keep' | 'cancelled' | undefined;
+        if (operatorKeptActive) {
+          operatorDecision = 'keep';
+        } else if (operatorCancelled) {
+          operatorDecision = 'cancelled';
+          if (canRevokeLocally && org && cancelledSubscriptionMatches) {
+            // The HTTP refund path already cancelled this exact local
+            // subscription at the vendor; only then finish any local teardown
+            // an interrupted request left behind. A resubscribed row has a
+            // different identity and is deliberately left untouched.
+            await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
+            await this._auditSubscriptionChanged(org.id, 'deleted');
+          }
+        } else if (shouldRevoke && canRevokeLocally) {
+          const cancelNow = cap.cancelNow;
+          if (!cancelNow) {
+            cancellationError = `${providerId} does not support immediate cancellation`;
+          } else {
+            try {
+              await cancelNow.call(cap, event.customerRef);
+              await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
+              await this._auditSubscriptionChanged(org!.id, 'deleted');
+              autoRevoked = true;
+            } catch (err) {
+              cancellationError = (err as Error)?.message ?? String(err);
+              await this._notifyBillingOperator({
+                action: isDisputed ? 'disputed' : 'refunded',
+                providerId,
+                org,
+                customerRef: event.customerRef,
+                chargeId,
+                disputeId,
+                amountCents,
+                currency,
+                fullRefund: refundEvent?.fullRefund,
+                reason,
+                autoRevoked: false,
+                cancellationError,
+              });
+              throw err;
+            }
+          }
+        }
+        await this._notifyBillingOperator({
+          action: isDisputed ? 'disputed' : 'refunded',
+          providerId,
+          org,
+          customerRef: event.customerRef,
+          chargeId,
+          disputeId,
+          amountCents,
+          currency,
+          fullRefund: refundEvent?.fullRefund,
+          reason,
+          autoRevoked,
+          ...(operatorDecision ? { operatorDecision } : {}),
+          ...(cancellationError ? { cancellationError } : {}),
+        });
+        return {
+          ok: true,
+          revoked: autoRevoked || operatorDecision === 'cancelled',
+        };
       }
       case 'subscription.renewal_upcoming':
         return this._sendUpcomingReminder(providerId, event, org);
@@ -2462,6 +3055,70 @@ export class PaymentsService {
     return !!storedRef && previousCustomerRef === storedRef;
   }
 
+  /**
+   * A mismatched subscription event is either a delayed snapshot of a replaced
+   * subscription (vendor reports it canceled/gone) or a second live subscription
+   * created by a duplicate checkout (vendor confirms it active/trialing). Only
+   * the latter is cancelled at the vendor; the local row stays on the stored
+   * subscription, and a delayed event for a replaced row is still ignored.
+   */
+  private async _cancelDuplicateSubscription(
+    providerId: string,
+    cap: PaymentsCapability,
+    eventType: string,
+    customerRef: string,
+    org: Organization,
+    state: NormalizedSubscriptionState,
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null }
+  ): Promise<boolean> {
+    const eventRef = state.providerSubscriptionRef;
+    if (!eventRef || !cap.cancelSubscription || !cap.fetchSubscriptionState) {
+      return false;
+    }
+    let live: NormalizedSubscriptionState | null;
+    try {
+      live = await cap.fetchSubscriptionState({
+        customerRef,
+        providerSubscriptionRef: eventRef,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not verify duplicate ${providerId} ${eventType} subscription ${eventRef} for customer ${customerRef}: ${
+          (err as Error)?.message ?? err
+        }`
+      );
+      // Indeterminate lookup: leave the event unapplied so the vendor redelivers.
+      throw err;
+    }
+    if (!live || (live.status !== 'active' && live.status !== 'trialing')) {
+      return false;
+    }
+    const storedRef = subscription.providerSubscriptionRef ?? subscription.identifier ?? 'unknown';
+    const result = await cap.cancelSubscription(customerRef, eventRef);
+    this._logger.warn(
+      result.canceled
+        ? `Cancelled duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${org.id} is on ${storedRef} — the extra subscription was cancelled`
+        : `Duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${org.id} is on ${storedRef}, but the vendor reported nothing left to cancel`
+    );
+    if (result.canceled) {
+      // The customer may already have been charged for the duplicate's first
+      // period. Cancelling the subscription stops future billing but does not
+      // return that money, so tell an operator (warning + audit + email) with
+      // the duplicate and kept subscription refs to inspect/refund by hand.
+      await this._notifyBillingOperator({
+        action: 'duplicate_cancelled',
+        providerId,
+        org,
+        customerRef,
+        duplicateSubscriptionRef: eventRef,
+        storedSubscriptionRef: storedRef,
+        eventType,
+        autoRevoked: false,
+      });
+    }
+    return result.canceled;
+  }
+
   private _warnStaleSubscriptionEvent(
     providerId: string,
     eventType: string,
@@ -2479,18 +3136,25 @@ export class PaymentsService {
 
   /**
    * Which org a vendor event belongs to. By customer ref (scoped to the
-   * provider) first. Otherwise, and only for `subscription.activated`, by the
-   * org id the vendor echoed back — which binds the org to this ref.
+   * provider) first. Otherwise by the org id the vendor echoed back — which
+   * binds the org to this ref on `subscription.activated`. PayPal recovery
+   * updates (`subscription.updated`) also carry the hint, but a hint on an
+   * update only resolves a same-provider live-row collision for the stale
+   * guard; it never binds or re-points the org.
    *
    * Rules (documented in agents/providers/payments.md):
    * - An org is LOCKED to the provider it first subscribed through, even after
    *   lapsing; a hint from another provider is refused (an operator clears
    *   `Organization.paymentProvider`/`paymentId` to let it switch).
-   * - A same-provider re-bind is refused only while the org has a LIVE row on
-   *   that provider (`isSubscriptionLive`) with a different ref, unless the
-   *   vendor asserts the rotation (`previousCustomerRef`). A lapsed org (torn
-   *   down, lapsed grace, or a missed teardown past `cancelAt`) re-binds freely —
-   *   a fresh Google token or a new Apple ID is the ordinary resubscribe.
+   * - A same-provider re-bind is refused while the org has a LIVE row on that
+   *   provider (`isSubscriptionLive`) with a different ref, unless the vendor
+   *   asserts the rotation (`previousCustomerRef`). On a collision whose stored
+   *   ref differs from the event, the hinted org is returned with `rebound:false`
+   *   so `applyEvent`'s stale guard can verify the event's own subscription at
+   *   the vendor and cancel a live duplicate; the org's binding is untouched.
+   *   A lapsed org (torn down, lapsed grace, or a missed teardown past
+   *   `cancelAt`) re-binds freely — a fresh Google token or a new Apple ID is
+   *   the ordinary resubscribe.
    * Org ids are not secret, so anything looser lets a stranger's cheap purchase
    * re-bind and downgrade an actively billed org.
    */
@@ -2499,8 +3163,13 @@ export class PaymentsService {
     event: NormalizedPaymentEvent
   ): Promise<{ org: Organization | null; rebound: boolean }> {
     const byRef = await this._organizationService.getOrgByCustomerId(event.customerRef, providerId);
-    if (byRef || !event.orgIdHint || event.type !== 'subscription.activated') {
+    if (byRef || !event.orgIdHint) {
       return { org: byRef, rebound: false };
+    }
+    // Hints resolve activation and update snapshots only; cancel/past-due/
+    // payment events must be emitted by ref alone.
+    if (event.type !== 'subscription.activated' && event.type !== 'subscription.updated') {
+      return { org: null, rebound: false };
     }
     const hinted = await this._organizationService.getOrgById(event.orgIdHint);
     if (!hinted) {
@@ -2531,9 +3200,28 @@ export class PaymentsService {
       !!hinted.paymentId &&
       hinted.paymentId !== event.customerRef;
     if (livelyBoundHere && hinted.paymentId !== event.previousCustomerRef) {
+      // A mismatched ref over a live same-provider row is either a delayed
+      // snapshot for a replaced subscription or a duplicate from a second
+      // completed checkout. Pass the hinted org (without rebinding it) to the
+      // stale guard so it verifies the event's own ref at the vendor and
+      // cancels it when still live. A row with no stored ref/identifier cannot
+      // be matched by that guard, so keep refusing it here.
+      if (
+        this._isStaleSubscriptionEvent(
+          subscription,
+          event.state.providerSubscriptionRef,
+          event.state.identifier
+        )
+      ) {
+        return { org: hinted, rebound: false };
+      }
       this._logger.warn(
         `Ignoring ${providerId} activation for org ${hinted.id}: it has a live ${providerId} subscription on another ref and the event does not supersede it`
       );
+      return { org: null, rebound: false };
+    }
+    // Updates never bind or re-point an org from a hint; only activation does.
+    if (event.type !== 'subscription.activated') {
       return { org: null, rebound: false };
     }
     await this._subscriptionService.updateCustomerId(hinted.id, event.customerRef, providerId);
@@ -2630,8 +3318,10 @@ export class PaymentsService {
 
     const now = new Date();
     const existing = await this._paymentEventRepository.getGracePeriod(customerRef, providerId);
-    // Already inside an unexpired grace window — keep it; don't re-notify or tear down.
-    if (existing && existing.getTime() > now.getTime()) {
+    // Any non-null marker means this unpaid episode is already in dunning, even
+    // after the window lapses. A later retry must not re-arm the window or
+    // re-notify; only a null marker (after recovery) opens a new one.
+    if (existing) {
       return { ok: true, grace: true };
     }
     const until = new Date(now.getTime() + this.GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
@@ -2660,12 +3350,27 @@ export class PaymentsService {
     }
     await this._runGuardedEffect(context, effectKey, async () => {
       try {
+        const team = await this._organizationService.getTeam(org.id);
+        const ownerIds = (team?.users || [])
+          .filter(
+            (member) =>
+              member.roleRef?.key === 'owner' &&
+              member.roleRef.isSystem &&
+              !member.disabled &&
+              member.user.activated !== false,
+          )
+          .map((member) => member.user.id);
+        if (ownerIds.length === 0) {
+          return;
+        }
         await this._notificationService.notify({
           orgId: org.id,
           category: 'budget',
           title: 'Payment failed — action needed',
           message,
           link: (process.env.FRONTEND_URL || '') + '/billing',
+          override: true,
+          targetUserIds: ownerIds,
         });
       } catch (err) {
         this._logger.warn(
@@ -2675,6 +3380,163 @@ export class PaymentsService {
         );
       }
     });
+  }
+
+  /**
+   * Operator-facing billing alert for async money movements that bypass the
+   * refund HTTP path (Stripe-dashboard refunds, chargebacks) and for cancelled
+   * duplicate subscriptions whose first charge was kept. Always logs a warning
+   * and records an audit row when the org resolves, and emails
+   * ADMIN_NOTIFICATIONS_EMAIL when configured. Non-fatal by design: an alert
+   * failure must not block the entitlement teardown or webhook acknowledgement.
+   */
+  private async _notifyBillingOperator(params: {
+    action: 'refunded' | 'disputed' | 'duplicate_cancelled';
+    providerId: string;
+    org: Organization | null;
+    customerRef: string;
+    chargeId?: string;
+    disputeId?: string;
+    amountCents?: number;
+    currency?: string;
+    fullRefund?: boolean;
+    reason?: string;
+    duplicateSubscriptionRef?: string;
+    storedSubscriptionRef?: string;
+    eventType?: string;
+    autoRevoked: boolean;
+    operatorDecision?: 'keep' | 'cancelled';
+    cancellationError?: string;
+  }) {
+    const isDuplicate = params.action === 'duplicate_cancelled';
+    const outcome = isDuplicate
+      ? `duplicate subscription ${params.duplicateSubscriptionRef ?? 'unknown'} cancelled; kept subscription ${
+          params.storedSubscriptionRef ?? 'unknown'
+        }; its charge was not refunded — operator action required`
+      : params.autoRevoked
+        ? 'subscription revoked immediately'
+        : params.cancellationError
+          ? `subscription NOT revoked: ${params.cancellationError}`
+          : params.operatorDecision === 'cancelled'
+            ? 'subscription already cancelled by the operator refund'
+            : params.operatorDecision === 'keep'
+              ? 'subscription kept active by operator refund decision'
+              : 'subscription left active; operator action required';
+    this._logger.warn(
+      `Billing operator alert (${params.action}) for ${params.providerId} customer ${
+        params.customerRef
+      }${params.org ? ` org ${params.org.id}` : ''}${
+        params.chargeId ? ` charge ${params.chargeId}` : ''
+      }${
+        params.duplicateSubscriptionRef
+          ? ` duplicate subscription ${params.duplicateSubscriptionRef}`
+          : ''
+      }${
+        params.storedSubscriptionRef
+          ? ` kept subscription ${params.storedSubscriptionRef}`
+          : ''
+      }${
+        params.amountCents !== undefined
+          ? ` amount ${params.amountCents} ${params.currency || ''}`.trimEnd()
+          : ''
+      }${params.reason ? ` reason ${params.reason}` : ''} — ${outcome}`
+    );
+    if (params.org) {
+      try {
+        await this._audit.record({
+          orgId: params.org.id,
+          action: isDuplicate
+            ? 'billing.subscription.duplicate_cancelled'
+            : `billing.charge.${params.action}`,
+          resource: 'subscription',
+          resourceId: params.org.id,
+          metadata: {
+            provider: params.providerId,
+            customerRef: params.customerRef,
+            chargeId: params.chargeId ?? null,
+            disputeId: params.disputeId ?? null,
+            amountCents: params.amountCents ?? null,
+            currency: params.currency ?? null,
+            fullRefund: params.fullRefund ?? null,
+            reason: params.reason ?? null,
+            autoRevoked: params.autoRevoked,
+            ...(params.duplicateSubscriptionRef
+              ? { duplicateSubscriptionRef: params.duplicateSubscriptionRef }
+              : {}),
+            ...(params.storedSubscriptionRef
+              ? { storedSubscriptionRef: params.storedSubscriptionRef }
+              : {}),
+            ...(params.eventType ? { eventType: params.eventType } : {}),
+            ...(isDuplicate ? { chargeRefunded: false } : {}),
+            ...(params.operatorDecision
+              ? { operatorDecision: params.operatorDecision }
+              : {}),
+            ...(params.cancellationError
+              ? { cancellationError: params.cancellationError }
+              : {}),
+          },
+        });
+      } catch {
+        /* non-fatal: an alert must never break webhook processing */
+      }
+    }
+    const to = process.env.ADMIN_NOTIFICATIONS_EMAIL?.trim();
+    if (!to) {
+      return;
+    }
+    const orgLabel = params.org
+      ? `${escapeHtml(params.org.name)} (${escapeHtml(params.org.id)})`
+      : 'unknown organization';
+    const amountLabel =
+      params.amountCents !== undefined
+        ? `${(params.amountCents / 100).toFixed(2)} ${(params.currency || '').toUpperCase()}`.trim()
+        : 'unknown';
+    const refundKind = params.fullRefund === false ? 'partial refund' : 'refund';
+    const subject =
+      params.action === 'duplicate_cancelled'
+        ? `Billing alert: duplicate subscription cancelled for ${params.org?.name || params.customerRef}`
+        : params.action === 'disputed'
+          ? `Billing alert: chargeback dispute for ${params.org?.name || params.customerRef}`
+          : `Billing alert: ${refundKind} for ${params.org?.name || params.customerRef}`;
+    const html = `<ul>
+  <li><strong>Provider:</strong> ${escapeHtml(params.providerId)}</li>
+  <li><strong>Organization:</strong> ${orgLabel}</li>
+  <li><strong>Customer:</strong> ${escapeHtml(params.customerRef)}</li>
+  ${params.duplicateSubscriptionRef ? `<li><strong>Duplicate subscription:</strong> ${escapeHtml(params.duplicateSubscriptionRef)} (cancelled)</li>` : ''}
+  ${params.storedSubscriptionRef ? `<li><strong>Kept subscription:</strong> ${escapeHtml(params.storedSubscriptionRef)}</li>` : ''}
+  ${
+    params.chargeId
+      ? `<li><strong>Charge:</strong> ${escapeHtml(params.chargeId)}</li>`
+      : isDuplicate
+        ? `<li><strong>Charge:</strong> not recorded on the subscription webhook — inspect the duplicate subscription's charge and refund it if needed</li>`
+        : ''
+  }
+  ${params.disputeId ? `<li><strong>Dispute:</strong> ${escapeHtml(params.disputeId)}</li>` : ''}
+  <li><strong>Amount:</strong> ${escapeHtml(amountLabel)}</li>
+  ${params.action === 'refunded' ? `<li><strong>Type:</strong> ${params.fullRefund ? 'full refund' : 'partial refund'}</li>` : ''}
+  ${params.reason ? `<li><strong>Reason:</strong> ${escapeHtml(params.reason)}</li>` : ''}
+  <li><strong>Subscription:</strong> ${
+    params.autoRevoked
+      ? 'cancelled immediately'
+      : params.cancellationError
+        ? `cancellation failed: ${escapeHtml(params.cancellationError)}`
+        : params.operatorDecision === 'cancelled'
+          ? 'already cancelled by the operator refund'
+          : params.operatorDecision === 'keep'
+            ? 'kept active by operator refund decision (cancelSubscription=false)'
+            : isDuplicate
+              ? 'duplicate cancelled; kept subscription left active; duplicate charge kept — refund if needed'
+              : 'left active — review and cancel if needed'
+  }</li>
+  <li><strong>Time:</strong> ${new Date().toISOString()}</li>
+</ul>`;
+    try {
+      await this._notificationService.sendEmail(to, subject, html);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to send billing operator alert: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
   }
 
   // Operator plan grants are privileged billing changes: record who granted

@@ -144,6 +144,15 @@ export type NormalizedPaymentEvent =
       providerSubscriptionRef?: string;
       /** App purchase id (`Subscription.identifier`); fallback matcher for legacy rows without a ref. */
       identifier?: string;
+      /**
+       * Set only on a mid-period cancellation the vendor applied immediately at
+       * the subscription level (PayPal `BILLING.SUBSCRIPTION.CANCELLED`) where
+       * paid time may still remain. The orchestrator honors it only when the
+       * live row for this same ref already carries a future `cancelAt`: the
+       * event is recorded and the expiry sweep tears the row down at `cancelAt`.
+       * Refund/void/revoke/delete events must NOT set this — they tear down now.
+       */
+      preservePaidTime?: boolean;
     })
   | (NormalizedEventBase & {
       type: 'payment.succeeded';
@@ -164,6 +173,35 @@ export type NormalizedPaymentEvent =
       providerSubscriptionRef?: string;
       /** Add-on failures notify the billing contact without entering organization dunning. */
       isAddon?: boolean;
+    })
+  | (NormalizedEventBase & {
+      type: 'payment.refunded';
+      providerChargeRef?: string;
+      /**
+       * Subscription the refunded charge paid for (omitted when the vendor
+       * cannot resolve one). Auto-revocation is scoped to the live base
+       * subscription so refunding a cancelled duplicate, add-on, or replaced
+       * subscription's charge cannot tear down the live plan.
+       */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
+      amountCents?: number;
+      currency?: string;
+      /** True when the vendor reports the whole charge refunded (not a partial refund). */
+      fullRefund: boolean;
+    })
+  | (NormalizedEventBase & {
+      type: 'payment.disputed';
+      providerChargeRef?: string;
+      /** Subscription the disputed charge paid for (omitted when unresolved). */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
+      providerDisputeRef?: string;
+      amountCents?: number;
+      currency?: string;
+      reason?: string;
     })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {
@@ -358,6 +396,17 @@ export interface PaymentsCapability {
   ): Promise<{ cancelAt: Date | null; cancelAtPeriodEnd: boolean; canceledNow: boolean }>;
   /** Immediate teardown; reports whether the vendor still had anything to cancel. */
   cancelNow?(customerRef: string): Promise<PaymentsCancelResult>;
+  /**
+   * Cancel one specific subscription at the vendor without touching the org's
+   * other subscriptions on the same customer (used to stop a duplicate
+   * subscription created by a second completed checkout). Reports whether the
+   * vendor still had anything to cancel; absent on providers whose vendors
+   * cannot cancel server-side (the native stores).
+   */
+  cancelSubscription?(
+    customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult>;
   finishTrial?(customerRef: string): Promise<void>;
   checkDiscount?(customerRef: string): Promise<boolean>;
   applyDiscount?(customerRef: string): Promise<boolean>;
@@ -375,6 +424,12 @@ export interface PaymentsCapability {
   cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
+  /**
+   * Add-on types whose vendor subscription is `past_due` (in dunning). The
+   * orchestrator preserves their previously paid capacity during dunning instead
+   * of treating their absence from `listAddonQuantities` as a decrease.
+   */
+  listPastDueAddonTypes?(customerRef: string): Promise<string[]>;
 
   // ---- charges ----
   listCharges?(customerRef: string): Promise<PaymentsCharge[]>;

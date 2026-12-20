@@ -29,6 +29,11 @@ vi.mock('sharp', () => ({
 
 import { TwitterApi } from 'twitter-api-v2';
 import sharp from 'sharp';
+import {
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { XProvider } from './social.adapter';
 
 describe('XProvider analytics pagination', () => {
@@ -45,7 +50,15 @@ describe('XProvider analytics pagination', () => {
     process.env = originalEnv;
   });
 
-  function mockClient(pages: Array<{ data: { data: Array<{ id: string }> }; meta: { next_token?: string } }>) {
+  type MockTimelinePage = {
+    data?: {
+      data?: Array<{ id: string; created_at?: string }>;
+      meta?: { result_count?: number; next_token?: string };
+    };
+    meta?: { result_count?: number; next_token?: string };
+  };
+
+  function mockClient(pages: MockTimelinePage[]) {
     let callIndex = 0;
     const client = {
       v2: {
@@ -360,6 +373,62 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
+  });
+
+  it('emits a zero-filled window when the first timeline page has no data array', async () => {
+    const provider = new XProvider();
+    const client = mockClient([
+      { data: { meta: { result_count: 0, next_token: 'tok-next' } } },
+    ]);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(1);
+    expect(client.v2.tweets).not.toHaveBeenCalled();
+    expect(result.complete).not.toBe(false);
+    expect(result).toHaveLength(6);
+    for (const entry of result) {
+      expect(entry.data).toHaveLength(8);
+      expect(entry.data.every((point) => point.total === '0')).toBe(true);
+    }
+  });
+
+  it('keeps earlier pages when a later timeline page has no data array', async () => {
+    const provider = new XProvider();
+    const client = mockClient([
+      {
+        data: {
+          data: [{ id: 'tweet-1', created_at: new Date().toISOString() }],
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      { data: { meta: { result_count: 0, next_token: 'tok-2' } } },
+    ]);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(2);
+    expect(client.v2.userTimeline).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.objectContaining({ pagination_token: 'tok-1' })
+    );
+    expect(result.complete).not.toBe(false);
+    expect(result).toHaveLength(6);
+    const impressions = result.find((entry) => entry.label === 'IMPRESSION');
+    expect(
+      impressions!.data.reduce(
+        (sum, point) => sum + Number(point.total),
+        0
+      )
+    ).toBe(1);
   });
 
   it('does not install the VPN transport when no dispatcher is active', async () => {
@@ -910,5 +979,158 @@ describe('XProvider bound-config credentials (KAN-1556)', () => {
       })
     );
     expect(client.v2.retweet).toHaveBeenCalledWith('reposter-1', 'tweet-1');
+  });
+});
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+  }
+}
+
+class NonRetriableRefreshTokenError extends Error {
+  override name = 'RefreshTokenError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = ''
+  ) {
+    super(message);
+  }
+}
+
+describe('XProvider.replyToComment outcomes', () => {
+  const reply = (provider: XProvider) =>
+    provider.replyToComment(
+      'user-1',
+      'access-token:access-secret',
+      'post-1',
+      'parent-1',
+      'hello',
+      {} as any,
+      { client_id: 'app-key', client_secret: 'app-secret' } as any
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: vi.fn() as any,
+      RefreshTokenError: NonRetriableRefreshTokenError,
+      BadBodyError: NonRetriableBadBodyError,
+      timer: vi.fn(async () => {}),
+      sharp: undefined as any,
+      readOrFetch: vi.fn(async () => Buffer.from('')),
+      safeFetch: vi.fn() as any,
+    } as any);
+  });
+
+  it('returns the created reply id', async () => {
+    const provider = new XProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ data: { id: 'tweet-2' } }),
+    } as Response);
+
+    const result = await reply(provider);
+
+    expect(result).toMatchObject({
+      platformCommentId: 'tweet-2',
+      parentPlatformCommentId: 'parent-1',
+      content: 'hello',
+    });
+  });
+
+  it('rethrows a definite 403 BadBody error unchanged', async () => {
+    const provider = new XProvider();
+    const rejection = new NonRetriableBadBodyError(
+      'x',
+      '{}',
+      '{}',
+      'X rejected the reply',
+      403
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('rethrows a rate-limit error unchanged', async () => {
+    const provider = new XProvider();
+    const rateLimit = new SocialRateLimitError('x', 429, 'X is rate-limiting requests');
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rateLimit);
+
+    await expect(reply(provider)).rejects.toBe(rateLimit);
+  });
+
+  it('rethrows a refresh-token error unchanged', async () => {
+    const provider = new XProvider();
+    const refreshError = new NonRetriableRefreshTokenError(
+      'x',
+      '{}',
+      '{}',
+      'refresh required'
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(refreshError);
+
+    await expect(reply(provider)).rejects.toBe(refreshError);
+  });
+
+  it('treats a 5xx BadBody error as ambiguous and preserves the status', async () => {
+    const provider = new XProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(
+      new NonRetriableBadBodyError('x', '{}', '{}', 'Unknown Error', 502)
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(502);
+    expect(error.message).toContain('X did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on X before trying again');
+  });
+
+  it('treats a lost response as ambiguous', async () => {
+    const provider = new XProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on X before trying again');
+  });
+
+  it('treats a malformed response body as ambiguous', async () => {
+    const provider = new XProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    } as unknown as Response);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+  });
+
+  it('treats a success body without a reply id as ambiguous', async () => {
+    const provider = new XProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ data: {} }),
+    } as Response);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on X before trying again');
   });
 });

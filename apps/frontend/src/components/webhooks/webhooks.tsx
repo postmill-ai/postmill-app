@@ -118,13 +118,25 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
     setTestResult(null);
     try {
       const res = await fetch(`/webhooks/test-ping/${data?.id}`, { method: 'POST' });
+      if (!res.ok) {
+        setTestResult({
+          success: false,
+          status: res.status,
+          error: await readErrorMessage(
+            res,
+            t('webhook_ping_error', 'Failed to test webhook')
+          ),
+        });
+        return;
+      }
       const result = await res.json();
       setTestResult(result);
     } catch {
       setTestResult({ success: false, status: 0, error: 'Connection failed' });
+    } finally {
+      setTesting(false);
     }
-    setTesting(false);
-  }, [url, data, fetch]);
+  }, [url, data, fetch, t]);
 
   const toggleEvent = useCallback((event: string) => {
     const current = form.getValues('events') || [];

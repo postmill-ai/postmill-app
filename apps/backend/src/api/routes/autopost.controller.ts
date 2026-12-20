@@ -11,10 +11,8 @@ import {
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { Organization } from '@prisma/client';
 import { ApiTags } from '@nestjs/swagger';
-import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
 import { AutopostDto } from '@postmill-ai/nestjs-libraries/dtos/autopost/autopost.dto';
-import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { OnlyURL } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
@@ -29,7 +27,6 @@ export class AutopostController {
   }
 
   @Post('/')
-  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
   @RequirePermission('autopost', 'create')
   async createAutopost(
     @GetOrgFromRequest() org: Organization,
@@ -39,7 +36,6 @@ export class AutopostController {
   }
 
   @Put('/:id')
-  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
   @RequirePermission('autopost', 'update')
   async updateAutopost(
     @GetOrgFromRequest() org: Organization,

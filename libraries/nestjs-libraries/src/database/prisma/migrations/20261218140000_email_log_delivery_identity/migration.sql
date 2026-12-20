@@ -11,8 +11,9 @@
 -- Split from the original combined migration (KAN-2676): this data-only pass
 -- does not take a table-level write lock and leaves ordinary EmailLog writes
 -- unblocked while it scans; only duplicate rows are locked for the merge. The
--- unique index is then built concurrently in 20261218150000 so production is
--- not write-stalled for the index build.
+-- schema guard requires the unique constraint to be attached as a table
+-- constraint, so 20261218150000 builds its index under a blocking table lock
+-- on EmailLog; schedule the upgrade in a maintenance window.
 
 -- Legacy sends without a provider id used synthetic sentinels: 'no-id' in the
 -- send pipeline and Mailgun's 'Queued. Thank you.' response message. Nulling

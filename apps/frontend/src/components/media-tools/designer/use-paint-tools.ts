@@ -8,6 +8,7 @@ import {
   ensureBuffer,
   getBuffer,
   commitBuffer,
+  discardCommit,
   buildRasterElement,
   captureLayerPixels,
   reconcileBuffersWithDoc,
@@ -514,13 +515,22 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const outputIndex = target?.outputIndex ?? state.currentOutput;
       const pageIndex = target?.pageIndex ?? state.currentPage;
       const targetRef = { outputIndex, pageIndex };
-      const refuse = () => {
+      // A refused write (target missing, locked or frozen) is never silent:
+      // delete the orphaned upload (KAN-2830) and tell the user the stroke was
+      // not saved (KAN-2787), naming the leftover copy if the delete failed.
+      const refuse = async () => {
         reconcileBuffersWithDoc(state.doc);
+        const discarded = await discardCommit(result, fetchFn);
         toaster.show(
-          t(
-            'designer_layer_save_failed',
-            "Couldn't save that layer. It may be missing, locked, or frozen."
-          ),
+          discarded
+            ? t(
+                'designer_layer_save_failed',
+                "Couldn't save that layer. It may be missing, locked, or frozen."
+              )
+            : t(
+                'designer_layer_cleanup_failed',
+                "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+              ),
           'warning'
         );
       };
@@ -546,7 +556,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
               targetRef
             );
         if (accepted) state.pushHistory();
-        else refuse();
+        else await refuse();
         return;
       }
       const trackId = rasterClipTrack.current;
@@ -563,7 +573,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       // Only a landed write earns an undo entry; a target removed or locked
       // mid-stroke refuses the commit and must not record a local history step.
       if (accepted) state.pushHistory();
-      else refuse();
+      else await refuse();
     }
   }, [fetchFn, store, toaster, t]);
 

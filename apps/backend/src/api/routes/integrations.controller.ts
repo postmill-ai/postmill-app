@@ -587,13 +587,10 @@ export class IntegrationsController {
               batch.updates,
               batch.nextCursor,
               info ?? undefined,
-              // `getClientInformation('telegram', org.id)` only returns
-              // credentials when it resolved the platform env bot, which every
-              // unbound Telegram integration shares (`providerConfigId: null`).
-              // When it returns undefined, `getBotId` falls back to the warmed
-              // per-org BYO credential, whose bound integrations are not
-              // identifiable here — keep target resolution unscoped rather
-              // than dropping those replies.
+              // Target resolution is keyed by the resolved bot token
+              // (`info` credentials or `resolvedBotToken` fallback), so every
+              // config row or env unbound integration using that token is
+              // considered. The legacy provider config id is unused.
               info ? null : undefined,
               resolvedBotToken
             ),

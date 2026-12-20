@@ -7,6 +7,7 @@ import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 const mockImageModelGenerate = vi.fn().mockResolvedValue('https://cdn.example.com/image.png');
 const mockImageModelGenerateWithMetadata = vi.fn().mockResolvedValue({
@@ -3771,6 +3772,76 @@ describe('AiMediaService', () => {
       );
       const result = await service.generateImage('a cat', { orgId: 'org-1' });
       expect(result).toBe('https://cdn.example.com/image.png');
+    });
+  });
+
+  describe('media budget admission reservations (KAN-2724)', () => {
+    it('leases the operation cost for every media operation', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-1' });
+
+      for (const [operation, costUsd] of Object.entries(OPERATION_COST_USD)) {
+        mockCheckBudget.mockClear();
+        await (service as any)._assertMediaBudget('org-1', 'openai', operation);
+        expect(mockCheckBudget).toHaveBeenCalledWith('media', 'org-1', 'openai', {
+          reservationUsd: costUsd,
+        });
+      }
+    });
+
+    it('admits parallel media calls whose combined leases fit under the cap', async () => {
+      // With 0.10 USD of headroom the old 1 USD default let the first call lease
+      // all headroom and rejected the second. Two 0.04 USD image calls fit.
+      const cap = 0.1;
+      const buffer = 0.001;
+      const activeLeases = new Map<string, number>();
+      let reserved = 0;
+      let sequence = 0;
+      const budget = {
+        checkBudget: vi.fn(async (_scope: string, _orgId: string, _provider: string, options?: { reservationUsd?: number }) => {
+          if (reserved >= cap - buffer) {
+            return { allowed: false, reason: 'org_budget_exceeded' };
+          }
+          // Mirror _admitWithReservation: lease at most the remaining headroom.
+          const leaseUsd = Math.min(options?.reservationUsd ?? 1, cap - reserved);
+          const reservationId = `lease-${++sequence}`;
+          activeLeases.set(reservationId, leaseUsd);
+          reserved += leaseUsd;
+          return { allowed: true, reservationId };
+        }),
+        recordSpend: vi.fn(async (data: { reservationId?: string }) => {
+          const leaseUsd = data.reservationId ? activeLeases.get(data.reservationId) : undefined;
+          if (leaseUsd !== undefined) {
+            reserved -= leaseUsd;
+            activeLeases.delete(data.reservationId!);
+          }
+        }),
+        releaseReservation: vi.fn(async (reservationId?: string) => {
+          const leaseUsd = reservationId ? activeLeases.get(reservationId) : undefined;
+          if (leaseUsd !== undefined) {
+            reserved -= leaseUsd;
+            activeLeases.delete(reservationId!);
+          }
+        }),
+      };
+      const adapter = makeAdapter('openai', { image: true });
+      const { service } = setup([adapter], undefined, undefined, budget as any);
+
+      const results = await Promise.all([
+        service.generateImage('a cat', { orgId: 'org-1' }),
+        service.generateImage('a dog', { orgId: 'org-1' }),
+      ]);
+
+      expect(results).toEqual([
+        'https://provider.example.com/openai.png',
+        'https://provider.example.com/openai.png',
+      ]);
+      expect(adapter.generateImage).toHaveBeenCalledTimes(2);
+      expect(budget.checkBudget).toHaveBeenCalledTimes(2);
+      for (const call of budget.checkBudget.mock.calls) {
+        expect(call[3]).toEqual({ reservationUsd: OPERATION_COST_USD.image });
+      }
     });
   });
 

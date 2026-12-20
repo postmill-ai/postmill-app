@@ -1,6 +1,9 @@
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import {
   RefreshTokenError,
   BadBodyError,
@@ -8,15 +11,23 @@ import {
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import {
   redactError,
+  SOCIAL_POST_STATUS_OUTCOME_UNKNOWN,
   SocialProvider,
   SocialPostPartialError,
   splitReleaseIds,
 } from '@postmill-ai/provider-kernel';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
 
 const MAX_RETRIES = 5;
+
+const OUTCOME_UNKNOWN_REVIEW_MESSAGE =
+  'Publish outcome unknown: the provider accepted the post without returning a post id. Verify the channel before rescheduling.';
 
 // Internal settings key holding the resumable state of a scheduled comment
 // fan-out that already wrote to some targets before a later target failed.
@@ -276,6 +287,25 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
+    // KAN-2707: a workspace with no live plan must fail the scheduled post with
+    // an actionable error rather than the generic "No Post" produced when the
+    // fetch helpers used to hide the post. Checked after the stale-event no-op
+    // so a duplicate event cannot flip an already-published post to ERROR.
+    const hasActivePlan = await step.run('check-active-plan', () =>
+      postActivity.hasActivePublishingPlan(organizationId)
+    );
+    if (!hasActivePlan) {
+      await step.run('mark-error-no-active-plan', () =>
+        postActivity.changeState(
+          postId,
+          'ERROR',
+          organizationId,
+          NO_ACTIVE_PLAN_MESSAGE
+        )
+      );
+      return;
+    }
+
     if (!postNow) {
       const publishDate = dayjs((firstPost as any).publishDate);
       const sleepMs = publishDate.isBefore(dayjs())
@@ -301,18 +331,24 @@ const runPostPublish = (postActivity: PostActivity) =>
     let currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
-    const claimed = await step.run('claim-publish', () =>
-      repeat
-        ? postActivity.claimForRepeat(
-            postId,
-            organizationId,
-            currentRepeatGeneration,
-            new Date(currentOccurrenceDate)
-          )
-        : postActivity.claimForPublish(postId, organizationId, runId)
-    );
-    if (!claimed) {
-      return;
+    // Repeat occurrences claim their generation up front (their state stays
+    // PUBLISHED). Normal/retried publishes claim inside the item loop right
+    // before the provider attempt: a retried thread child can wait up to a day
+    // on its configured comment delay or organization-pause resume, and
+    // claiming it before that wait would leave a live run looking like an
+    // abandoned child to the stale sweep (KAN-2776, KAN-2774).
+    if (repeat) {
+      const claimed = await step.run('claim-publish', () =>
+        postActivity.claimForRepeat(
+          postId,
+          organizationId,
+          currentRepeatGeneration,
+          new Date(currentOccurrenceDate)
+        )
+      );
+      if (!claimed) {
+        return;
+      }
     }
 
     const postsListBefore = await step.run('get-posts-list', () =>
@@ -442,30 +478,108 @@ const runPostPublish = (postActivity: PostActivity) =>
         attemptedPostId = existingRetryState.pendingPostId;
         attemptedLastCommentId = existingRetryState.pendingLastCommentId;
       }
+      // True only when this run actually won the QUEUE->PUBLISHING claim for
+      // postsList[i]. A row that was already PUBLISHED (a retried recurring
+      // occurrence reposting an earlier occurrence's thread children) or a
+      // repeat occurrence (which stays PUBLISHED) is intentionally not claimed
+      // here, so its zero-row attempt stamp is not a lost claim.
+      let claimedThisRun = false;
+
+      if (i > 0) {
+        if (postsList[i].delay) {
+          await step.sleep(
+            'wait-comment-delay',
+            60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
+          );
+        }
+
+        if (await waitForResume(`comment-${i}`)) {
+          return;
+        }
+      }
+
+      // Claim immediately before the provider attempt. For a retried thread
+      // child this happens after the comment-delay/resume wait above, so a
+      // live run is never left claimed-but-unattempted while it sleeps
+      // (KAN-2776); a genuinely dead run that claimed here and never stamped
+      // the attempt is still flagged ERROR by recoverStalePublishing.
+      if (isResumedChildRetry && i === resumeIndex) {
+        const childClaimed = await step.run('claim-publish', () =>
+          postActivity.claimForPublish(postsList[i].id, organizationId, runId)
+        );
+        if (!childClaimed) {
+          return;
+        }
+        claimedThisRun = true;
+      } else if (i === 0 && !repeat) {
+        const claimed = await step.run('claim-publish', () =>
+          postActivity.claimForPublish(postsList[i].id, organizationId, runId)
+        );
+        if (!claimed) {
+          return;
+        }
+        claimedThisRun = true;
+      } else if (i > 0 && !repeat) {
+        // KAN-2773: every other follow-up child (including the trailing
+        // children after a resumed thread retry) must claim itself right
+        // before its provider call, so a crash after the call leaves it
+        // PUBLISHING for stale recovery instead of an unreachable QUEUE. A
+        // memoized step keeps the claim idempotent across Inngest retries.
+        // KAN-2817: this child-specific claim accepts QUEUE, DRAFT and ERROR
+        // (a draft thread scheduled only moves its root to QUEUE; a failed
+        // thread's children are flagged ERROR), while a PUBLISHING child owned
+        // by another run still yields zero and breaks the loop. Repeat
+        // occurrences keep their existing root-only claim/repost behaviour. A
+        // child that is already PUBLISHED (retried recurring occurrence)
+        // legitimately yields a zero-row claim and is reposted.
+        const childClaimed = await step.run(`claim-comment-child-${i}`, () =>
+          postActivity.claimChildForPublish(
+            postsList[i].id,
+            organizationId,
+            runId
+          )
+        );
+        if (!childClaimed && postsList[i].state !== 'PUBLISHED') {
+          break postItems;
+        }
+        claimedThisRun = !!childClaimed;
+      }
 
       // Publish only. Once this succeeds the provider has accepted the post, so
       // a later bookkeeping failure must never be reported as a publish failure
       // (KAN-938). `update-post` and `notify-published` live outside this try.
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        let handlingOutcomeUnknown = false;
         try {
+          let publishResult: any[] | undefined;
           if (i === 0) {
             // KAN-948: stamp the attempt immediately before the provider call,
             // inside the existing step id so in-flight runs replay their memo.
             // A run that dies before this point never reached the provider and
             // is safe for stale recovery to re-queue.
             const result = await step.run('post-social', async () => {
-              await postActivity.markPublishAttempt(
+              const stamped = await postActivity.markPublishAttempt(
                 postsList[i].id,
                 organizationId
               );
+              // Only a row this run actually claimed QUEUE->PUBLISHING can
+              // lose that claim. Repeat occurrences and already-PUBLISHED
+              // thread children on a retried recurring occurrence legitimately
+              // match zero rows, so they are never gated on the stamp.
+              if (claimedThisRun && !stamped) {
+                // Stale recovery requeued the row before this live run reached
+                // the provider. Do not publish against a lost claim.
+                return [];
+              }
               return postActivity.postSocial(
                 post.integration as Integration,
                 [postsList[i]],
                 currentOccurrenceIso
               );
             });
-            // Empty result = the post was deleted after the claim; end the run
-            // quietly (no update-post, no ERROR state, no failure notification).
+            // Empty result = the post was deleted after the claim (or the claim
+            // was lost before the provider call); end the run quietly (no
+            // update-post, no ERROR state, no failure notification).
             if (!result?.length) {
               return;
             }
@@ -473,22 +587,33 @@ const runPostPublish = (postActivity: PostActivity) =>
               result,
               post.integration?.providerIdentifier ?? ''
             );
-            postsResults.push(...result);
+            publishResult = result;
           } else {
-            if (postsList[i].delay) {
-              await step.sleep(
-                'wait-comment-delay',
-                60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
-              );
-            }
-
-            if (await waitForResume(`comment-${i}`)) {
-              return;
-            }
-
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
+                // KAN-2756 / KAN-2773: stamp the attempt for every child whose
+                // provider call may execute, immediately before that call. A
+                // retried child is claimed PUBLISHING by this run, and every
+                // follow-up child claims itself just above; keeping the stamp
+                // inside the existing step id lets in-flight runs replay their
+                // memo instead of re-stamping. A run that dies before this
+                // point never reached the provider and is safe to re-queue;
+                // one that dies after is flagged ERROR by stale recovery for
+                // review, not reset to a QUEUE the finder never re-dispatches.
+                const stamped = await postActivity.markPublishAttempt(
+                  postsList[i].id,
+                  organizationId
+                );
+                // KAN-2774: if this run won the row's claim and stale recovery
+                // has since moved it out of PUBLISHING before the provider
+                // call, skip the provider rather than publishing against a lost
+                // claim. Repeat occurrences and already-PUBLISHED thread
+                // children of a retried recurring occurrence were not claimed
+                // by this run, so their zero-row stamp is expected.
+                if (claimedThisRun && !stamped) {
+                  return { ok: true as const, responses: [] as any[] };
+                }
                 try {
                   return {
                     ok: true as const,
@@ -579,15 +704,106 @@ const runPostPublish = (postActivity: PostActivity) =>
               };
               result = [merged, ...result.slice(1)];
             }
-            postsResults.push(...result);
+            publishResult = result;
           }
 
+          const outcomeUnknownResponse = (publishResult || []).find(
+            (response: any) =>
+              String(response?.status || '')
+                .trim()
+                .toLowerCase() === SOCIAL_POST_STATUS_OUTCOME_UNKNOWN
+          );
+          if (outcomeUnknownResponse) {
+            // The provider accepted the write but could not confirm the
+            // platform id (e.g. Reddit's submit websocket went silent and the
+            // submitted-listing lookup found nothing). The post may already be
+            // live, so this is not a definite failure: mark it for review and
+            // send the neutral outcome-unknown notice, never the failure notice
+            // or post.failed webhook that invite a duplicate retry. A failure
+            // in these review steps must propagate (Inngest retries them using
+            // the memoized publish result), not fall into the publish-failure
+            // catch below.
+            handlingOutcomeUnknown = true;
+            const baseReviewMessage =
+              typeof outcomeUnknownResponse.error === 'string' &&
+              outcomeUnknownResponse.error.trim()
+                ? redactError(outcomeUnknownResponse.error.trim(), 500)
+                : OUTCOME_UNKNOWN_REVIEW_MESSAGE;
+            const unknownPostId =
+              typeof outcomeUnknownResponse.postId === 'string'
+                ? outcomeUnknownResponse.postId.trim()
+                : '';
+            const unknownReleaseURL =
+              typeof outcomeUnknownResponse.releaseURL === 'string'
+                ? outcomeUnknownResponse.releaseURL.trim()
+                : '';
+            const resolvedSummary =
+              formatReleaseUrlsWithDestinations(unknownReleaseURL);
+            const reviewMessage = resolvedSummary
+              ? `${baseReviewMessage} Already published: ${resolvedSummary}.`
+              : baseReviewMessage;
+            if (unknownPostId) {
+              await step.run('save-partial-outcome-unknown', async () => {
+                if (typeof postActivity.savePartialPost === 'function') {
+                  await postActivity.savePartialPost(
+                    postsList[i].id,
+                    unknownPostId,
+                    unknownReleaseURL,
+                    organizationId
+                  );
+                }
+              });
+            }
+            await step.run('mark-outcome-unknown', () =>
+              postActivity.changeState(
+                postsList[i].id,
+                'ERROR',
+                organizationId,
+                reviewMessage,
+                i === 0 ? postsList : [postsList[i]]
+              )
+            );
+            const integrationName =
+              post?.integration?.name ??
+              capitalize(post?.integration?.providerIdentifier ?? '');
+            if (splitReleaseUrls(unknownReleaseURL).length) {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage,
+                  unknownReleaseURL
+                )
+              );
+            } else {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage
+                )
+              );
+            }
+            if (i === 0) {
+              return;
+            }
+            break postItems;
+          }
+
+          if (publishResult) {
+            postsResults.push(...publishResult);
+          }
           assertPlatformPostId(
             post.integration.providerIdentifier,
             postsResults[i]
           );
           break;
         } catch (err) {
+          if (handlingOutcomeUnknown) {
+            throw err;
+          }
           const rawErrorMessage = (err as any)?.message;
           const safeErrorMessage =
             typeof rawErrorMessage === 'string' && rawErrorMessage

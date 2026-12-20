@@ -54,6 +54,26 @@ import { usePreferredLanguageSync } from '@postmill-ai/frontend/components/layou
 import { GuidedTourProvider } from '@postmill-ai/frontend/components/guided-tour/provider';
 import { clearNoWorkspaceMediaNotices } from '@postmill-ai/frontend/components/layout/no.workspace';
 
+// Routes that stay reachable while a billing-enabled workspace has no live
+// plan. Billing/checkout surfaces belong to getting a plan; `/user/me` is the
+// self-scoped account area (email verification, account deletion). Invite joins
+// run in proxy.ts before this shell renders, and logout / organization switch /
+// leave organization live inside the gate itself.
+export const BILLING_GATE_EXEMPT_PREFIXES = [
+  '/billing',
+  '/settings/subscription',
+  '/user/me',
+];
+
+export const isBillingGateExemptPath = (
+  pathname: string | null | undefined
+): boolean => {
+  if (!pathname) return false;
+  return BILLING_GATE_EXEMPT_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+};
+
 export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
   const t = useT();
@@ -118,8 +138,21 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const permissions = usePermissions();
   const canCompleteSetup =
     permissions.isSuperAdmin || permissions.isOwner || permissions.isAdmin;
+  // With billing on, a workspace without a live plan is gated behind the plan
+  // picker before setup or any app route (except the explicit account/billing
+  // escapes). Billing off is self-hosted and never gates. The setup redirect
+  // waits for a live plan too so the gate cannot bounce the exempt routes
+  // (billing/checkout, account) back to /setup, where the same gate renders.
+  const paywallApplies =
+    !!user && billingEnabled && isGeneral && !user.hasLivePlan;
+  const showFirstPurchaseGate =
+    paywallApplies && !isBillingGateExemptPath(pathname);
   const setupIncomplete = !!user && !user.setupCompleted;
-  const mustSetup = setupIncomplete && permissions.isResolved && canCompleteSetup;
+  const mustSetup =
+    setupIncomplete &&
+    permissions.isResolved &&
+    canCompleteSetup &&
+    !paywallApplies;
 
   useEffect(() => {
     if (mustSetup) {
@@ -161,7 +194,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   // not `isResolved`: a failed /settings/roles/me (e.g. throttled) leaves `isResolved` false
   // forever, which used to blank the page permanently. Once the lookup has settled either way
   // we render the app — an unresolvable role simply can't complete setup.
-  if (setupIncomplete && !permissions.isLoaded) return null;
+  if (setupIncomplete && !permissions.isLoaded && !paywallApplies) return null;
   if (mustSetup) return null;
 
   return (
@@ -189,7 +222,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
                 jakartaSans.className
               )}
             >
-              {user.tier === 'FREE' && isGeneral && billingEnabled ? (
+              {showFirstPurchaseGate ? (
                 <FirstBillingComponent />
               ) : (
                 <>

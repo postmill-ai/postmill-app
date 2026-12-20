@@ -13,6 +13,8 @@ import { ToolTip } from '@postmill-ai/frontend/components/layout/top.tip';
 import { Toaster } from '@postmill-ai/react/toaster/toaster';
 import { MantineWrapper } from '@postmill-ai/react/helpers/mantine.wrapper';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useVariables } from '@postmill-ai/react/helpers/variable.context';
+import { FirstBillingComponent } from '@postmill-ai/frontend/components/billing/first.billing.component';
 import dynamic from 'next/dynamic';
 import {
   SetupGuideButton,
@@ -27,6 +29,7 @@ const ModeComponent = dynamic(
 export function SetupShell({ children }: { children: ReactNode }) {
   const fetch = useFetch();
   const t = useT();
+  const { billingEnabled, isGeneral } = useVariables();
 
   const load = useCallback(
     async (path: string) => {
@@ -93,6 +96,28 @@ export function SetupShell({ children }: { children: ReactNode }) {
       );
     }
     return null;
+  }
+
+  // Setup configures providers and is part of the app shell: with billing on, a
+  // workspace without a live plan must land on the plan picker instead, or a
+  // freshly registered owner would reach setup without ever seeing the gate.
+  if (billingEnabled && isGeneral && !user.hasLivePlan) {
+    return (
+      <ContextWrapper user={user}>
+        <MantineWrapper>
+          <ToolTip />
+          <Toaster />
+          <div
+            className={clsx(
+              'flex flex-col min-h-screen min-w-full text-newTextColor p-[12px]',
+              jakartaSans.className
+            )}
+          >
+            <FirstBillingComponent />
+          </div>
+        </MantineWrapper>
+      </ContextWrapper>
+    );
   }
 
   return (

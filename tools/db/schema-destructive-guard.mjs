@@ -9,15 +9,49 @@
  *   - DROP TABLE
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
+ *   - DROP TYPE
  *   - RENAME COLUMN
  *   - RENAME CONSTRAINT
  *   - RENAME TABLE (ALTER TABLE ... RENAME TO)
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
  *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
+ * It also reports "needs a data pre-check" findings when a statement can fail
+ * on existing production data even though it is not immediate data loss:
+ *
+ *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates).
+ *     Partial unique indexes (`... WHERE ...`) are exempt because PostgreSQL
+ *     has no equivalent ALTER TABLE ... ADD CONSTRAINT UNIQUE form; review
+ *     their cleanup manually in the migration.
+ *   - ALTER COLUMN ... SET DATA TYPE / TYPE on an existing table (can fail on
+ *     values that do not cast)
+ *   - ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY on an existing table
+ *     (can fail on orphan rows)
+ *
+ * A table created earlier in the same migration is exempt from the data
+ * pre-check findings because it has no existing production rows.
+ *
+ * A data pre-check finding can be acknowledged per statement with a comment on
+ * the line immediately before the statement:
+ *
+ *   -- schema-guard: data-precheck <reason>
+ *   CREATE UNIQUE INDEX ...
+ *
+ * The reason is required and must be non-empty. An acknowledged finding is
+ * reported as acknowledged and does not fail the guard. Use it only when the
+ * migration itself deduplicates or cleans orphan rows before the statement, or
+ * when the target table is known to be empty. Destructive findings (DROP,
+ * RENAME, ADD COLUMN ... NOT NULL without DEFAULT, ALTER COLUMN ... SET NOT
+ * NULL) can never be acknowledged this way.
+ *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
  *   cat pending.sql | node tools/db/schema-destructive-guard.mjs
+ *   node tools/db/schema-destructive-guard.mjs --file pending.sql --ignore-data-prechecks
+ *
+ * --ignore-data-prechecks suppresses only the "needs a data pre-check"
+ * findings (historical accumulated schema diffs use it; migration files are
+ * still scanned with every finding enabled).
  *
  * Exit codes:
  *   1  destructive/unsafe statement(s) found and ALLOW_DESTRUCTIVE_SCHEMA !== 'true'
@@ -369,6 +403,16 @@ function isAlterTableStatement(masked) {
 // would treat those names as non-identifiers and miss them. An ASCII digit may
 // not start a name, and `$` may only continue one.
 const IDENTIFIER_WORD = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u;
+const IDENTIFIER_WORD_AT = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
+// Read the full unquoted identifier starting at `index`. PostgreSQL accepts
+// arbitrarily long identifier text in a statement (truncating to 63 bytes
+// server-side), so a capped scan would split one identifier into a word plus a
+// tail that can look like a keyword (e.g. 128 characters followed by `WHERE`).
+function identifierWordAt(sql, index) {
+  IDENTIFIER_WORD_AT.lastIndex = index;
+  const match = IDENTIFIER_WORD_AT.exec(sql);
+  return match ? match[0] : null;
+}
 const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/u;
 // The same classes for text that may also hold whitespace, dots, a quoted
 // identifier or an inheritance `*` (the relation head of an ALTER TABLE).
@@ -653,9 +697,9 @@ function tokenAt(sql, index) {
     // token that follows it (`RENAME "a" TO "b"`).
     return { token: '"', start, end: quotedIdentifierEnd(sql, i) };
   }
-  const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
+  const word = identifierWordAt(sql, i);
   return word
-    ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
+    ? { token: word.toUpperCase(), start, end: i + word.length }
     : { token: sql[i] ?? '', start, end: i + 1 };
 }
 
@@ -668,10 +712,28 @@ function isIdentifierToken(token) {
 // The normalized name of the identifier token at `token`: unquoted names fold
 // only ASCII letters to lowercase (as PostgreSQL does, leaving non-ASCII code
 // points unchanged) while quoted names keep their case with doubled quotes
-// undone.
+// undone. Unicode-escaped quoted identifiers (`U&"..."`, with an optional
+// `UESCAPE` clause) are decoded to the name PostgreSQL sees so CREATE/ALTER/
+// INDEX statements agree on the same relation key.
 function normalizedIdentifier(sql, token) {
+  if (token.token === '"') {
+    const rawStart = token.start;
+    if (
+      (sql[rawStart] === 'U' || sql[rawStart] === 'u') &&
+      sql[rawStart + 1] === '&' &&
+      sql[rawStart + 2] === '"'
+    ) {
+      const quoteStart = rawStart + 2;
+      const quoteEnd = quotedIdentifierEnd(sql, quoteStart);
+      const rawBody = sql.slice(quoteStart + 1, Math.max(quoteStart + 1, quoteEnd - 1));
+      const clause = unicodeEscapeClauseAfter(sql, quoteEnd, token.end);
+      const escapeChar = clause?.escapeChar ?? '\\';
+      return decodeUnicodeIdentifierBody(rawBody, escapeChar);
+    }
+    const raw = sql.slice(token.start, token.end);
+    return raw.slice(1, -1).replaceAll('""', '"');
+  }
   const raw = sql.slice(token.start, token.end);
-  if (token.token === '"') return raw.slice(1, -1).replaceAll('""', '"');
   return raw.replace(/[A-Z]/g, (char) => char.toLowerCase());
 }
 
@@ -687,17 +749,12 @@ function skipIfExistsClause(sql, index) {
 }
 
 // One identifier segment of a possibly schema-qualified relation name at
-// `index`. PostgreSQL's Unicode-escaped quoted identifier syntax (`U&"..."`)
-// is deliberately not decoded: conservatively refusing it keeps a temporary
-// table from being registered under the wrong name and keeps a persistent drop
-// from being matched to a live temporary relation.
+// `index`. tokenAt consumes `U&"..."` (and its optional UESCAPE clause) as one
+// quoted identifier token starting at `U`; normalizedIdentifier decodes it so
+// relation matching uses PostgreSQL's actual name.
 function relationSegmentAt(sql, index) {
   const token = tokenAt(sql, index);
   if (!isIdentifierToken(token.token)) return null;
-  // tokenAt consumes `U&"..."` (and its optional UESCAPE clause) as one quoted
-  // identifier token starting at `U`, so detect it from the raw prefix rather
-  // than from the token kind alone.
-  if (token.token === '"' && sql[token.start] !== '"') return null;
   if (token.token === 'U' && tokenAt(sql, token.end).token === '&') return null;
   return { parts: [normalizedIdentifier(sql, token)], end: token.end };
 }
@@ -2415,6 +2472,10 @@ function maskForRenameScan(sql, inCodeBody = false) {
           if (expression.code.trim() || expression.unresolved || expression.hasPlaceholder) {
             bodies.push({
               synthetic: true,
+              commandExpression: true,
+              conditional: expressionHasConditionalFlow(
+                sql.slice(i + word[0].length, expression.end)
+              ),
               code: expression.code,
               map: expression.map,
               end: expression.end,
@@ -2784,6 +2845,13 @@ function collectDropFindings(
         isColumnTarget(code, index + 4, 'DROP'),
     ],
     [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+    [
+      /\bDROP\s+TYPE\b/g,
+      'DROP TYPE',
+      (index) =>
+        !startsAlterTableAction(upper, index) &&
+        !isAlterColumnSubaction(upper, index),
+    ],
   ];
   for (const [pattern, kind, accept] of dropPatterns) {
     pattern.lastIndex = 0;
@@ -2915,6 +2983,454 @@ function columnOperation(clause, pattern, keywordLength, base, sql, verb, inAlte
   return null;
 }
 
+// Parse the `ALTER [FOREIGN] TABLE [IF EXISTS] [ONLY] [schema.]name [*]` head
+// at `index` in masked SQL (quoted identifiers still visible). Returns the
+// normalized table key and the offset of the first action token, or null.
+function alterTableHeadAt(sql, index) {
+  const head = /^ALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(sql.slice(index));
+  if (!head) return null;
+  let cursor = skipIfExistsClause(sql, index + head[0].length);
+  let token = tokenAt(sql, cursor);
+  if (token.token === 'ONLY') cursor = token.end;
+  const name = relationNameAt(sql, cursor);
+  if (!name) return null;
+  let end = name.end;
+  token = tokenAt(sql, end);
+  if (token.token === '*') end = token.end;
+  return { key: JSON.stringify(name.parts), actionStart: end };
+}
+
+// True when `keyword` appears as a whole token in the statement span
+// [start, end) of `sql`. Tokenizing (rather than an ASCII `\b` regex) keeps
+// identifiers containing keyword text — quoted names or unquoted names with
+// `$` or non-ASCII characters — from being read as the keyword itself.
+function spanHasKeywordToken(sql, start, end, keyword) {
+  let cursor = start;
+  while (cursor < end) {
+    const token = tokenAt(sql, cursor);
+    if (token.start >= end) break;
+    if (token.token === keyword) return true;
+    cursor = token.end > cursor ? token.end : cursor + 1;
+  }
+  return false;
+}
+
+// Parse the table a `CREATE UNIQUE INDEX` at `keywordIndex` builds on
+// (keywordIndex points just after `CREATE UNIQUE INDEX`). Returns null when
+// the statement cannot be parsed; callers treat that as an existing table so
+// an unusual form still gets reviewed.
+function createUniqueIndexTableAt(sql, keywordIndex) {
+  let cursor = keywordIndex;
+  let token = tokenAt(sql, cursor);
+  if (token.token === 'CONCURRENTLY') cursor = token.end;
+  cursor = skipIfExistsClause(sql, cursor);
+  token = tokenAt(sql, cursor);
+  if (token.token !== 'ON') {
+    const indexName = relationNameAt(sql, cursor);
+    if (!indexName) return null;
+    cursor = indexName.end;
+    token = tokenAt(sql, cursor);
+    if (token.token !== 'ON') return null;
+  }
+  cursor = token.end;
+  token = tokenAt(sql, cursor);
+  if (token.token === 'ONLY') cursor = token.end;
+  const table = relationNameAt(sql, cursor);
+  if (!table) return null;
+  return { key: JSON.stringify(table.parts) };
+}
+
+function normalizedSpanText(text, start, end) {
+  return text
+    .slice(start, end)
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+// Key of a table registered as created by an unconditional CREATE TABLE that
+// cannot already exist or contain copied rows. IF NOT EXISTS may target an
+// existing table, and AS SELECT/CTAS populates rows from an existing query, so
+// both are treated as existing tables for data pre-check exemptions.
+function unconditionalEmptyCreatedTableKey(sql, keywordEnd, statementEnd) {
+  const afterIfExists = skipIfExistsClause(sql, keywordEnd);
+  if (afterIfExists !== keywordEnd) return null;
+  const name = relationNameAt(sql, afterIfExists);
+  if (!name) return null;
+
+  // Look for a top-level AS (AS SELECT / CTAS) after the optional column list.
+  let depth = 0;
+  let cursor = name.end;
+  while (cursor < statementEnd) {
+    const token = tokenAt(sql, cursor);
+    if (token.start >= statementEnd) break;
+    if (token.token === '(') depth += 1;
+    else if (token.token === ')') {
+      if (depth > 0) depth -= 1;
+    } else if (token.token === 'AS' && depth === 0) {
+      return null;
+    }
+    cursor = token.end > cursor ? token.end : cursor + 1;
+  }
+  return JSON.stringify(name.parts);
+}
+
+// True when an executable code body contains conditional, loop, exception or
+// dynamic control flow. A CREATE TABLE inside such a body may not run on every
+// path (and may therefore hit an existing table), so its table is not safe to
+// register as row-free for data pre-check exemptions. Mirrors the conservative
+// flow-control check used for temporary-table drop exemptions.
+function codeBodyHasConditionalFlow(code) {
+  const nested = maskForRenameScan(code, true);
+  const nestedScan = maskSqlStandardFunctionBodies(nested.masked);
+  // Dynamic EXECUTE itself is unconditional when it is not nested in another
+  // control-flow construct; its command string is scanned as its own body.
+  const flowControl =
+    /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|PERFORM)\b/i;
+  return flowControl.test(maskQuotedIdentifiers(nestedScan));
+}
+
+// True when a plpgsql EXECUTE command expression itself selects its command
+// conditionally (CASE/COALESCE/NULLIF) rather than evaluating to one
+// unconditional SQL string. `maskForRenameScan` blanks the EXECUTE expression
+// in the enclosing body, so conditional flow inside the expression has to be
+// checked against the expression text directly.
+function expressionHasConditionalFlow(expression) {
+  const { masked } = maskForRenameScan(expression, false);
+  const scan = maskQuotedIdentifiers(maskSqlStandardFunctionBodies(masked));
+  return /\b(?:CASE|WHEN|THEN|ELSE|COALESCE|NULLIF)\b/i.test(scan);
+}
+
+const DATA_PRECHECK_ACKNOWLEDGEMENT = /^schema-guard:\s*data-precheck(?:\s+(.*))?$/i;
+
+// Parse a single comment line as a data pre-check acknowledgement:
+//   -- schema-guard: data-precheck <reason>
+// A one-line block comment (`/* schema-guard: data-precheck <reason> */`) is
+// accepted too. The reason is required and must be non-empty.
+function parseDataPrecheckAcknowledgement(line) {
+  let body = line.trim();
+  if (body.startsWith('--')) {
+    body = body.slice(2).trim();
+  } else if (body.startsWith('/*') && body.endsWith('*/')) {
+    body = body.slice(2, -2).trim();
+  } else {
+    return null;
+  }
+  const match = DATA_PRECHECK_ACKNOWLEDGEMENT.exec(body);
+  if (!match) return null;
+  const reason = (match[1] ?? '').trim();
+  if (reason.length === 0) return { acknowledged: false, invalid: true, reason: '' };
+  return { acknowledged: true, reason };
+}
+
+// The acknowledgement comment immediately before the statement starting at
+// `start` (within [start, end) of `code`). `masked` is `code` with comments
+// and non-executed literals blanked, so the first non-whitespace character is
+// the statement's first executable token. The comment must be on its own line
+// directly above that token.
+function dataPrecheckAcknowledgementForStatement(code, masked, start, end) {
+  let statementStart = start;
+  while (statementStart < end && /\s/.test(masked[statementStart])) statementStart++;
+  if (statementStart >= end) return null;
+
+  let lineStart = statementStart;
+  while (
+    lineStart > 0 &&
+    code[lineStart - 1] !== '\n' &&
+    code[lineStart - 1] !== '\r'
+  ) {
+    lineStart--;
+  }
+  // The statement must begin its line; an acknowledgement does not carry over
+  // to a second statement on the same line.
+  if (code.slice(lineStart, statementStart).trim().length > 0) return null;
+  if (lineStart === 0) return null;
+
+  let previousEnd;
+  if (code[lineStart - 1] === '\n') {
+    previousEnd = code[lineStart - 2] === '\r' ? lineStart - 2 : lineStart - 1;
+  } else {
+    previousEnd = lineStart - 1;
+  }
+  let previousStart = previousEnd;
+  while (
+    previousStart > 0 &&
+    code[previousStart - 1] !== '\n' &&
+    code[previousStart - 1] !== '\r'
+  ) {
+    previousStart--;
+  }
+  const acknowledgement = parseDataPrecheckAcknowledgement(
+    code.slice(previousStart, previousEnd)
+  );
+  return acknowledgement ? { ...acknowledgement, commentOffset: previousStart } : null;
+}
+
+// Statements that can fail on real data even though they are not immediate
+// data-loss statements: creating a unique index over an existing table (fails
+// on duplicates), changing an existing column's type (fails on values that do
+// not cast), and adding a foreign key to an existing table (fails on orphan
+// rows). A table created earlier in the same migration has no production rows
+// yet, so operations on it do not need this pre-check. `createdTables` is
+// shared across top-level statements and executed DO/EXECUTE bodies so the
+// exemption follows migration execution order. `allowCreate` is false while
+// scanning a conditional or exception-handled body: tables created there may
+// already exist with production rows and must not enter the shared set.
+function collectDataPrecheckFindings(
+  code,
+  lineOf,
+  inCodeBody = false,
+  findings = [],
+  createdTables = new Set(),
+  allowCreate = true
+) {
+  const { masked, bodies } = maskForRenameScan(code, inCodeBody);
+  // SQL-standard BEGIN ATOMIC bodies are stored in pg_proc, not executed by
+  // the migration; mask them so they neither register tables nor emit findings.
+  const maskedSql = maskSqlStandardFunctionBodies(masked);
+  const scan = maskQuotedIdentifiers(maskedSql);
+
+  const orderedBodies = bodies
+    .map((body, order) => ({
+      body,
+      order,
+      position: body.synthetic ? (body.start ?? body.map[0] ?? 0) : body.start,
+    }))
+    .sort((a, b) => a.position - b.position || a.order - b.order);
+  let nextBody = 0;
+
+  const scanNestedBody = (body, shareCreatedTables) => {
+    if (body.synthetic) {
+      if (body.code.trim().length === 0) return;
+      const last = body.map.length - 1;
+      // Only a provably unconditional, fully known EXECUTE command string can
+      // create a row-free table. Conditional expressions (CASE/COALESCE),
+      // unresolved concatenations and format placeholders may target an
+      // existing table or populate rows, and extra synthetic scopes are not
+      // themselves executed migration command text.
+      const syntheticAllowCreate =
+        allowCreate &&
+        body.commandExpression === true &&
+        !body.unresolved &&
+        !body.hasPlaceholder &&
+        !body.unresolvedEscapeClause &&
+        !body.conditional;
+      collectDataPrecheckFindings(
+        body.code,
+        body.map.length === 0
+          ? lineOf
+          : (index) => lineOf(body.map[Math.min(index, last)]),
+        true,
+        findings,
+        createdTables,
+        syntheticAllowCreate
+      );
+      return;
+    }
+
+    const text = code.slice(body.start, body.end);
+    const decoded = body.stringLiteral
+      ? decodeStringBodyWithMap(text, body)
+      : null;
+    const bodyCode = decoded ? decoded.code : text;
+    if (bodyCode.length === 0) return;
+    const bodyLineOf = decoded
+      ? (index) =>
+          lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
+      : (index) => lineOf(body.start + index);
+    // A conditional, looped or exception-handled body may not execute its
+    // CREATE TABLE on every path, so its tables must not inherit or add the
+    // row-free exemption. DO bodies share the migration's created-table set;
+    // non-DO (function) bodies use a private set.
+    const bodyAllowCreate =
+      allowCreate &&
+      !body.unresolvedEscapeClause &&
+      !codeBodyHasConditionalFlow(bodyCode);
+    collectDataPrecheckFindings(
+      bodyCode,
+      bodyLineOf,
+      true,
+      findings,
+      shareCreatedTables ? createdTables : new Set(),
+      bodyAllowCreate
+    );
+  };
+
+  for (const stmtSpan of splitTopLevelSpans(scan, ';')) {
+    const stmtScan = scan.slice(stmtSpan.start, stmtSpan.end);
+    const stmtStart = stmtSpan.start;
+    const stmtEnd = stmtSpan.end;
+    const statementIsDo = /^\s*DO\b/i.test(stmtScan);
+    const statementFindingStart = findings.length;
+    const acknowledgement = dataPrecheckAcknowledgementForStatement(
+      code,
+      maskedSql,
+      stmtStart,
+      stmtEnd
+    );
+
+    if (acknowledgement?.invalid) {
+      findings.push({
+        line: lineOf(acknowledgement.commentOffset),
+        kind: 'INVALID DATA PRE-CHECK ACKNOWLEDGEMENT (reason required)',
+        text: 'schema-guard: data-precheck requires a non-empty reason',
+      });
+    }
+
+    if (stmtScan.trim().length > 0) {
+      const createTable =
+        /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(?:TEMP(?:ORARY)?|UNLOGGED)\s+)?TABLE\b/i.exec(
+          stmtScan
+        );
+      if (
+        createTable &&
+        isStandaloneKeyword(stmtScan, createTable.index, createTable[0].length)
+      ) {
+        const keywordEnd = stmtStart + createTable.index + createTable[0].length;
+        const key = unconditionalEmptyCreatedTableKey(
+          maskedSql,
+          keywordEnd,
+          stmtEnd
+        );
+        if (key && allowCreate) createdTables.add(key);
+      }
+
+      const uniqueIndex = /\bCREATE\s+UNIQUE\s+INDEX\b/gi;
+      let uniqueMatch;
+      while ((uniqueMatch = uniqueIndex.exec(stmtScan))) {
+        if (!isStandaloneKeyword(stmtScan, uniqueMatch.index, uniqueMatch[0].length)) {
+          continue;
+        }
+        const keywordStart = stmtStart + uniqueMatch.index;
+        const table = createUniqueIndexTableAt(
+          maskedSql,
+          keywordStart + uniqueMatch[0].length
+        );
+        // A partial unique index has no ALTER TABLE ... ADD CONSTRAINT UNIQUE
+        // equivalent, so it cannot be rewritten to satisfy the pre-check; its
+        // migration must do the duplicate cleanup ahead of the build. Keep
+        // flagging full unique indexes, which can be table constraints.
+        const partialIndex = spanHasKeywordToken(
+          maskedSql,
+          keywordStart,
+          stmtEnd,
+          'WHERE'
+        );
+        if (
+          (!table || !createdTables.has(table.key)) &&
+          !(table && partialIndex)
+        ) {
+          findings.push({
+            line: lineOf(keywordStart),
+            kind: 'CREATE UNIQUE INDEX (needs a data pre-check)',
+            precheck: true,
+            text: normalizedSpanText(code, keywordStart, stmtEnd),
+          });
+        }
+        break;
+      }
+
+      const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(stmtScan);
+      if (
+        alterTable &&
+        isStandaloneKeyword(stmtScan, alterTable.index, alterTable[0].length)
+      ) {
+        const head = alterTableHeadAt(
+          maskedSql,
+          stmtStart + alterTable.index
+        );
+        if (head && !createdTables.has(head.key)) {
+          const actionsScan = scan.slice(head.actionStart, stmtEnd);
+          for (const clauseSpan of splitTopLevelSpans(actionsScan, ',')) {
+            const clauseStart = head.actionStart + clauseSpan.start;
+            const clauseEnd = head.actionStart + clauseSpan.end;
+            const first = tokenAt(maskedSql, clauseStart);
+
+            if (first.token === 'ADD') {
+              let token = tokenAt(maskedSql, first.end);
+              if (token.token === 'CONSTRAINT') {
+                const name = tokenAt(maskedSql, token.end);
+                if (!isIdentifierToken(name.token)) continue;
+                token = tokenAt(maskedSql, name.end);
+              }
+              if (
+                token.token === 'FOREIGN' &&
+                tokenAt(maskedSql, token.end).token === 'KEY'
+              ) {
+                findings.push({
+                  line: lineOf(first.start),
+                  kind: 'ADD FOREIGN KEY (needs a data pre-check)',
+                  precheck: true,
+                  text: normalizedSpanText(code, first.start, clauseEnd),
+                });
+              }
+              continue;
+            }
+
+            if (first.token !== 'ALTER') continue;
+            let token = tokenAt(maskedSql, first.end);
+            if (token.token === 'COLUMN') token = tokenAt(maskedSql, token.end);
+            const columnStart = skipIfExistsClause(maskedSql, token.start);
+            const column = tokenAt(maskedSql, columnStart);
+            if (!isIdentifierToken(column.token)) continue;
+            const action = tokenAt(maskedSql, column.end);
+            let typeChange = false;
+            if (action.token === 'SET') {
+              const data = tokenAt(maskedSql, action.end);
+              const type = tokenAt(maskedSql, data.end);
+              typeChange = data.token === 'DATA' && type.token === 'TYPE';
+            } else if (action.token === 'TYPE') {
+              typeChange = true;
+            }
+            if (typeChange) {
+              findings.push({
+                line: lineOf(first.start),
+                kind: 'ALTER COLUMN TYPE (needs a data pre-check)',
+                precheck: true,
+                text: normalizedSpanText(code, first.start, clauseEnd),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Execute code bodies nested in this statement at their source position so
+    // createdTables follows migration order. A DO body runs at migration time
+    // and shares the set; a CREATE FUNCTION body is only scanned conservatively
+    // with its own scope so it cannot exempt or create real migration state.
+    while (
+      nextBody < orderedBodies.length &&
+      orderedBodies[nextBody].position < stmtEnd
+    ) {
+      const { body } = orderedBodies[nextBody];
+      nextBody += 1;
+      scanNestedBody(body, statementIsDo);
+    }
+
+    // An acknowledgement applies only to pre-check findings from this
+    // statement (including executed bodies nested in it).
+    if (acknowledgement?.acknowledged) {
+      for (let i = statementFindingStart; i < findings.length; i++) {
+        const finding = findings[i];
+        if (finding.precheck && !finding.acknowledged) {
+          finding.acknowledged = true;
+          finding.acknowledgementReason = acknowledgement.reason;
+        }
+      }
+    }
+  }
+
+  // Defensive fallback for any body whose offset did not fall inside a
+  // top-level statement span.
+  while (nextBody < orderedBodies.length) {
+    const { body } = orderedBodies[nextBody];
+    nextBody += 1;
+    scanNestedBody(body, true);
+  }
+
+  return findings;
+}
+
 function findDestructive(sql) {
   const findings = [];
   // Scan executable code only, recursing into code bodies and flattened EXECUTE
@@ -2929,6 +3445,10 @@ function findDestructive(sql) {
   findings.push(...findRenameFindings(sql));
 
   findClauseFindings(sql, findings);
+
+  findings.push(
+    ...collectDataPrecheckFindings(sql, (index) => lineNumberAt(sql, index))
+  );
 
   return findings;
 }
@@ -3245,10 +3765,35 @@ if (!sql || sql.trim().length === 0) {
   process.exit(2);
 }
 
-const findings = findDestructive(sql);
+const ignoreDataPrechecks = process.argv.slice(2).includes('--ignore-data-prechecks');
+const allFindings = findDestructive(sql).filter(
+  (finding) => !(ignoreDataPrechecks && finding.precheck)
+);
+const acknowledged = allFindings.filter(
+  (finding) => finding.precheck && finding.acknowledged
+);
+const findings = allFindings.filter(
+  (finding) => !(finding.precheck && finding.acknowledged)
+);
+
+if (acknowledged.length > 0) {
+  console.error('schema-destructive-guard: acknowledged data pre-check finding(s):');
+  for (const f of acknowledged) {
+    const where = f.line ? `line ${f.line}` : 'statement';
+    console.error(
+      `  [acknowledged] [${f.kind}] (${where}): ${f.text} — ${f.acknowledgementReason}`
+    );
+  }
+}
 
 if (findings.length === 0) {
-  console.log('schema-destructive-guard: no destructive statements found.');
+  if (acknowledged.length === 0) {
+    console.log('schema-destructive-guard: no destructive statements found.');
+  } else {
+    console.log(
+      `schema-destructive-guard: no destructive statements found (${acknowledged.length} data pre-check finding(s) acknowledged).`
+    );
+  }
   process.exit(0);
 }
 

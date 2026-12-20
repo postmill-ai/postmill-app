@@ -22,6 +22,7 @@ import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/uploa
 import {
   canonicalizeStoragePrefix,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storagePathForLog,
   storageProviderTypeUsesFlatKey,
   type StorageConfigIdentityMetadata,
@@ -1334,9 +1335,10 @@ export class StorageService {
         }
 
         const poster = generatedPosterUrlFromMetadata(media.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(media.metadata);
         const secondaryPaths = [
           ...new Set(
-            [media.thumbnail, poster].filter(
+            [media.thumbnail, poster, originalTiffPath].filter(
               (path): path is string => typeof path === 'string' && !!path
             )
           ),
@@ -1438,9 +1440,21 @@ export class StorageService {
                 )
               );
             }
+            let storagePrefixes: string[] | undefined;
+            if (typeof this.getOrgStoragePublicPrefixes === 'function') {
+              try {
+                const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+                if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+              } catch (err) {
+                this._logger.warn(
+                  `Storage migration: could not resolve storage prefixes for media ${media.id}; external secondary URLs may remain keyed: ${(err as Error).message}`
+                );
+              }
+            }
             identityOptions = {
               ...makeIdentityOptions(targetStorageProviderId),
               objectOptions,
+              ...(storagePrefixes ? { storagePrefixes } : {}),
             };
           }
         }
@@ -1513,7 +1527,7 @@ export class StorageService {
       // path, thumbnail, poster, or an equivalent storage identity alias.
       // Resolve the source object's concrete provider and bucket metadata
       // before running the global guard so its flat-key identity matches the
-      // v4 identity persisted on rows in any organization. Never remove bytes
+      // v5 identity persisted on rows in any organization. Never remove bytes
       // that are still referenced; fail closed if metadata or the guard cannot
       // be resolved. A source-delete failure is post-commit and warn-only: the
       // move itself already succeeded.
@@ -2149,7 +2163,7 @@ export class StorageService {
    * provenance written at storage time; a null value means the platform base.
    * Folder ancestry is deliberately not consulted — the folder may since have
    * been re-parented or detached from its mount. Rows that predate the column
-   * are backfilled by the 20261212000006_file_storage_provider_backfill migration.
+   * are backfilled by the 20261220000010_file_storage_provider_backfill migration.
    */
   async resolveAdapterForFile(
     file: {

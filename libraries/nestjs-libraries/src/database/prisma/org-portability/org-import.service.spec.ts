@@ -227,6 +227,53 @@ describe('OrgImportService._mapRow File provenance', () => {
     expect(row).toMatchObject({ id: 'file-destination' });
     expect(row.storageProviderId).toBeNull();
   });
+
+  it('clears a retained original TIFF path because the archive does not carry those bytes', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://source.example.com/scan.png',
+        metadata: {
+          mimeType: 'image/png',
+          width: 640,
+          originalTiffPath: 'https://source.example.com/scan.tif',
+        },
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row.metadata).toEqual({ mimeType: 'image/png', width: 640 });
+    expect(row.metadata).not.toHaveProperty('originalTiffPath');
+  });
+
+  it('clears a source generatedPosterUrl because the archive does not carry the poster bytes', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://source.example.com/clip.mp4',
+        metadata: {
+          mime: 'video/mp4',
+          generatedPosterUrl: 'https://source.example.com/poster.jpg',
+        },
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row.metadata).toEqual({ mime: 'video/mp4' });
+    expect(row.metadata).not.toHaveProperty('generatedPosterUrl');
+  });
 });
 
 describe('OrgImportService._mapRow notification targeting', () => {

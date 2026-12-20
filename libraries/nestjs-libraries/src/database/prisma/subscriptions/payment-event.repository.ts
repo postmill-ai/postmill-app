@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { randomUUID } from 'crypto';
 
 /** Outcome of claiming a webhook event id for processing. */
 export type PaymentEventClaimOutcome = 'claimed' | 'applied' | 'in_progress' | 'done';
@@ -12,6 +13,23 @@ export interface PaymentEventEffectClaim {
   status: 'pending' | 'done';
   /** Stored result for a completed effect, if any. */
   result: string | null;
+}
+
+/** Durable record of the operator refund path's decision for one vendor charge. */
+export interface PaymentRefundDecisionRecord {
+  provider: string;
+  chargeId: string;
+  organizationId: string | null;
+  cancelSubscription: boolean;
+  pending: boolean;
+  attemptId: string | null;
+  cancelled: boolean;
+  cancellationError: string | null;
+  subscriptionId: string | null;
+  providerSubscriptionRef: string | null;
+  subscriptionIdentifier: string | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 /**
@@ -41,6 +59,14 @@ export class PaymentEventRepository {
         paymentEventEffect: PrismaRepository<'paymentEventEffect'>['model']['paymentEventEffect'];
       }
     ).paymentEventEffect;
+  }
+
+  private get _refundDecisionModel() {
+    return (
+      this._paymentEvent.model as unknown as {
+        paymentRefundDecision: PrismaRepository<'paymentRefundDecision'>['model']['paymentRefundDecision'];
+      }
+    ).paymentRefundDecision;
   }
 
   async exists(id: string): Promise<boolean> {
@@ -290,6 +316,155 @@ export class PaymentEventRepository {
   async release(id: string, leaseUntil?: Date): Promise<void> {
     await this._paymentEvent.model.paymentEvent.deleteMany({
       where: leaseUntil ? { id, leaseUntil } : { id },
+    });
+  }
+
+  /**
+   * Persist the operator refund path's per-charge cancellation choice. Upserts
+   * on `(provider, chargeId)` so a repeated operator refund for the same charge
+   * records the latest decision. `refundCharges` writes a pending row before
+   * invoking the vendor refund, then finalizes it or deletes it when the charge
+   * was not refunded. This is read by the asynchronous `payment.refunded`
+   * webhook handler, never by the vendor adapter.
+   */
+  async recordRefundDecision(data: {
+    provider: string;
+    chargeId: string;
+    organizationId: string | null;
+    cancelSubscription: boolean;
+    cancelled: boolean;
+    pending?: boolean;
+    attemptId?: string | null;
+    cancellationError?: string | null;
+    subscriptionId?: string | null;
+    providerSubscriptionRef?: string | null;
+    subscriptionIdentifier?: string | null;
+  }): Promise<PaymentRefundDecisionRecord> {
+    const pending = data.pending ?? false;
+    const subscriptionId = data.subscriptionId ?? null;
+    const providerSubscriptionRef = data.providerSubscriptionRef ?? null;
+    const subscriptionIdentifier = data.subscriptionIdentifier ?? null;
+    const attemptId = data.attemptId ?? null;
+    return this._refundDecisionModel.upsert({
+      where: {
+        provider_chargeId: {
+          provider: data.provider,
+          chargeId: data.chargeId,
+        },
+      },
+      create: {
+        provider: data.provider,
+        chargeId: data.chargeId,
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        pending,
+        attemptId,
+        cancelled: data.cancelled,
+        cancellationError: data.cancellationError ?? null,
+        subscriptionId,
+        providerSubscriptionRef,
+        subscriptionIdentifier,
+      },
+      update: {
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        pending,
+        attemptId,
+        cancelled: data.cancelled,
+        cancellationError: data.cancellationError ?? null,
+        subscriptionId,
+        providerSubscriptionRef,
+        subscriptionIdentifier,
+      },
+    });
+  }
+
+  /**
+   * Reserve an attempt-scoped pending decision for a charge before the vendor
+   * refund call. Returns true only when this attempt inserted the row and
+   * therefore owns its cleanup. Any existing row -- finalized or a pending row
+   * left by an earlier attempt (including a completed refund whose final
+   * finalization write failed) -- is left untouched and returns false, so a
+   * failed retry can never overwrite or delete a durable keep-active or
+   * cancelled-subscription decision. A later successful refund finalizes the
+   * existing row via `recordRefundDecision`.
+   */
+  async beginRefundDecision(data: {
+    provider: string;
+    chargeId: string;
+    organizationId: string | null;
+    cancelSubscription: boolean;
+    attemptId: string;
+    subscriptionId?: string | null;
+    providerSubscriptionRef?: string | null;
+    subscriptionIdentifier?: string | null;
+  }): Promise<boolean> {
+    const inserted = await this._refundDecisionModel.createMany({
+      data: [
+        {
+          id: randomUUID(),
+          provider: data.provider,
+          chargeId: data.chargeId,
+          organizationId: data.organizationId,
+          cancelSubscription: data.cancelSubscription,
+          pending: true,
+          attemptId: data.attemptId,
+          cancelled: false,
+          cancellationError: null,
+          subscriptionId: data.subscriptionId ?? null,
+          providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+          subscriptionIdentifier: data.subscriptionIdentifier ?? null,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    return inserted.count === 1;
+  }
+
+  async getRefundDecision(
+    provider: string,
+    chargeId: string
+  ): Promise<PaymentRefundDecisionRecord | null> {
+    return this._refundDecisionModel.findUnique({
+      where: {
+        provider_chargeId: { provider, chargeId },
+      },
+    });
+  }
+
+  async markRefundDecisionCancelled(
+    provider: string,
+    chargeIds: string[]
+  ): Promise<void> {
+    if (chargeIds.length === 0) {
+      return;
+    }
+    await this._refundDecisionModel.updateMany({
+      where: { provider, chargeId: { in: chargeIds } },
+      data: { pending: false, cancelled: true, cancellationError: null },
+    });
+  }
+
+  /**
+   * Remove only the pending decisions inserted by this attempt for charges the
+   * vendor did not refund. Finalized rows and pre-existing pending rows from
+   * another attempt are never touched.
+   */
+  async deletePendingRefundDecisions(
+    provider: string,
+    chargeIds: string[],
+    attemptId: string
+  ): Promise<void> {
+    if (chargeIds.length === 0) {
+      return;
+    }
+    await this._refundDecisionModel.deleteMany({
+      where: {
+        provider,
+        chargeId: { in: chargeIds },
+        pending: true,
+        attemptId,
+      },
     });
   }
 
