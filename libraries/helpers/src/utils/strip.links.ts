@@ -4,26 +4,43 @@
 // URLs may contain non-ASCII letters (for example `München` or a CJK slug),
 // but cannot contain unescaped emoji or CJK punctuation. CJK prose is often
 // glued directly to an ASCII URL without a space (`.../pageをご覧ください`), so
-// CJK letters only join the URL at a segment boundary (after an ASCII URL
-// delimiter or another CJK letter). That keeps `.../wiki/東京` whole while
-// stopping `.../pageをご覧ください` before the glued text. The default pattern
-// also stops at whitespace, quotes and the punctuation that separates adjacent
-// text (`,` `;` `!`), then trims the punctuation that belongs to the
-// surrounding sentence. That keeps balanced parentheses inside a URL
-// (Wikipedia-style links) while leaving an unbalanced closing bracket, full
-// stop, etc. in the text. It is also ReDoS-safe: every alternative consumes a
-// single code point and trimming is a linear scan of the matched candidate.
-const CJK_SCRIPT =
-  '[\\p{Script_Extensions=Han}\\p{Script_Extensions=Hiragana}\\p{Script_Extensions=Katakana}\\p{Script_Extensions=Hangul}]';
-const CJK_LETTER = `(?=[\\p{L}])${CJK_SCRIPT}`;
-const NON_CJK_LETTER = `(?:(?!${CJK_SCRIPT})\\p{L}|\\p{M})`;
-const ASCII_URL_CHAR = `[^\\s<>"',;!\\u0080-\\u{10FFFF}]`;
-const URL_CHAR = `(?:${ASCII_URL_CHAR}|${NON_CJK_LETTER})`;
+// non-Latin letters only join the URL at a segment boundary or as a
+// continuation of the same script run. Latin extended letters are allowed
+// anywhere. Kana prose (hiragana) never starts a URL run, so glued Japanese
+// particles after a trailing delimiter stay outside the URL, while Han,
+// Katakana and Hangul slugs after a segment delimiter (such as `/wiki/中文`)
+// match whole. The default pattern also stops at whitespace, quotes and the
+// punctuation that separates adjacent text (`,` `;` `!`), then trims the
+// punctuation that belongs to the surrounding sentence. That keeps balanced
+// parentheses inside a URL (Wikipedia-style links) while leaving an unbalanced
+// closing bracket, full stop, etc. in the text. It is also ReDoS-safe: every
+// alternative consumes a single code point and trimming is a linear scan of
+// the matched candidate.
+const scriptExtensions = (name: string) => `\\p{Script_Extensions=${name}}`;
+const scriptClass = (name: string) => `[${scriptExtensions(name)}]`;
+const letterOfScript = (name: string) =>
+  `(?=[\\p{L}])${scriptExtensions(name)}`;
+const LATIN_SCRIPT = scriptClass('Latin');
+const HAN_SCRIPT = scriptClass('Han');
+const KATAKANA_SCRIPT = scriptClass('Katakana');
+const HANGUL_SCRIPT = scriptClass('Hangul');
+const CJK_SCRIPT = `[${scriptExtensions('Han')}${scriptExtensions('Hiragana')}${scriptExtensions('Katakana')}${scriptExtensions('Hangul')}]`;
 const URL_SEGMENT_BOUNDARY = `[/?=&#.:@%+,~_\\-]`;
-const CJK_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|${CJK_SCRIPT})${CJK_LETTER}`;
+const ASCII_URL_CHAR = `[^\\s<>"',;!\\u0080-\\u{10FFFF}]`;
+const LATIN_URL_CHAR = `[${scriptExtensions('Latin')}\\p{M}]`;
+const OTHER_NON_LATIN_LETTER = `(?:(?!${CJK_SCRIPT})(?!${LATIN_SCRIPT})\\p{L})`;
+const OTHER_NON_LATIN_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|[^\\x00-\\x7F])${OTHER_NON_LATIN_LETTER}`;
+// Japanese prose and slugs often mix Han and Katakana, so those two scripts may
+// continue each other after a segment boundary. Hiragana is deliberately not
+// included: hiragana glued after a URL (or after a Han slug) is almost always
+// prose, not part of the destination.
+const HAN_KATAKANA_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|${HAN_SCRIPT}|${KATAKANA_SCRIPT})${letterOfScript('Han')}`;
+const KATAKANA_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|${HAN_SCRIPT}|${KATAKANA_SCRIPT})${letterOfScript('Katakana')}`;
+const HANGUL_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|${HANGUL_SCRIPT})${letterOfScript('Hangul')}`;
+const URL_CHAR = `(?:${ASCII_URL_CHAR}|${LATIN_URL_CHAR}|${OTHER_NON_LATIN_URL_CHAR}|${HAN_KATAKANA_URL_CHAR}|${KATAKANA_URL_CHAR}|${HANGUL_URL_CHAR})`;
 
 export const linkRegex = () =>
-  new RegExp(`https?:\\/\\/(?:${URL_CHAR}|${CJK_URL_CHAR})+`, 'gu');
+  new RegExp(`https?:\\/\\/(?:${URL_CHAR})+`, 'gu');
 
 // Short-link providers must receive the complete destination URL: `,`, `;` and
 // `!` are valid inside paths and query strings (for example `?ids=1,2`). Keep
@@ -33,7 +50,7 @@ export const linkRegex = () =>
 // linear and ReDoS-safe.
 export const permissiveLinkRegex = () =>
   new RegExp(
-    `https?:\\/\\/(?:${URL_CHAR}|${CJK_URL_CHAR}|[,;!](?!https?:\\/\\/))+`,
+    `https?:\\/\\/(?:${URL_CHAR}|[,;!](?!https?:\\/\\/))+`,
     'gu'
   );
 

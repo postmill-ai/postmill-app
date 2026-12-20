@@ -109,6 +109,33 @@ describe('stripLinks', () => {
   it('keeps CJK punctuation directly after a URL', () => {
     expect(stripLinks('詳細はhttps://example.com/page。次')).toBe('詳細は。次');
   });
+
+  it('keeps glued CJK prose after URL trailing delimiters', () => {
+    expect(stripLinks('詳細はhttps://example.com/をご覧ください')).toBe(
+      '詳細はをご覧ください'
+    );
+    expect(stripLinks('詳細はhttps://example.com/?をご覧ください')).toBe(
+      '詳細は?をご覧ください'
+    );
+    expect(stripLinks('詳細はhttps://example.com/page/をご覧ください')).toBe(
+      '詳細はをご覧ください'
+    );
+  });
+
+  it('keeps glued CJK prose after a CJK slug', () => {
+    expect(
+      stripLinks('詳細はhttps://example.com/wiki/中文をご覧ください')
+    ).toBe('詳細はをご覧ください');
+  });
+
+  it('keeps glued non-Latin prose after an ASCII URL tail', () => {
+    expect(stripLinks('Текст https://example.com/pageподробнее')).toBe(
+      'Текст подробнее'
+    );
+    expect(stripLinks('ข้อความ https://example.com/pageเพิ่มเติม')).toBe(
+      'ข้อความ เพิ่มเติม'
+    );
+  });
 });
 
 describe('extractLinks', () => {
@@ -152,6 +179,33 @@ describe('extractLinks', () => {
     ).toEqual([
       'https://de.wikipedia.org/wiki/München',
       'https://zh.wikipedia.org/wiki/中文',
+    ]);
+  });
+
+  it('keeps glued CJK prose outside URLs ending in a delimiter or CJK slug', () => {
+    expect(extractLinks('詳細はhttps://example.com/をご覧ください')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractLinks('詳細はhttps://example.com/?をご覧ください')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(
+      extractLinks('詳細はhttps://example.com/page/をご覧ください')
+    ).toEqual(['https://example.com/page/']);
+    expect(
+      extractLinks('詳細はhttps://example.com/wiki/中文をご覧ください')
+    ).toEqual(['https://example.com/wiki/中文']);
+  });
+
+  it('keeps glued non-Latin prose outside URLs', () => {
+    expect(extractLinks('https://example.com/pageподробнее')).toEqual([
+      'https://example.com/page',
+    ]);
+    expect(extractLinks('https://example.com/pageเพิ่มเติม')).toEqual([
+      'https://example.com/page',
+    ]);
+    expect(extractLinks('https://ru.wikipedia.org/wiki/Москва')).toEqual([
+      'https://ru.wikipedia.org/wiki/Москва',
     ]);
   });
 });
@@ -252,6 +306,35 @@ describe('permissive links', () => {
       'https://de.wikipedia.org/wiki/München',
       'https://zh.wikipedia.org/wiki/中文',
     ]);
+  });
+
+  it('keeps glued CJK prose outside URLs ending in a delimiter or CJK slug', () => {
+    expect(
+      extractPermissiveLinks('詳細はhttps://example.com/をご覧ください')
+    ).toEqual(['https://example.com/']);
+    expect(
+      extractPermissiveLinks('詳細はhttps://example.com/?をご覧ください')
+    ).toEqual(['https://example.com/']);
+    expect(
+      extractPermissiveLinks('詳細はhttps://example.com/page/をご覧ください')
+    ).toEqual(['https://example.com/page/']);
+    expect(
+      extractPermissiveLinks(
+        '詳細はhttps://example.com/wiki/中文をご覧ください'
+      )
+    ).toEqual(['https://example.com/wiki/中文']);
+  });
+
+  it('keeps glued non-Latin prose outside URLs', () => {
+    expect(
+      extractPermissiveLinks('https://example.com/pageподробнее')
+    ).toEqual(['https://example.com/page']);
+    expect(extractPermissiveLinks('https://example.com/pageเพิ่มเติม')).toEqual(
+      ['https://example.com/page']
+    );
+    expect(
+      extractPermissiveLinks('https://ru.wikipedia.org/wiki/Москва')
+    ).toEqual(['https://ru.wikipedia.org/wiki/Москва']);
   });
 
   it('returns a fresh global permissive regex on every call', () => {
