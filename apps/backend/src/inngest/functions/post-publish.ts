@@ -525,11 +525,15 @@ const runPostPublish = (postActivity: PostActivity) =>
         // before its provider call, so a crash after the call leaves it
         // PUBLISHING for stale recovery instead of an unreachable QUEUE. A
         // memoized step keeps the claim idempotent across Inngest retries.
-        // Repeat occurrences keep their existing root-only claim/repost
-        // behaviour. A child that is already PUBLISHED (retried recurring
-        // occurrence) legitimately yields a zero-row claim and is reposted.
+        // KAN-2817: this child-specific claim accepts QUEUE, DRAFT and ERROR
+        // (a draft thread scheduled only moves its root to QUEUE; a failed
+        // thread's children are flagged ERROR), while a PUBLISHING child owned
+        // by another run still yields zero and breaks the loop. Repeat
+        // occurrences keep their existing root-only claim/repost behaviour. A
+        // child that is already PUBLISHED (retried recurring occurrence)
+        // legitimately yields a zero-row claim and is reposted.
         const childClaimed = await step.run(`claim-comment-child-${i}`, () =>
-          postActivity.claimForPublish(
+          postActivity.claimChildForPublish(
             postsList[i].id,
             organizationId,
             runId

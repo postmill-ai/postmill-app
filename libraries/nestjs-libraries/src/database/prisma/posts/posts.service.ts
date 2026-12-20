@@ -315,7 +315,7 @@ export class PostsService {
       );
     } catch (e) {
       Logger.warn(`getMissingContent error: ${(e as Error)?.message}`);
-      if (e instanceof RefreshTokenError) {
+      if (e instanceof RefreshTokenError && !forceRefresh) {
         return this.getMissingContent(orgId, postId, true);
       }
     }
@@ -325,6 +325,10 @@ export class PostsService {
 
   async getPostById(postId: string, orgId: string) {
     return this._postRepository.getPostById(postId, orgId);
+  }
+
+  async getPostRootsByGroup(orgId: string, group: string) {
+    return this._postRepository.getPostRootsByGroup(orgId, group);
   }
 
   updateCommentCount(postId: string, count: number, orgId: string) {

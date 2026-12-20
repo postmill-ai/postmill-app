@@ -9,6 +9,7 @@ import {
   getTestPrisma,
 } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { OrganizationRepository } from './organization.repository';
+import { DeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/users/deletion.service';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 
@@ -23,6 +24,174 @@ const makeRepository = (prisma: PrismaService) =>
   );
 
 describe('OrganizationRepository invite acceptance (integration)', () => {
+  it('keeps a vendor-cancelled claim active while the just-cancelled live row remains, then releases it on a new binding', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-release-org-${suffix}`;
+    const userId = `claim-release-user-${suffix}`;
+    const roleId = `claim-release-role-${suffix}`;
+    const inviteId = `claim-release-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Claim release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      const cancelledSubscription = await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'PRO',
+          totalChannels: 10,
+          provider: 'stripe',
+          providerSubscriptionRef: `sub_old_${suffix}`,
+          identifier: `old_${suffix}`,
+        },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+          canceledSubscriptionId: cancelledSubscription.id,
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: `sub_old_${suffix}`,
+          canceledSubscriptionIdentifier: `old_${suffix}`,
+        },
+      });
+
+      // The just-cancelled local row is still live and unchanged: the claim
+      // blocks admission and must not be deleted.
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(0);
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).not.toBeNull();
+
+      // A genuinely new live binding (manual plan grant, same row updated)
+      // releases the claim and the invite joins.
+      await prisma.subscription.update({
+        where: { organizationId },
+        data: {
+          provider: 'manual',
+          identifier: `new_${suffix}`,
+        },
+      });
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.subscription.deleteMany({ where: { organizationId } });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('admits an invite after an operator releases a vendor-cancelled deletion claim', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const deletion = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-operator-org-${suffix}`;
+    const userId = `claim-operator-user-${suffix}`;
+    const roleId = `claim-operator-role-${suffix}`;
+    const inviteId = `claim-operator-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Operator release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      await expect(
+        deletion.releaseOrganizationDeletionClaim(organizationId)
+      ).resolves.toEqual({ id: organizationId, released: true });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('allows concurrent retries by one user without duplicating membership', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = makeRepository(prisma as unknown as PrismaService);

@@ -90,6 +90,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator', () 
 }));
 
 import { PostsService } from './posts.service';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/post-validation.exception';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -5275,6 +5276,63 @@ describe('PostsService.preflightCheck structured findings', () => {
     ]);
     expect(response.passed).toBe(false);
     expect(response.blocking).toHaveLength(0);
+  });
+});
+
+describe('PostsService.getMissingContent — refresh retry bound', () => {
+  it('refreshes once and returns empty when the provider keeps throwing RefreshTokenError', async () => {
+    const post = {
+      id: 'post-1',
+      releaseId: 'missing',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+    const missing = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        missing,
+        refreshWait: false,
+      }),
+    };
+    const refresh = vi
+      .fn()
+      .mockResolvedValueOnce({ accessToken: 'fresh' })
+      .mockRejectedValue(new Error('refresh loop'));
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      { disconnectChannel: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.getMissingContent('org-1', 'post-1')
+    ).resolves.toEqual([]);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledTimes(2);
   });
 });
 

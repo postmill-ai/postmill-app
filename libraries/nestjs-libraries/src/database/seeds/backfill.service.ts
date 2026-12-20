@@ -852,6 +852,10 @@ export class BackfillService {
       where: { organizationId: null, isSystem: true },
     });
     const appRoleByKey = new Map<string, string>(appRoles.map((r: { key: string; id: string }) => [r.key, r.id]));
+    const ownerRoleIds = appRoles
+      .filter((r: { key: string }) => r.key === 'owner')
+      .map((r: { id: string }) => r.id);
+    const ownerIdSet = new Set(ownerRoleIds);
 
     const ownerRoleId = appRoleByKey.get('owner');
     const memberRoleId = appRoleByKey.get('member');
@@ -870,12 +874,25 @@ export class BackfillService {
         orderBy: { createdAt: 'asc' },
       });
 
-      const earliestId = memberships[0]?.id;
+      // Never mint a second enabled owner: only promote the earliest roleless
+      // membership when the organization has no enabled owner yet. Disabled
+      // owners do not count, and existing owners may hold any system owner
+      // role id (pre-reconciliation duplicates).
+      const hasEnabledOwner = memberships.some(
+        (m: { roleId: string | null; disabled?: boolean }) =>
+          !m.disabled && !!m.roleId && ownerIdSet.has(m.roleId),
+      );
+      const earliestRolelessId = memberships.find(
+        (m: { roleId: string | null }) => !m.roleId,
+      )?.id;
 
       for (const m of memberships) {
         if (m.roleId) continue;
 
-        const roleId = m.id === earliestId ? ownerRoleId : memberRoleId;
+        const roleId =
+          !hasEnabledOwner && m.id === earliestRolelessId
+            ? ownerRoleId
+            : memberRoleId;
         // Compare-and-set: only fill the role while the membership is still
         // unassigned, so a concurrent invite/role change is never overwritten.
         await tx.userOrganization.updateMany({
