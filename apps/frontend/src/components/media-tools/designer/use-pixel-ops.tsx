@@ -133,15 +133,27 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     []
   );
 
-  /** Remove an upload whose write was refused, or tell the user it remains. */
+  /** Remove an upload whose write was refused and tell the user the layer was not saved. */
+  /**
+   * Remove an upload that will not be used. `refusedWrite` marks a write the
+   * store refused (target missing, locked or frozen): the user is told the
+   * layer was not saved (KAN-2787). Superseded or stale bakes stay silent
+   * unless the delete fails (KAN-2830).
+   */
   const discardRefusedCommit = useCallback(
-    async (result: CommitResult | null) => {
-      if (await discardCommit(result, fetchFn)) return;
+    async (result: CommitResult | null, refusedWrite = false) => {
+      const discarded = await discardCommit(result, fetchFn);
+      if (discarded && !refusedWrite) return;
       toaster.show(
-        t(
-          'designer_layer_cleanup_failed',
-          "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
-        ),
+        discarded
+          ? t(
+              'designer_layer_save_failed',
+              "Couldn't save that layer. It may be missing, locked, or frozen."
+            )
+          : t(
+              'designer_layer_cleanup_failed',
+              "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+            ),
         'warning'
       );
     },
@@ -445,7 +457,15 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = activeChildren(store).find((c) => c.id === elementId);
+      const startState = store.getState();
+      const target = {
+        outputIndex: startState.currentOutput,
+        pageIndex: startState.currentPage,
+      };
+      const startOutput = startState.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+      const el = startOutput
+        ? pageChildren(startOutput, target.pageIndex).find((c) => c.id === elementId)
+        : undefined;
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -465,15 +485,19 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           return;
         }
         const state = store.getState();
-        const accepted = state.updateElement(elementId, {
-          src: result.src,
-          fileId: result.fileId,
-          qr: el.qr,
-        });
+        const accepted = state.updateElementsSilent(
+          [elementId],
+          {
+            src: result.src,
+            fileId: result.fileId,
+            qr: el.qr,
+          },
+          target
+        );
         if (accepted) state.pushHistory();
         else {
           reconcileBuffersWithDoc(state.doc);
-          await discardRefusedCommit(result);
+          await discardRefusedCommit(result, true);
         }
       } finally {
         if (isCurrentRun(elementId, run)) setBaking(null);
@@ -536,7 +560,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         if (landed) state.pushHistory();
         else {
           reconcileBuffersWithDoc(state.doc);
-          await discardRefusedCommit(result);
+          await discardRefusedCommit(result, true);
         }
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);

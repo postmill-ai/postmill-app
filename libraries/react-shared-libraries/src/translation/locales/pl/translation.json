@@ -7795,6 +7795,7 @@
   "designer_copy_promotion": "Tekst promocyjny",
   "designer_copy_type": "Typ tekstu",
   "designer_couldnt_read_layer": "Nie udało się odczytać pikseli tej warstwy",
+  "designer_layer_save_failed": "Nie udało się zapisać tej warstwy. Może być nieobecna, zablokowana lub zamrożona.",
   "designer_create_clipping_mask": "Utwórz maskę przycinającą",
   "designer_creating_drafts_ellipsis": "Tworzenie szkiców...",
   "designer_curves_editor": "Edytor krzywych",
