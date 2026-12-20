@@ -210,6 +210,86 @@ describe('BackfillService — Pinterest pin click rate percent (integration)', (
     });
   });
 
+  it('does not multiply a snapshot written after boot starts but before the click-rate step', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const ledger = new MigrationLedgerRepository(
+      new PrismaRepository<'migrationLedger'>(prisma as unknown as PrismaService),
+    );
+    const service = new BackfillService(prisma as unknown as PrismaService, ledger);
+
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [CUTOFF_KEY, MARKER_KEY] } },
+    });
+    const org = await prisma.organization.create({
+      data: { name: 'KAN-2824 Pinterest cutoff' },
+    });
+    const integration = await prisma.integration.create({
+      data: {
+        organizationId: org.id,
+        internalId: 'kan-2824-pinterest',
+        name: 'Pinterest',
+        providerIdentifier: 'pinterest',
+        type: 'social',
+        token: 'v2:test-token',
+      },
+    });
+    const snapshotDate = new Date('2026-06-02T00:00:00.000Z');
+
+    // Simulate a v2-format row written by an early boot step: the cutoff is
+    // already recorded at the start of backfill(), but the slower steps (and
+    // the click-rate conversion) have not run yet.
+    const originalBackfillRoles = (
+      service as unknown as {
+        backfillUserOrganizationRoles: (tx: unknown) => Promise<void>;
+      }
+    ).backfillUserOrganizationRoles.bind(service);
+    (
+      service as unknown as {
+        backfillUserOrganizationRoles: (tx: unknown) => Promise<void>;
+      }
+    ).backfillUserOrganizationRoles = async (tx) => {
+      await prisma.analyticsSnapshot.create({
+        data: {
+          organizationId: org.id,
+          integrationId: integration.id,
+          metric: 'pin_click_rate',
+          value: 4.5,
+          date: snapshotDate,
+        },
+      });
+      return originalBackfillRoles(tx);
+    };
+
+    try {
+      await service.backfill();
+
+      const cutoffRow = await prisma.migrationLedger.findUniqueOrThrow({
+        where: { key: CUTOFF_KEY },
+      });
+      const snapshot = await prisma.analyticsSnapshot.findUniqueOrThrow({
+        where: {
+          integrationId_metric_date: {
+            integrationId: integration.id,
+            metric: 'pin_click_rate',
+            date: snapshotDate,
+          },
+        },
+      });
+
+      // The cutoff was recorded at boot start, before this row was written.
+      expect(snapshot.createdAt.getTime()).toBeGreaterThanOrEqual(
+        cutoffRow.appliedAt.getTime(),
+      );
+      expect(snapshot.value).toBeCloseTo(4.5);
+    } finally {
+      await prisma.organization.delete({ where: { id: org.id } });
+      await prisma.migrationLedger.deleteMany({
+        where: { key: { in: [CUTOFF_KEY, MARKER_KEY] } },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
   it('records the first-attempt cutoff outside the conversion transaction', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const ledger = new MigrationLedgerRepository(

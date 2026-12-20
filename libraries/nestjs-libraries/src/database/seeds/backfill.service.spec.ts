@@ -557,6 +557,24 @@ describe('BackfillService — Pinterest pin click rate percent migration', () =>
     expect(calls[3].sql).toContain('"updatedAt" <');
   });
 
+  it('records the cutoff before earlier boot steps run and uses it for the conversion', async () => {
+    const tx = makeTx();
+    const { db, run } = runBackfill(tx);
+
+    await run();
+
+    expect(db.migrationLedger.createMany).toHaveBeenCalledTimes(1);
+    expect(db.migrationLedger.createMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.appRole.findMany.mock.invocationCallOrder[0],
+    );
+    expect(db.migrationLedger.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.appRole.findMany.mock.invocationCallOrder[0],
+    );
+    for (const [sql] of tx.$executeRaw.mock.calls) {
+      expect(valuesOf(sql)).toEqual([cutoff]);
+    }
+  });
+
   it('uses the first-attempt cutoff row instead of a later now() so v2 rows are not rescaled', async () => {
     const tx = makeTx();
     const { db, run } = runBackfill(tx, makeLedger(), {

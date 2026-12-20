@@ -296,6 +296,21 @@ export class BackfillService {
   ) {}
 
   async backfill() {
+    // KAN-2824: record the Pinterest click-rate cutoff before any slower boot
+    // step runs. The backend already serves traffic while those steps work; if
+    // the cutoff were recorded only when the click-rate step is reached, rows
+    // written by v2 in that window would carry a createdAt before the cutoff
+    // and be multiplied by 100 again. Persist it once here and reuse it below;
+    // if recording fails, skip the conversion rather than taking a later cutoff
+    // and retry on the next boot.
+    let pinClickRateCutoff: Date | null = null;
+    if (!(await this._wasApplied(PIN_CLICK_RATE_LEDGER_KEY))) {
+      try {
+        pinClickRateCutoff = await this.persistPinClickRateCutoff();
+      } catch (e) {
+        this._logSkipped('Pinterest pin click rate percent', e);
+      }
+    }
     // Each step runs in its OWN transaction. Backfill steps are phase-dependent and
     // idempotent — a column/table a step touches may not exist yet (pre-expand) or
     // anymore (post-contract). Postgres aborts the ENTIRE transaction on any errored
@@ -471,8 +486,9 @@ export class BackfillService {
     // so this step also writes its own ledger marker in the same transaction
     // (see `_runStep`'s `ledgerInTransaction`) and selects rows by write time,
     // not value — weekly flow sums can exceed 1 and a corrected 0.45% read is
-    // indistinguishable from a legacy 45% fraction.
-    await this._runPinClickRatePercentBackfill();
+    // indistinguishable from a legacy 45% fraction. The cutoff was persisted
+    // at boot start above (KAN-2824), before the slow steps that precede this.
+    await this._runPinClickRatePercentBackfill(pinClickRateCutoff);
     // KAN-1136 upgrades: rebuild the daily channel flow points written by the
     // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
     // existing 90-day per-integration backfill (idempotent upserts) once. X and
@@ -1347,10 +1363,12 @@ export class BackfillService {
 
   /**
    * Persist the cutoff from the first attempt outside the conversion
-   * transaction. If the conversion transaction times out or rolls back, the
-   * marker is gone but this cutoff remains, so a later successful boot still
-   * ignores rows the v2 adapter wrote after the upgrade. The unique key + skip
-   * duplicates makes concurrent first boots converge on one recorded cutoff.
+   * transaction. Called at the start of `backfill()` (KAN-2824) so the cutoff
+   * predates any v2 write made while the slower boot steps run. If the
+   * conversion transaction times out or rolls back, the marker is gone but this
+   * cutoff remains, so a later successful boot still ignores rows the v2
+   * adapter wrote after the upgrade. The unique key + skip duplicates makes
+   * concurrent first boots converge on one recorded cutoff.
    */
   private async persistPinClickRateCutoff(): Promise<Date> {
     const db = this.prisma;
@@ -1370,10 +1388,9 @@ export class BackfillService {
     return row.appliedAt;
   }
 
-  private async _runPinClickRatePercentBackfill() {
-    if (await this._wasApplied(PIN_CLICK_RATE_LEDGER_KEY)) return;
+  private async _runPinClickRatePercentBackfill(cutoff: Date | null) {
+    if (!cutoff) return;
     try {
-      const cutoff = await this.persistPinClickRateCutoff();
       await this._runStep(
         'Pinterest pin click rate percent',
         (tx) => this.backfillPinClickRatePercent(tx, cutoff),
