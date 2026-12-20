@@ -1070,6 +1070,65 @@ describe('IntegrationRepository', () => {
       expect(mockSubscription.findFirst).not.toHaveBeenCalled();
     });
 
+    it('stores fresh extension cookies and clears refreshNeeded when re-authorizing a flagged channel', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        deletedAt: null,
+        refreshNeeded: true,
+      });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+      mockIntegration.upsert.mockResolvedValue({ id: 'int-expired' });
+
+      await expect(
+        repository.createOrUpdateIntegration(
+          undefined,
+          false,
+          'org-1',
+          'Skool',
+          undefined,
+          'social',
+          'expired-channel',
+          'skool',
+          'fresh-access-token',
+          '',
+          3600,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          'enc:fresh-cookies',
+          undefined,
+          undefined,
+          undefined,
+          undefined
+        )
+      ).resolves.toEqual({ id: 'int-expired' });
+
+      // No refresh-only id: a refreshNeeded row must go through the locked
+      // admission upsert that clears the flag rather than no-oping on a miss.
+      expect(mockIntegration.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId_internalId: {
+              organizationId: 'org-1',
+              internalId: 'expired-channel',
+            },
+            deletedAt: null,
+            refreshNeeded: false,
+          },
+        })
+      );
+      const upsertArgs = mockIntegration.upsert.mock.calls[0][0];
+      expect(upsertArgs.update.refreshNeeded).toBe(false);
+      expect(upsertArgs.update.customInstanceDetails).toBe(
+        'enc:fresh-cookies'
+      );
+      expect(upsertArgs.update.token).toMatch(/^v2:/);
+      expect(upsertArgs.update.token).not.toBe('fresh-access-token');
+    });
+
     it('refuses a connect that revives a soft-deleted channel past the cap', async () => {
       mockIntegration.findUnique.mockResolvedValue({
         deletedAt: new Date(),

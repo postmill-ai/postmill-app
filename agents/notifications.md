@@ -53,7 +53,9 @@ Fan-out mechanics (`notify`, :105-194):
    (:134) — missing users get persisted defaults.
 3. Per member per channel: enabled iff `channels[ch] && masters[ch] &&
    categories[category][ch]` (`_channelEnabled`, :92-103); `override: true` short-
-   circuits to enabled; an unknown/legacy category gates on the master only.
+   circuits to enabled; an unknown/legacy category gates on the master only. Email
+   recipients also exclude placeholder login addresses (`isPlaceholderLoginEmail`) that
+   can never be mailed.
 4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
    with one `NotificationDelivery` delivery row per recipient and
    `recipientScoped = true` (:160-171; see "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
@@ -396,6 +398,9 @@ inside either critical section.
   `NotificationPreference` toggle is off. Conversely, inactive/disabled members or
   undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
+  gated by `hasEmailProvider()` (no provider ⇒ no queue row or immediate send) and skips
+  placeholder login addresses (`isPlaceholderLoginEmail`: wallet/Farcaster synthetic ids
+  without `@`, and `*.login.postmill.local`) because they can never be mailed. Then
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
   `NotificationPreferenceService.getDigestFrequencies`), read and applied under the same
   per-user advisory lock as preference saves:
@@ -416,8 +421,14 @@ inside either critical section.
   `deliveryEnqueuedAt` after the provider reports `sent`, then deletes that batch.
   Only the caller that wins the claim (or owns the active lease) receives the rows: a
   concurrent caller gets no batch instead of the winner's rows, so SMTP/SendGrid cannot
-  send a duplicate. A failed, skipped, or cleanup-failed send releases its claim while
-  keeping the batch rows for the retry or the next sweep on the same delivery id.
+  send a duplicate. A thrown provider error or a `status: 'skipped'` send releases its
+  claim while keeping the batch rows for the retry or the next sweep on the same delivery
+  id. An `undefined` send result is permanent (unmailable recipient or missing sender
+  identity): the batch is deleted so it cannot sit at the head of the queue forever and
+  block later rows. Both drain paths also discard placeholder login recipients before
+  calling the provider, and `EmailService.sendEmailSync` returns `undefined` for them
+  (covering `*.login.postmill.local` rows left by a pre-upgrade replica). A cleanup
+  failure releases the claim and rethrows.
   While a provider send is in flight the owner heartbeats the token-scoped lease (every
   third of the 10-minute lease), so a slow SMTP/SendGrid call cannot outlive its claim
   and be taken over mid-send; a crashed owner stops heartbeating and its lease expires
@@ -464,8 +475,9 @@ inside either critical section.
   with the `digest_delivery_{deliveryId}` delivery key, repeating until no claimable
   batch is left. Only the owner of a batch may send or delete it: an in-flight cron
   claim is left untouched (the flush gets no rows and stops, and the daily instant
-  sweep drains anything left after cleanup). A failed or skipped send releases its
-  claim while keeping the batch rows and stops for that organization. Switching
+  sweep drains anything left after cleanup). A thrown provider error or a skipped send
+  releases its claim while keeping the batch rows and stops for that organization; an
+  `undefined` send result deletes that batch and continues to the next batch. Switching
   any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
   instant/never → daily/weekly deletes stale rows so old content cannot resurface.
   Discards run inside the locked preference transaction; the daily/weekly → instant
@@ -479,6 +491,9 @@ inside either critical section.
   leftovers as a one-off digest. `NotificationDigestQueue` deliberately stores no
   frequency: rows are always interpreted under the user's current cadence, and a
   batched→instant switch is the only transition that consumes them immediately.
+  `BackfillService` also runs a ledger-gated one-time cleanup
+  (`digest rows for placeholder recipients`) that removes queued and staged rows for
+  placeholder login addresses left over from before enqueue-side filtering.
 - Queue rows are membership-scoped. Removing a member
   (`OrganizationRepository.deleteTeamMember`) and self-service leave
   (`OrganizationRepository.leaveOrganization`) both delete the member's

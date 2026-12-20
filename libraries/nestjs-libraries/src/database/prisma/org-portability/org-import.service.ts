@@ -65,6 +65,7 @@ import {
 
 import {
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
   unresolvedStorageIdentityKey,
@@ -1039,6 +1040,21 @@ export class OrgImportService {
     if (model === 'File') {
       row.thumbnail = null;
       row.thumbnailTimestamp = null;
+      // The archive carries only File.path bytes, not a retained original TIFF
+      // from the legacy backfill, so keeping a foreign source path would leave
+      // a dangling global storage reference that blocks source cleanup.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'originalTiffPath' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.originalTiffPath;
+        row.metadata = metadata;
+      }
       // Imported assets are staged through the platform base
       // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
       // the archived BYO backend the exported row pointed at.
@@ -1174,8 +1190,13 @@ export class OrgImportService {
         const thumbnail =
           typeof row.thumbnail === 'string' ? row.thumbnail : null;
         const poster = generatedPosterUrlFromMetadata(row.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
         const secondaryPaths = [
-          ...new Set([thumbnail, poster].filter((path): path is string => !!path)),
+          ...new Set(
+            [thumbnail, poster, originalTiffPath].filter(
+              (path): path is string => !!path
+            )
+          ),
         ].filter((path) => path !== stage.path);
         let owners = new Map<string, string | null>();
         let unresolvedIdentity = false;
@@ -1202,7 +1223,7 @@ export class OrgImportService {
         };
         const providerIds = [
           ...new Set(
-            [stage.path, thumbnail, poster]
+            [stage.path, thumbnail, poster, originalTiffPath]
               .filter((path): path is string => typeof path === 'string' && !!path)
               .map((path) => entryProvider(path))
               .filter((id): id is string => typeof id === 'string' && !!id),
@@ -1289,6 +1310,7 @@ export class OrgImportService {
             thumbnail,
             poster,
             identityOptions,
+            originalTiffPath,
           );
         }
       }

@@ -36,6 +36,42 @@ interface PaypalLink {
   href: string;
 }
 
+function parsePaypalDate(value?: string): Date | null {
+  if (!value) {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+/**
+ * Add one plan period to a payment date in UTC, clamping to the last day of a
+ * shorter target month (Jan 31 + 1 month = Feb 28/29) to match PayPal's
+ * fixed-day billing cycle.
+ */
+function addBillingPeriod(date: Date, period: PaymentsPeriod): Date {
+  const months = period === 'YEARLY' ? 12 : 1;
+  const targetIndex = date.getUTCMonth() + months;
+  const targetYear = date.getUTCFullYear() + Math.floor(targetIndex / 12);
+  const targetMonth = ((targetIndex % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(
+      targetYear,
+      targetMonth,
+      Math.min(date.getUTCDate(), lastDay),
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds()
+    )
+  );
+}
+
+function amountMatches(paidCents: number, expectedCents: number): boolean {
+  return Math.abs(paidCents - expectedCents) <= Math.max(1, Math.round(expectedCents * 0.05));
+}
+
 interface PaypalSubscription {
   id: string;
   status: string;
@@ -45,9 +81,38 @@ interface PaypalSubscription {
   start_time?: string;
   billing_info?: {
     next_billing_time?: string;
-    cycle_executions?: Array<{ tenure_type?: string; cycles_remaining?: number; cycles_completed?: number }>;
+    last_payment?: {
+      amount?: { currency_code?: string; value?: string };
+      time?: string;
+    };
+    cycle_executions?: Array<{
+      tenure_type?: string;
+      cycles_remaining?: number;
+      cycles_completed?: number;
+      current_cycle?: {
+        stage?: string;
+        period?: { start_time?: string; end_time?: string };
+      };
+    }>;
   };
   links?: PaypalLink[];
+}
+
+interface PaypalPlanInfo {
+  tier: PaymentsTier;
+  period: PaymentsPeriod;
+  amountCents?: number;
+  currency?: string;
+  /** Plan-list price parsed from the name when PayPal did not return billing cycles. */
+  listedAmountCents?: number;
+  listedCurrency?: string;
+  productId?: string;
+}
+
+interface PaypalPlanPriceEntry {
+  period: PaymentsPeriod;
+  amountCents: number;
+  currency: string;
 }
 
 /** The sale/capture fields needed to reach the payment that owns its refunds. */
@@ -120,6 +185,11 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
   private readonly _planIds = new Map<string, string>();
   private readonly _planNames = new Map<string, string>();
   private readonly _planPricing = new Map<string, { amountCents: number; currency: string }>();
+  private readonly _planProductIds = new Map<string, string>();
+  /** Priced Postmill plans per product, used to verify which period a charge covered. */
+  private readonly _productPlanPrices = new Map<string, PaypalPlanPriceEntry[]>();
+  /** All Postmill catalog product ids, discovered once for cross-tier plan lookups. */
+  private _postmillProductIds: string[] | null = null;
   private readonly _productIds = new Map<string, string>();
 
   constructor(private readonly _fetch: SafeFetchPort) {}
@@ -303,6 +373,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     }
     this._planIds.set(name, found.id);
     this._planNames.set(found.id, name);
+    this._planProductIds.set(found.id, productId);
     this._planPricing.set(found.id, {
       amountCents: planUnitAmountCents(plan, period),
       currency: plan.currency,
@@ -315,19 +386,13 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
    * A failed fetch throws (the webhook answers 500 and PayPal redelivers);
    * only a plan that is genuinely not a Postmill plan yields null.
    */
-  private async _planTier(
-    planId: string,
-  ): Promise<{
-    tier: PaymentsTier;
-    period: PaymentsPeriod;
-    amountCents?: number;
-    currency?: string;
-  } | null> {
+  private async _planTier(planId: string): Promise<PaypalPlanInfo | null> {
     let name = this._planNames.get(planId);
     if (!name) {
       const plan = await this._api<{
         id: string;
         name: string;
+        product_id?: string;
         billing_cycles?: Array<{
           tenure_type?: string;
           pricing_scheme?: { fixed_price?: { value?: string; currency_code?: string } };
@@ -335,6 +400,9 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       }>('GET', `/v1/billing/plans/${planId}`);
       name = plan.name;
       this._planNames.set(planId, name);
+      if (plan.product_id) {
+        this._planProductIds.set(planId, plan.product_id);
+      }
       const regular = plan.billing_cycles?.find((cycle) => cycle.tenure_type === 'REGULAR');
       const price = regular?.pricing_scheme?.fixed_price;
       const amount = Number(price?.value);
@@ -349,9 +417,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     if (!m || !TIERS.includes(m[1] as PaymentsTier) || !PERIODS.includes(m[2] as PaymentsPeriod)) {
       return null;
     }
+    // Plan names created by this adapter carry the price (an older plan keeps
+    // its grandfathered price in the name), which lets the paid-period
+    // fallback compare the last charge with the live (possibly revised) plan.
+    const priced = /^Postmill \w+ (?:MONTHLY|YEARLY) (\d+(?:\.\d+)?) ([A-Z]{3})/.exec(name);
+    const listedAmountCents = priced ? Math.round(Number(priced[1]) * 100) : undefined;
+    const productId = this._planProductIds.get(planId);
     return {
       tier: m[1] as PaymentsTier,
       period: m[2] as PaymentsPeriod,
+      ...(productId ? { productId } : {}),
+      ...(listedAmountCents !== undefined && Number.isFinite(listedAmountCents)
+        ? { listedAmountCents }
+        : {}),
+      ...(priced ? { listedCurrency: priced[2].toLowerCase() } : {}),
       ...this._planPricing.get(planId),
     };
   }
@@ -425,9 +504,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         'PayPal cannot resume a cancelled subscription — subscribe again instead',
       );
     }
-    const cancelAt = live.billing_info?.next_billing_time
-      ? new Date(live.billing_info.next_billing_time)
-      : null;
+    const cancelAt = await this._resolvePaidThroughAt(live);
     if (live.status === 'ACTIVE' && !cancelAt) {
       // Cancelling now would stop billing with no end date for the expiry cron
       // to act on — paid access forever. Refuse rather than cancel blind.
@@ -437,6 +514,16 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
         reason: 'Cancelled from Postmill',
       });
+    }
+    // A subscription already cancelled at PayPal with paid time left (cancel
+    // made at paypal.com, or a repeated in-app cancel after the first one
+    // cancelled it at the vendor) still keeps access until the paid-through
+    // date. Only a cancel with no paid time left tears down immediately.
+    if (live.status === 'CANCELLED') {
+      if (!cancelAt || cancelAt.getTime() <= Date.now()) {
+        return { cancelAt: new Date(), cancelAtPeriodEnd: false, canceledNow: true };
+      }
+      return { cancelAt, cancelAtPeriodEnd: false, canceledNow: false };
     }
     // A subscription that never became ACTIVE (approval pending, suspended with
     // nothing paid through) has nothing to keep alive.
@@ -702,6 +789,228 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     };
   }
 
+  /**
+   * End of the current paid cycle as PayPal reports it. This is the period the
+   * customer actually paid for, so it stays correct after an approved plan
+   * revision (the live `plan_id` flips to the revised plan immediately while
+   * the current cycle is still the old, already-paid one).
+   */
+  private _cyclePeriodEnd(sub: PaypalSubscription): Date | null {
+    let latest: Date | null = null;
+    for (const cycle of sub.billing_info?.cycle_executions ?? []) {
+      const end = parsePaypalDate(cycle.current_cycle?.period?.end_time);
+      if (end && (!latest || end.getTime() > latest.getTime())) {
+        latest = end;
+      }
+    }
+    return latest;
+  }
+
+  private _observedPlanPrice(plan: PaypalPlanInfo): PaypalPlanPriceEntry[] {
+    const amountCents = plan.amountCents ?? plan.listedAmountCents;
+    const currency = plan.currency ?? plan.listedCurrency;
+    return amountCents && currency ? [{ period: plan.period, amountCents, currency }] : [];
+  }
+
+  private _mergePlanPrices(
+    base: PaypalPlanPriceEntry[],
+    extra: PaypalPlanPriceEntry[],
+  ): PaypalPlanPriceEntry[] {
+    const merged = [...base];
+    for (const entry of extra) {
+      if (
+        !merged.some(
+          (p) =>
+            p.period === entry.period &&
+            p.amountCents === entry.amountCents &&
+            p.currency === entry.currency,
+        )
+      ) {
+        merged.push(entry);
+      }
+    }
+    return merged;
+  }
+
+  /** All Postmill catalog product ids, discovered once; a 404 leaves only the live plan's product. */
+  private async _allPostmillProductIds(): Promise<string[]> {
+    if (this._postmillProductIds) {
+      return this._postmillProductIds;
+    }
+    let products: Array<{ id?: string; name?: string }>;
+    try {
+      products = await this._listAll<{ id?: string; name?: string }>('/v1/catalogs/products', 'products');
+    } catch (err) {
+      if (err instanceof PaypalApiError && err.status === 404) {
+        return [];
+      }
+      throw err;
+    }
+    const ids: string[] = [];
+    for (const product of products) {
+      if (!product.id || !product.name) continue;
+      const m = /^Postmill (\w+)$/.exec(product.name);
+      if (!m || !TIERS.includes(m[1] as PaymentsTier)) continue;
+      ids.push(product.id);
+      this._productIds.set(product.name, product.id);
+    }
+    this._postmillProductIds = ids;
+    return ids;
+  }
+
+  /** Priced Postmill plans for one catalog product, cached; a 404 keeps the observed live price. */
+  private async _productPlans(
+    productId: string,
+    observed: PaypalPlanPriceEntry[],
+  ): Promise<PaypalPlanPriceEntry[]> {
+    const cached = this._productPlanPrices.get(productId);
+    if (cached) {
+      return this._mergePlanPrices(cached, observed);
+    }
+    let plans: Array<{ name?: string }>;
+    try {
+      plans = await this._listAll<{ name?: string }>(
+        `/v1/billing/plans?product_id=${encodeURIComponent(productId)}`,
+        'plans',
+      );
+    } catch (err) {
+      if (err instanceof PaypalApiError && err.status === 404) {
+        this._productPlanPrices.set(productId, observed);
+        return observed;
+      }
+      throw err;
+    }
+    const prices: PaypalPlanPriceEntry[] = [];
+    for (const entry of plans) {
+      if (!entry.name) continue;
+      const m = /^Postmill (\w+) (MONTHLY|YEARLY) (\d+(?:\.\d+)?) ([A-Z]{3})/.exec(entry.name);
+      if (!m || !TIERS.includes(m[1] as PaymentsTier)) continue;
+      const amountCents = Math.round(Number(m[3]) * 100);
+      if (!Number.isFinite(amountCents) || amountCents <= 0) continue;
+      const period = m[2] as PaymentsPeriod;
+      const currency = m[4].toLowerCase();
+      if (
+        !prices.some(
+          (p) =>
+            p.period === period &&
+            p.amountCents === amountCents &&
+            p.currency === currency,
+        )
+      ) {
+        prices.push({ period, amountCents, currency });
+      }
+    }
+    const merged = this._mergePlanPrices(prices, observed);
+    this._productPlanPrices.set(productId, merged);
+    return merged;
+  }
+
+  /**
+   * Priced Postmill plans across every catalog product, including tiers an
+   * older subscription may have been on before an approved revision changed
+   * the live plan. Used only when a cancelled subscription has no reported
+   * cycle to disambiguate a plan/period revision from a tier-only revision.
+   * A 404 leaves only the live plan's observed price, so an unverifiable
+   * period change keeps the live period rather than guessing.
+   */
+  private async _catalogPlanPrices(plan: PaypalPlanInfo): Promise<PaypalPlanPriceEntry[]> {
+    const observed = this._observedPlanPrice(plan);
+    const productIds = new Set<string>();
+    if (plan.productId) {
+      productIds.add(plan.productId);
+    }
+    for (const id of await this._allPostmillProductIds()) {
+      productIds.add(id);
+    }
+    for (const id of this._productIds.values()) {
+      productIds.add(id);
+    }
+    const lists = await Promise.all(
+      [...productIds].map((productId) =>
+        this._productPlans(productId, productId === plan.productId ? observed : []),
+      ),
+    );
+    let prices: PaypalPlanPriceEntry[] = [];
+    for (const list of lists) {
+      prices = this._mergePlanPrices(prices, list);
+    }
+    return this._mergePlanPrices(prices, observed);
+  }
+
+  /**
+   * Period covered by the last successful payment when PayPal omits both
+   * `next_billing_time` and `cycle_executions`. A charge matching the live
+   * plan's price paid for the live period. Otherwise the charge only flips to
+   * the opposite period when it matches an opposite-period plan price anywhere
+   * in the Postmill plan catalog (the old tier may differ after an approved
+   * revision) and does not match any live-period price. A charge matching
+   * neither — or both, ambiguous — keeps the live period.
+   */
+  private async _paidPeriodForFallback(
+    sub: PaypalSubscription,
+    plan: PaypalPlanInfo,
+  ): Promise<PaymentsPeriod> {
+    const amount = sub.billing_info?.last_payment?.amount;
+    const value = Number(amount?.value);
+    if (!Number.isFinite(value) || value <= 0) {
+      return plan.period;
+    }
+    const paidCents = Math.round(value * 100);
+    const paidCurrency = amount?.currency_code?.toLowerCase();
+    const expectedCents = plan.amountCents ?? plan.listedAmountCents;
+    const expectedCurrency = plan.currency ?? plan.listedCurrency;
+    if (
+      expectedCents &&
+      (!paidCurrency || !expectedCurrency || paidCurrency === expectedCurrency) &&
+      amountMatches(paidCents, expectedCents)
+    ) {
+      return plan.period;
+    }
+    const prices = await this._catalogPlanPrices(plan);
+    const matches = (entry: PaypalPlanPriceEntry) =>
+      (!paidCurrency || entry.currency === paidCurrency) && amountMatches(paidCents, entry.amountCents);
+    const matchesLive = prices.some((entry) => entry.period === plan.period && matches(entry));
+    const opposite: PaymentsPeriod = plan.period === 'YEARLY' ? 'MONTHLY' : 'YEARLY';
+    const matchesOpposite = prices.some((entry) => entry.period === opposite && matches(entry));
+    return matchesOpposite && !matchesLive ? opposite : plan.period;
+  }
+
+  /**
+   * Paid-through date for a subscription. While ACTIVE, `next_billing_time` is
+   * authoritative; PayPal omits it once a subscription is CANCELLED, so prefer
+   * the current cycle's reported period end and fall back to the last
+   * successful payment plus the period that payment covered.
+   */
+  private async _paidThroughAt(sub: PaypalSubscription, plan: PaypalPlanInfo): Promise<Date | null> {
+    const next = parsePaypalDate(sub.billing_info?.next_billing_time);
+    if (next) {
+      return next;
+    }
+    const cycleEnd = this._cyclePeriodEnd(sub);
+    if (cycleEnd) {
+      return cycleEnd;
+    }
+    const last = parsePaypalDate(sub.billing_info?.last_payment?.time);
+    return last ? addBillingPeriod(last, await this._paidPeriodForFallback(sub, plan)) : null;
+  }
+
+  private async _resolvePaidThroughAt(sub: PaypalSubscription): Promise<Date | null> {
+    const next = parsePaypalDate(sub.billing_info?.next_billing_time);
+    if (next) {
+      return next;
+    }
+    const cycleEnd = this._cyclePeriodEnd(sub);
+    if (cycleEnd) {
+      return cycleEnd;
+    }
+    const last = parsePaypalDate(sub.billing_info?.last_payment?.time);
+    if (!last) {
+      return null;
+    }
+    const plan = await this._planTier(sub.plan_id);
+    return plan ? this._paidThroughAt(sub, plan) : null;
+  }
+
   private async _toState(sub: PaypalSubscription): Promise<NormalizedSubscriptionState | null> {
     const plan = await this._planTier(sub.plan_id);
     if (!plan) {
@@ -710,9 +1019,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     const identifier = sub.custom_id?.split('|')[1] || sub.id;
     const status = this._toStatus(sub.status);
     const cancelAt =
-      sub.status === 'CANCELLED' && sub.billing_info?.next_billing_time
-        ? new Date(sub.billing_info.next_billing_time)
-        : null;
+      sub.status === 'CANCELLED' ? await this._paidThroughAt(sub, plan) : null;
     const isTrialing = !!sub.billing_info?.cycle_executions?.some(
       (c) => c.tenure_type === 'TRIAL' && (c.cycles_remaining ?? 0) > 0,
     );
@@ -796,14 +1103,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
           'GET',
           `/v1/billing/subscriptions/${(resource as PaypalSubscription).id}`,
         );
-        const until = sub.billing_info?.next_billing_time ? new Date(sub.billing_info.next_billing_time) : null;
+        // PayPal omits next_billing_time once CANCELLED; the paid-through date
+        // is the last successful payment plus one plan period.
+        const until = await this._resolvePaidThroughAt(sub);
         if (!until || until.getTime() <= Date.now()) {
-          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
+          return [
+            { type: 'subscription.canceled', ...this._cancelRefs(sub), preservePaidTime: true },
+          ];
         }
         // Access runs to the paid-through date; the expiry cron ends it.
         const state = await this._toState(sub);
         if (!state) {
-          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
+          return [
+            { type: 'subscription.canceled', ...this._cancelRefs(sub), preservePaidTime: true },
+          ];
         }
         return [
           {

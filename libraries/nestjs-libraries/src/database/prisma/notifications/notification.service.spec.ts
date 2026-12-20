@@ -600,6 +600,96 @@ describe('NotificationService', () => {
     );
   });
 
+  it('KAN-2791: does not enqueue digest rows for placeholder login addresses', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'wallet_abc' } },
+        { user: { id: 'user-3', email: 'farcaster_1' } },
+        { user: { id: 'user-4', email: 'fb_1@facebook.login.postmill.local' } },
+      ],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({
+      'user-1': 'daily',
+      'user-2': 'daily',
+      'user-3': 'daily',
+      'user-4': 'daily',
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).toHaveBeenCalledWith(
+      ['user-1'],
+      expect.any(Function)
+    );
+    expect(mockGetDigestFrequencies).toHaveBeenCalledWith(
+      ['user-1'],
+      mockTransactionClient
+    );
+    expect(mockEnqueueMany).toHaveBeenCalledWith(
+      ['user-1'],
+      'org-1',
+      expect.any(Object),
+      mockTransactionClient
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2791: skips email for placeholder login addresses but keeps in-app delivery', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'wallet_abc' } },
+      ],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      channels: { email: true, push: false, inApp: true, comms: false },
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      'Message',
+      'top',
+      undefined
+    );
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ['user-1', 'user-2'] })
+    );
+  });
+
+  it('KAN-2791: does not enqueue or send digest emails without an email provider', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    vi.mocked(emailService.hasProvider).mockReturnValue(false);
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).not.toHaveBeenCalled();
+    expect(mockGetDigestFrequencies).not.toHaveBeenCalled();
+    expect(mockEnqueueMany).not.toHaveBeenCalled();
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('reads digest frequencies and enqueues inside the per-user lock', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
@@ -2549,10 +2639,69 @@ describe('NotificationService', () => {
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
     });
 
+    it('KAN-2791: deletes an undefined-send batch and continues to later batches', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-2', deliveryId: 'd-2', title: 'T2', message: 'M2' }),
+        ])
+        .mockResolvedValueOnce([]);
+      vi.mocked(emailService.sendEmailSync)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ status: 'sent', logId: 'log-2' });
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockClaimPendingForUser).toHaveBeenCalledTimes(3);
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(2);
+      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-2', 'c-1']]);
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('KAN-2791: deletes a flush batch for a synthetic placeholder recipient without calling the provider', async () => {
+      mockGetUserEmail.mockResolvedValue('fb_1@facebook.login.postmill.local');
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-2', deliveryId: 'd-2', title: 'T2', message: 'M2' }),
+        ])
+        .mockResolvedValueOnce([]);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(
+        new Error('provider rejected undeliverable domain')
+      );
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
     it('keeps the claimed batch and stops when the flush send is skipped', async () => {
       mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
       mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
-      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce(undefined);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce({
+        status: 'skipped',
+        logId: 'log-skip',
+      });
 
       const result = await service.updatePreferences('user-1', {
         digestFrequency: 'instant',
