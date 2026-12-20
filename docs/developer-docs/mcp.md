@@ -51,7 +51,7 @@ Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a
 
 ## Subscription gating
 
-Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
+Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs. The same assistant entitlement (`checkAssistantAccess`) gates the chat-app agent and weekly agent digest.
 
 ## Rate limiting
 

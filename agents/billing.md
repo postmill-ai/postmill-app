@@ -17,7 +17,8 @@ Stripe adapter.
 - Backend: `PermissionsService.check` short-circuits — when billing is off every requested
   ability is granted, and `getPackageOptions` uses tier `SELF_HOST_PLAN = 'AGENCY'`
   (`pricing.ts`). The same `billingEnabled()` check gates credits/quota writes in
-  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`, `chat/start.mcp.ts`,
+  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`,
+  `subscriptions/assistant-access.ts` (MCP, chat-app agent, agent digest),
   video-export metering, the public-API "no subscription" 401, etc. The agent schedule tool
   checks the whole non-draft batch through `PostsService.enforcePostsBudget` before creating
   anything, and each `createPost` re-checks, rather than maintaining a separate billing
@@ -222,12 +223,22 @@ or manual grant clears the failure state — so the dialog reports the failed ch
 turning an unpaid trial into a charge. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
-MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
-`start.mcp.ts`): a subscription that is not live counts as `STARTER`, and they return `402`. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
 Adapters must never translate an outage into `null`.
+
+The **AI-assistant entitlement** is the plan's `mcp` flag (`pricing[tier].mcp`), shared by every
+assistant surface: web chat (`/copilot/*`, enforced with `@CheckPolicies([AuthorizationActions.Create,
+Sections.MCP])`), MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`, which resolve credentials
+themselves and return `402`), the **chat-app agent** (Slack, Telegram, Discord, LINE, Matrix — the
+comms agent refuses a turn and a confirmed action with the fixed "not included in this plan" reply
+before any budget/AI work), and the weekly **agent digest** (which skips the run). MCP, the chat-app
+agent, and the agent digest all call the shared `checkAssistantAccess` helper in
+`libraries/nestjs-libraries/src/database/prisma/subscriptions/assistant-access.ts`: when billing is
+on, a missing or non-live subscription counts as `STARTER` (no assistant); when `billingEnabled()` is
+off (self-host) every org is allowed. Comms **notification delivery** is not part of the assistant
+entitlement and stays ungated.
 
 **Deferred changes:** `Subscription.pendingTier` (and `pendingPeriod` when the billing cycle
 changes too) is an **approved** change applied at the renewal `payment.succeeded`; a deferred
@@ -432,8 +443,8 @@ super-admin branch to the billing path.
   ungated.
 - **To gate non-HTTP work** (agent tools, MCP, Inngest activities): check
   `billingEnabled()` first (billing-off = allow/self-host behavior), then enforce via
-  `SubscriptionService.getCreditsFrom`/`recordCredit` or the relevant count — mirror the
-  existing early-return pattern.
+  `SubscriptionService.getCreditsFrom`/`recordCredit`, the shared `checkAssistantAccess` helper for
+  assistant surfaces, or the relevant count — mirror the existing early-return pattern.
 - Never bypass the 402 path for super-admins, tests of "paid" behavior, or internal
   callers; the sanctioned bypass is configuring no payment provider (self-host).
 - Webhook changes live in the provider adapter's `receiveWebhook` (vendor payload →
