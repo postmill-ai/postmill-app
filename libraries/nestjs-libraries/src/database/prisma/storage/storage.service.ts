@@ -1527,7 +1527,7 @@ export class StorageService {
       // path, thumbnail, poster, or an equivalent storage identity alias.
       // Resolve the source object's concrete provider and bucket metadata
       // before running the global guard so its flat-key identity matches the
-      // v4 identity persisted on rows in any organization. Never remove bytes
+      // v5 identity persisted on rows in any organization. Never remove bytes
       // that are still referenced; fail closed if metadata or the guard cannot
       // be resolved. A source-delete failure is post-commit and warn-only: the
       // move itself already succeeded.

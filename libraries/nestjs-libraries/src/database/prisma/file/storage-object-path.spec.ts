@@ -66,7 +66,7 @@ describe('storage-object-path — canonical identities', () => {
     const keysFor = (orgId: string, path: string) =>
       new Set(
         storedFileStorageIdentityKeys(orgId, path, null).filter(
-          (key) => key !== 'storage-identity:v4'
+          (key) => key !== 'storage-identity:v5'
         )
       );
 
@@ -97,7 +97,7 @@ describe('storage-object-path — canonical identities', () => {
         null,
         null,
         { storageProviderId: 'cfg-a' }
-      ).filter((key) => key !== 'storage-identity:v4')
+      ).filter((key) => key !== 'storage-identity:v5')
     );
     expect(
       storedA.has('flat:provider:cfg-a|shared.png')
@@ -123,7 +123,7 @@ describe('storage-object-path — canonical identities', () => {
         null,
         null,
         { storageProviderId: 'cfg-b' }
-      ).filter((key) => key !== 'storage-identity:v4')
+      ).filter((key) => key !== 'storage-identity:v5')
     );
     for (const key of storedA) {
       expect(storedB.has(key)).toBe(false);
@@ -287,7 +287,7 @@ describe('storage-object-path — canonical identities', () => {
     );
     expect(keys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://app.example.com/uploads/org-1/video.mp4',
         'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
         'key:org-1:video.mp4',
@@ -305,7 +305,7 @@ describe('storage-object-path — canonical identities', () => {
       ),
     ).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://app.example.com/uploads/org-1/export.png',
       ])
     );
@@ -318,14 +318,14 @@ describe('storage-object-path — canonical identities', () => {
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['storage-identity:v4', 'unresolved']);
+    ).toEqual(['storage-identity:v5', 'unresolved']);
     expect(
       storedFileStorageIdentityKeys(
         'org-2',
         'https://cdn.example.com/../export.png',
         null,
       ),
-    ).toEqual(['storage-identity:v4', 'unresolved']);
+    ).toEqual(['storage-identity:v5', 'unresolved']);
   });
 
   it('keeps RFC 3986 pchar path characters literal in configured prefixes and paths', () => {
@@ -366,7 +366,7 @@ describe('storage-object-path — canonical identities', () => {
     expect(externalThumb).not.toContain('unresolved');
     expect(externalThumb).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://cdn.example.com/org1/a.png',
       ]),
     );
@@ -379,7 +379,7 @@ describe('storage-object-path — canonical identities', () => {
     expect(r2DoubleSlash).not.toContain('unresolved');
     expect(r2DoubleSlash).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://pub-x.r2.dev/abc.png',
       ]),
     );
@@ -397,7 +397,7 @@ describe('storage-object-path — canonical identities', () => {
     expect(keys.some((key) => key.includes('https://example.com'))).toBe(false);
     expect(keys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://cdn.example.com/org-1/video.mp4',
         'path:https://cdn.example.com/org-1/poster.jpg',
       ]),

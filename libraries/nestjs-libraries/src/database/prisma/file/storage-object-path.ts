@@ -439,7 +439,7 @@ export interface StoredStorageObjectIdentityOptions {
   flatKey?: boolean;
   /**
    * True when the owning config metadata or secondary owner could not be
-   * resolved. Persist only the global unresolved guard (without the v4 schema
+   * resolved. Persist only the global unresolved guard (without the v5 schema
    * marker) so cleanup fails closed and boot reconciliation retries the row
    * instead of accepting weaker provider/path-only scopes.
    */
@@ -794,15 +794,16 @@ export function unresolvedStorageIdentityKey(): string {
 
 /**
  * Version marker persisted inside every current File.storageIdentityKeys array.
- * v4 scopes flat-key identities to the concrete bucket (not only the endpoint
- * origin) and scopes each secondary object (thumbnail/poster) to its own
- * owning provider config, in addition to dropping the unscoped basename and
- * every-suffix keys (KAN-2486). Rows without it (including v2/v3 rows with
- * unscoped or origin-only keys written by an older replica during a rolling
- * deploy) fail cleanup closed and the boot reconciliation rewrites them with
- * their complete v4 identities before relying on the GIN index.
+ * v5 extends the v4 scoped identity format (flat-key identities scoped to the
+ * concrete bucket, each secondary object scoped to its own owning provider
+ * config, with no unscoped basename or every-suffix keys; KAN-2486) by
+ * persisting the retained legacy-TIFF identity from metadata.originalTiffPath
+ * (KAN-2822). Rows without it (including v2/v3/v4 rows written by an older
+ * replica during a rolling deploy) fail cleanup closed and the boot
+ * reconciliation rewrites them with their complete v5 identities before
+ * relying on the GIN index.
  */
-export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v4';
+export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v5';
 
 /**
  * Identity keys persisted on each File row for its path, thumbnail,

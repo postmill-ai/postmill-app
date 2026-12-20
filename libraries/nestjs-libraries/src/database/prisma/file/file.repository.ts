@@ -207,7 +207,7 @@ export class FileRepository {
    * and minimal repository constructions may omit the storage repository; the
    * path/provider-scoped fallback still emits safe identities. A failed or
    * partial lookup is reported so callers persist the unresolved guard
-   * instead of a v4-complete identity missing its concrete bucket scope.
+   * instead of a v5-complete identity missing its concrete bucket scope.
    */
   async #storageConfigMetadataFor(
     org: string,

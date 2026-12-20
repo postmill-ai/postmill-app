@@ -1040,6 +1040,21 @@ export class OrgImportService {
     if (model === 'File') {
       row.thumbnail = null;
       row.thumbnailTimestamp = null;
+      // The archive carries only File.path bytes, not a retained original TIFF
+      // from the legacy backfill, so keeping a foreign source path would leave
+      // a dangling global storage reference that blocks source cleanup.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'originalTiffPath' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.originalTiffPath;
+        row.metadata = metadata;
+      }
       // Imported assets are staged through the platform base
       // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
       // the archived BYO backend the exported row pointed at.

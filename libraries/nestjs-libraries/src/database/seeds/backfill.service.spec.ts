@@ -3733,11 +3733,11 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'legacy-poster-row',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: {
         storageIdentityKeys: expect.arrayContaining([
-          'storage-identity:v4',
+          'storage-identity:v5',
           'path:https://app.example.com/uploads/org-1/video.mp4',
           'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
           'key:org-1:2026/01/15/poster.jpg',
@@ -3769,7 +3769,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
         },
         orderBy: { id: 'asc' },
       }),
@@ -3778,12 +3778,45 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
       expect.objectContaining({
         data: {
           storageIdentityKeys: expect.arrayContaining([
-            'storage-identity:v4',
+            'storage-identity:v5',
             'path:https://app.example.com/uploads/org-1/empty.png',
           ]),
         },
       }),
     );
+  });
+
+  it('reconciles a v4-marked converted TIFF row with the v5 marker and original-TIFF identity', async () => {
+    const pngPath = 'https://app.example.com/uploads/org-1/scan.png';
+    const tiffPath = 'https://app.example.com/uploads/org-1/scan.tif';
+    const queryRaw = vi.fn().mockResolvedValueOnce([
+      {
+        id: 'converted-tiff-row',
+        organizationId: 'org-1',
+        path: pngPath,
+        thumbnail: null,
+        metadata: { originalTiffPath: tiffPath },
+        storageProviderId: null,
+      },
+    ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const db = { file, $queryRaw: queryRaw };
+
+    await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'converted-tiff-row',
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
+      },
+      data: {
+        storageIdentityKeys: expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${pngPath}`,
+          `path:${tiffPath}`,
+        ]),
+      },
+    });
   });
 });
 
@@ -3818,7 +3851,7 @@ describe('BackfillService — periodic storage identity reconciliation (KAN-2716
     expect(data).not.toContain('unresolved');
     expect(data).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://pub-x.r2.dev/abc.png',
       ]),
     );
@@ -3857,7 +3890,7 @@ describe('BackfillService — storage identity reconciliation metadata failures 
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'row-1',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: { storageIdentityKeys: ['unresolved'] },
     });
