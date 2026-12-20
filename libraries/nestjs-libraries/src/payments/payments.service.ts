@@ -88,11 +88,20 @@ interface Binding {
   customerRef: string | null;
 }
 
+export interface OrganizationDeletionSubscriptionIdentity {
+  id: string | null;
+  provider: string | null;
+  providerSubscriptionRef: string | null;
+  identifier: string | null;
+}
+
 export interface OrganizationDeletionCancellationPlan {
   organizationId: string;
   providerId: string;
   customerRef: string;
   capability: PaymentsCapability;
+  /** Local row binding captured before the vendor cancellation. */
+  subscription: OrganizationDeletionSubscriptionIdentity;
 }
 
 interface AddonLease {
@@ -841,7 +850,18 @@ export class PaymentsService {
       );
     }
 
-    return { organizationId, providerId, customerRef, capability };
+    return {
+      organizationId,
+      providerId,
+      customerRef,
+      capability,
+      subscription: {
+        id: subscription.id ?? null,
+        provider: subscription.provider ?? null,
+        providerSubscriptionRef: subscription.providerSubscriptionRef ?? null,
+        identifier: subscription.identifier ?? null,
+      },
+    };
   }
 
   /**
