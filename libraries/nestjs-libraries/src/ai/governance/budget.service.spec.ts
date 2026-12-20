@@ -505,6 +505,65 @@ describe('BudgetService', () => {
       }
     });
 
+    it('does not admit every parallel call when model-priced leases exceed the headroom (KAN-2820)', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(0.05));
+      mockGroupBy.mockResolvedValue([{ organizationId: 'org-1', _sum: { costUsd: 0 } }]);
+      mockComputeCost.mockReturnValue(0.075);
+      const reservations = new Map<string, number>();
+      let sequence = 0;
+      mockReservationGroupBy.mockImplementation(async () => {
+        const total = [...reservations.values()].reduce((sum, value) => sum + value, 0);
+        return total > 0 ? [{ _sum: { amountUsd: total } }] : [];
+      });
+      mockReservationCreate.mockImplementation(async (args: any) => {
+        const id = `reservation-${++sequence}`;
+        reservations.set(id, args.data.amountUsd);
+        return { id };
+      });
+      let tail: Promise<void> = Promise.resolve();
+      const transactionMock = mockTransaction.model.$transaction as any;
+      const originalImpl = transactionMock.getMockImplementation();
+      transactionMock.mockImplementation(async (callback: any) => {
+        const previous = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(mockTx);
+        } finally {
+          release();
+        }
+      });
+      service = freshService();
+
+      try {
+        const lease = await service.estimateCost({
+          provider: 'anthropic',
+          model: 'claude-opus-4-1',
+          inputTokens: 10,
+          outputTokens: 1000,
+        });
+        expect(lease).toBeCloseTo(0.075);
+
+        const results = await Promise.all(
+          Array.from({ length: 20 }, () =>
+            service.checkBudget('utility', 'org-1', 'anthropic', { reservationUsd: lease! }),
+          ),
+        );
+
+        const admitted = results.filter((result) => result.allowed);
+        expect(admitted).toHaveLength(1);
+        expect(results.filter((result) => !result.allowed).every(
+          (result) => result.reason === 'org_budget_exceeded',
+        )).toBe(true);
+      } finally {
+        transactionMock.mockImplementation(originalImpl);
+        mockComputeCost.mockReturnValue(0.123);
+      }
+    });
+
     it('admits a call under a cap smaller than the default lease and leases only the headroom', async () => {
       mockGetOrgBudget.mockResolvedValue(orgRow(null, 0.5));
       ledger(0, 0);
