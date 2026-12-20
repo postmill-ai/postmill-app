@@ -74,7 +74,10 @@ export const createDigestSendOne = (digestActivity: DigestActivity) =>
     },
     async ({ step, event }) => {
       const result = await step.run('send-one-digest', () =>
-        digestActivity.sendOneDigest(event.data)
+        // The event id is stable across Inngest step retries, so it doubles as
+        // the claim token: a retry resumes its own active digest claim instead
+        // of being rejected as a different caller.
+        digestActivity.sendOneDigest(event.data, event.id)
       );
       return result;
     }

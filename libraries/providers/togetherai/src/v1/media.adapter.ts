@@ -25,6 +25,16 @@ import {
 // (`POST /v1/videos` → poll `GET /v1/videos/{id}`, `outputs.video_url` on completion) — no
 // webhook, so it completes via the media-jobs-poll cron / on-read poll. Image-to-video puts
 // the source frame under the native `media.frame_images[]` object.
+function parseDimension(value: unknown): number | undefined {
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : undefined;
+}
+
 interface TogetherVideoCreate {
   id?: string;
   status?: string;
@@ -69,14 +79,22 @@ export class TogetherAiMediaAdapter extends OpenAiCompatibleMediaAdapter {
       prompt,
       ...this._videoBody(input),
     };
-    // Together takes explicit frame dimensions; the caller's orientation wins
-    // over stored width/height defaults.
-    if (options?.aspectRatio === '9:16') {
-      body.width = 720;
-      body.height = 1280;
-    } else if (options?.aspectRatio === '16:9') {
-      body.width = 1280;
-      body.height = 720;
+    // Together takes explicit frame dimensions. Keep non-square stored
+    // width/height when they already match the caller's orientation, swap them
+    // otherwise, and use the fixed size when nothing valid (or only a square
+    // frame) is stored.
+    if (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9') {
+      const vertical = options.aspectRatio === '9:16';
+      const storedWidth = parseDimension(body.width);
+      const storedHeight = parseDimension(body.height);
+      if (storedWidth && storedHeight && storedWidth !== storedHeight) {
+        const matches = vertical ? storedHeight > storedWidth : storedWidth > storedHeight;
+        body.width = matches ? storedWidth : storedHeight;
+        body.height = matches ? storedHeight : storedWidth;
+      } else {
+        body.width = vertical ? 720 : 1280;
+        body.height = vertical ? 1280 : 720;
+      }
     }
     const res = await this._fetch(`${this.baseUrl}/videos`, {
       method: 'POST',

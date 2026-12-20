@@ -147,9 +147,10 @@ describe('createDigestSendOne', () => {
     );
   });
 
-  it('sends one digest for the event target', async () => {
+  it('sends one digest for the event target with the event id as claim token', async () => {
     const step = createMockStep();
     const event = {
+      id: 'digest:daily:user-1:org-1:2026-01-01',
       data: {
         userId: 'user-1',
         email: 'a@b.com',
@@ -161,7 +162,7 @@ describe('createDigestSendOne', () => {
     const result = await getHandler()({ step, event });
 
     expect(step.run).toHaveBeenCalledWith('send-one-digest', expect.any(Function));
-    expect(digestActivity.sendOneDigest).toHaveBeenCalledWith(event.data);
+    expect(digestActivity.sendOneDigest).toHaveBeenCalledWith(event.data, event.id);
     expect(result).toEqual({ sent: true });
   });
 });

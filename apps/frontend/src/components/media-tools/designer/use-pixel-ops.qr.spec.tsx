@@ -119,7 +119,10 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(store.getState().doc.outputs[0].children[0].src).toBe('/filter.png');
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/baked-file', { method: 'DELETE' });
-    expect(toasterShowMock).not.toHaveBeenCalled();
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
 
   it('skips history and reconciles buffers when a rebake target is peer-deleted mid-bake', async () => {
@@ -166,6 +169,10 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(store.getState().doc.outputs[0].children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/baked-file', { method: 'DELETE' });
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
 
   it('warns that the upload remains stored when refused rebake cleanup fails', async () => {
@@ -381,5 +388,151 @@ describe('Pixel operations on later pages', () => {
       smartFilters: [{ id: 'blur', params: {} }],
     });
     expect(rebakeMock).toHaveBeenCalled();
+  });
+});
+
+describe('Late smart-filter bakes', () => {
+  beforeEach(() => {
+    rebakeMock.mockClear();
+    reconcileMock.mockReset();
+    toasterShowMock.mockClear();
+  });
+
+  it('saves a smart-filter bake on the page it was baked on after a page switch', async () => {
+    const pendingBakes: Array<(value: { src: string; fileId: string }) => void> = [];
+    const pending = () => new Promise<{ src: string; fileId: string }>((resolve) => {
+      pendingBakes.push(resolve);
+    });
+    rebakeMock.mockImplementation(pending);
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({
+      id: 'filter-layer', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: '/filter.png', qr,
+    });
+    store.getState().setSelectedIds(['filter-layer']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
+
+    act(() => result.current.onFilter('blur'));
+    await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
+
+    act(() => store.getState().setCurrentPage(0));
+    const historyBefore = store.getState().history.length;
+
+    await act(async () => {
+      pendingBakes.forEach((resolve) => resolve({ src: '/baked.png', fileId: 'baked-file' }));
+    });
+    await waitFor(() => {
+      const output = store.getState().doc.outputs[0] as DesignerOutput;
+      expect(output.pages![0].children[0].src).toBe('/baked.png');
+    });
+
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      id: 'filter-layer',
+      src: '/baked.png',
+      fileId: 'baked-file',
+      qr,
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(store.getState().currentPage).toBe(0);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
+  it('saves a smart-filter clip bake after an output switch', async () => {
+    const pendingBakes: Array<(value: { src: string; fileId: string }) => void> = [];
+    const pending = () => new Promise<{ src: string; fileId: string }>((resolve) => {
+      pendingBakes.push(resolve);
+    });
+    rebakeMock.mockImplementation(pending);
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'image');
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((candidate) => candidate.type === 'image')!;
+    store.getState().addClip(0, track.id, {
+      id: 'filter-clip', startMs: 0, endMs: 4000,
+      x: 0, y: 0, width: 256, height: 256, opacity: 1,
+      src: '/source.png',
+    });
+    store.getState().setSelectedClip({ outputIndex: 0, trackId: track.id, clipId: 'filter-clip' });
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
+
+    act(() => result.current.onFilter('blur'));
+    await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
+
+    act(() => {
+      expect(store.getState().addOutput(
+        { formatId: 'custom', name: 'Format 2', width: 256, height: 256 },
+        { linkContent: false }
+      )).toBe(true);
+    });
+    const historyBefore = store.getState().history.length;
+    const switchedClip = (store.getState().doc.outputs[1] as VideoOutput).tracks
+      .flatMap((candidate) => candidate.clips)[0];
+
+    await act(async () => {
+      pendingBakes.forEach((resolve) => resolve({ src: '/baked.png', fileId: 'baked-file' }));
+    });
+    await waitFor(() => {
+      const baked = (store.getState().doc.outputs[0] as VideoOutput).tracks
+        .flatMap((candidate) => candidate.clips)
+        .find((clip) => clip.id === 'filter-clip')!;
+      expect(baked.src).toBe('/baked.png');
+    });
+
+    const baked = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .flatMap((candidate) => candidate.clips)
+      .find((clip) => clip.id === 'filter-clip')!;
+    expect(baked).toMatchObject({
+      src: '/baked.png',
+      fileId: 'baked-file',
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(switchedClip.src).toBe('/source.png');
+    expect(store.getState().currentOutput).toBe(1);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates a page-1 smart-filter bake to linked formats', async () => {
+    rebakeMock.mockResolvedValue({ src: '/baked.png', fileId: 'baked-file' });
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'filter-linked', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: '/filter.png', qr,
+    });
+    expect(store.getState().addOutput(
+      { formatId: 'custom', name: 'Format 2', width: 256, height: 256 }
+    )).toBe(true);
+    store.getState().setCurrentOutput(0);
+    store.getState().setSelectedIds(['filter-linked']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
+
+    await act(async () => result.current.onFilter('blur'));
+    await waitFor(() =>
+      expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].src).toBe('/baked.png')
+    );
+
+    const primary = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const linked = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
+    expect(primary).toMatchObject({
+      src: '/baked.png',
+      fileId: 'baked-file',
+      qr,
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(linked.originId).toBe(primary.originId);
+    expect(linked).toMatchObject({
+      src: '/baked.png',
+      fileId: 'baked-file',
+      qr,
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(toasterShowMock).not.toHaveBeenCalled();
   });
 });

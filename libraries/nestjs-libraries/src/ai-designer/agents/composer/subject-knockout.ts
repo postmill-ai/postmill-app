@@ -115,9 +115,14 @@ export const applyKnockouts = async (
         // A cut-out has transparency, so `cover` would crop the subject to fill
         // a box it no longer fills. `contain` keeps the whole silhouette.
         fitMode: 'contain',
-        // The ORIGINAL stays reachable: a knockout is a treatment, and the
-        // Designer must be able to show what it was applied to.
-        originalSrc: request.element.originalSrc || source,
+        // The cut-out is the pre-filter source. `originalSrc` is what
+        // `smartFilterSource` (and therefore the renderer and the Designer's
+        // re-bake) reads first, so pointing it at the uncut photo would make a
+        // filter treatment draw — and re-bake — the photo the knockout
+        // replaced. Its file id must travel with it so retention and the
+        // session purge keep the asset the design actually references.
+        originalSrc: imported.path,
+        originalFileId: imported.id,
       });
     } catch (err) {
       throwIfAborted(signal);
