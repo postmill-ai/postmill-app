@@ -7869,6 +7869,7 @@
   "designer_filter_wind": "Wiatr",
   "designer_filter_zigzag": "Zygzak",
   "designer_filter_failed": "Nie udało się zastosować tego filtra",
+  "designer_layer_cleanup_failed": "Nie udało się zapisać tej warstwy ani usunąć przesłanej kopii. Kopia pozostaje zapisana.",
   "designer_fit_to_canvas": "Dopasuj do kanwy",
   "designer_fit_to_frame": "Dopasuj do ramki",
   "designer_fitted_to": "dopasowano do {{size}} px",

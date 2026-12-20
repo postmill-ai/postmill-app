@@ -74,7 +74,9 @@ export class SubscriptionService {
       pricing.STARTER.channel || 0,
       'STARTER',
       provider,
-      false
+      false,
+      undefined,
+      true
     );
     return this._subscriptionRepository.deleteSubscriptionByCustomerId(
       customerId,
@@ -247,7 +249,8 @@ export class SubscriptionService {
     billing: BillingTier,
     provider?: string,
     preserveEffectiveLimits = true,
-    organizationId?: string
+    organizationId?: string,
+    requireProviderMatch = false
   ) {
     if (!customerId && !organizationId) {
       return false;
@@ -278,12 +281,24 @@ export class SubscriptionService {
       return false;
     }
 
-    await this._pruneToPlanLimits(
-      getOrgByCustomerId.id,
-      totalChannels,
-      billing,
-      preserveEffectiveLimits
-    );
+    // A vendor teardown may only prune an entitlement its own provider bills.
+    // An org rebound to a manual plan can still carry a vendor customer ref
+    // from a checkout; that vendor must not downgrade the manual plan's
+    // limits. Plan replacements (checkout activations and manual grants) still
+    // prune to the incoming plan because they rewrite the row's provider.
+    const providerOwnsRow =
+      !requireProviderMatch ||
+      !provider ||
+      !getCurrentSubscription ||
+      getCurrentSubscription.provider === provider;
+    if (providerOwnsRow) {
+      await this._pruneToPlanLimits(
+        getOrgByCustomerId.id,
+        totalChannels,
+        billing,
+        preserveEffectiveLimits
+      );
+    }
 
     return true;
   }

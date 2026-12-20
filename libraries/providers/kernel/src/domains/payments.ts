@@ -144,6 +144,15 @@ export type NormalizedPaymentEvent =
       providerSubscriptionRef?: string;
       /** App purchase id (`Subscription.identifier`); fallback matcher for legacy rows without a ref. */
       identifier?: string;
+      /**
+       * Set only on a mid-period cancellation the vendor applied immediately at
+       * the subscription level (PayPal `BILLING.SUBSCRIPTION.CANCELLED`) where
+       * paid time may still remain. The orchestrator honors it only when the
+       * live row for this same ref already carries a future `cancelAt`: the
+       * event is recorded and the expiry sweep tears the row down at `cancelAt`.
+       * Refund/void/revoke/delete events must NOT set this — they tear down now.
+       */
+      preservePaidTime?: boolean;
     })
   | (NormalizedEventBase & {
       type: 'payment.succeeded';
@@ -168,6 +177,15 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.refunded';
       providerChargeRef?: string;
+      /**
+       * Subscription the refunded charge paid for (omitted when the vendor
+       * cannot resolve one). Auto-revocation is scoped to the live base
+       * subscription so refunding a cancelled duplicate, add-on, or replaced
+       * subscription's charge cannot tear down the live plan.
+       */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
       amountCents?: number;
       currency?: string;
       /** True when the vendor reports the whole charge refunded (not a partial refund). */
@@ -176,6 +194,10 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.disputed';
       providerChargeRef?: string;
+      /** Subscription the disputed charge paid for (omitted when unresolved). */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
       providerDisputeRef?: string;
       amountCents?: number;
       currency?: string;

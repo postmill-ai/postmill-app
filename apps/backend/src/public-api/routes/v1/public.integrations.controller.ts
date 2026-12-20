@@ -51,7 +51,9 @@ import { ChangePostStatusDto } from '@postmill-ai/nestjs-libraries/dtos/posts/ch
 import {
   AuthorizationActions,
   Sections,
+  SubscriptionException,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { UploadDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.dto';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
@@ -127,8 +129,28 @@ export class PublicIntegrationsController {
     private _storageService: StorageService,
     private _aiDefaults: AiDefaultsService,
     private _aiMediaService: AiMediaService,
+    private _permissionsService: PermissionsService,
     private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Status changes to draft stay free at the monthly post cap; promoting back
+  // into the scheduled queue consumes the allowance. The route policy runs
+  // before the body is read, so scheduled transitions re-check Create here and
+  // answer the same 402 envelope as PoliciesGuard.
+  private async _assertPostScheduleAllowance(org: Organization) {
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      'USER',
+      [[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.POSTS_PER_MONTH)) {
+      throw new SubscriptionException({
+        section: Sections.POSTS_PER_MONTH,
+        action: AuthorizationActions.Create,
+      });
+    }
+  }
 
   // The object is already stored when saveFile runs; on any post-write failure
   // (its own 402 quota re-check, a DB error) delete it best-effort so the bytes
@@ -870,7 +892,7 @@ export class PublicIntegrationsController {
   @RequirePermission('posts', 'update')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
-    [AuthorizationActions.Create, Sections.POSTS_PER_MONTH]
+    [AuthorizationActions.Update, Sections.POSTS_PER_MONTH]
   )
   async changePostStatus(
     @GetOrgFromRequest() org: Organization,
@@ -878,6 +900,9 @@ export class PublicIntegrationsController {
     @Body() body: ChangePostStatusDto
   ) {
     Sentry.metrics.count('public_api-request', 1);
+    if (body.status === 'schedule') {
+      await this._assertPostScheduleAllowance(org);
+    }
     return this._postsService.changePostStatus(org.id, id, body.status);
   }
 

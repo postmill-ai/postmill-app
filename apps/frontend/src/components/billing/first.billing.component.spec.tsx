@@ -94,7 +94,7 @@ vi.mock('@postmill-ai/frontend/components/ui/logo-text.component', () => ({
   LogoTextComponent: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/organization.selector', () => ({
-  OrganizationSelector: () => null,
+  OrganizationSelector: () => <div data-testid="organization-selector" />,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/language.component', () => ({
   LanguageComponent: () => null,
@@ -107,7 +107,7 @@ vi.mock('@postmill-ai/frontend/components/notifications/notification.component',
   default: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/logout.component', () => ({
-  LogoutComponent: () => null,
+  LogoutComponent: () => <button type="button">Logout from Postmill</button>,
 }));
 vi.mock('@postmill-ai/frontend/components/developer/developer.icon.component', () => ({
   DeveloperIconComponent: () => null,
@@ -117,6 +117,7 @@ vi.mock('@postmill-ai/frontend/components/billing/faq.component', () => ({
 }));
 
 beforeEach(() => {
+  localStorage.clear();
   mocks.fetch.mockReset();
   mocks.permissions.isLoaded = false;
   mocks.permissions.isResolved = false;
@@ -148,6 +149,43 @@ describe('FirstBillingComponent period toggle', () => {
     expect(yearly.className).not.toContain('bg-transparent');
     expect(monthly.className).toContain('bg-transparent');
     expect(monthly.className).not.toContain('bg-boxFocused');
+  });
+});
+
+describe('FirstBillingComponent gate controls and signup handoff', () => {
+  it('keeps the organization switcher, leave-organization access and logout reachable from the gate', () => {
+    renderComponent();
+
+    expect(screen.getByTestId('organization-selector')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Logout from Postmill' })).toBeTruthy();
+  });
+
+  it('preselects the signup plan handoff and clears it after reading', async () => {
+    localStorage.setItem(
+      'signup_plan',
+      JSON.stringify({ plan: 'TEAM', period: 'YEARLY' }),
+    );
+    mocks.payments.provider = 'stripe';
+    mocks.payments.checkoutMode = 'embedded';
+    mocks.payments.publicKey = 'pk_test';
+    mocks.permissions.isResolved = true;
+    mocks.permissions.hasPermission.mockReturnValue(true);
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ client_secret: 'cs_test' }),
+    });
+
+    renderComponent();
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
+    const [path, init] = mocks.fetch.mock.calls[0];
+    expect(path).toBe('/billing/embedded');
+    expect(JSON.parse(init.body)).toMatchObject({
+      billing: 'TEAM',
+      period: 'YEARLY',
+    });
+    expect(localStorage.getItem('signup_plan')).toBeNull();
   });
 });
 
