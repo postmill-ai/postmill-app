@@ -9,6 +9,7 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { timer } from '@postmill-ai/helpers/utils/timer';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 
 export type EmailEnqueueResult =
   | { status: 'queued' }
@@ -105,7 +106,9 @@ export class EmailService {
      */
     deliveryKey?: string,
   ): Promise<{ status: 'sent' | 'skipped'; logId: string } | undefined> {
-    if (to.indexOf('@') === -1) {
+    // Placeholder login addresses (wallet/Farcaster ids without `@` and
+    // synthetic `*.login.postmill.local` addresses) can never be delivered.
+    if (isPlaceholderLoginEmail(to)) {
       return;
     }
 
