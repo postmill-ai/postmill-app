@@ -41,6 +41,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 
 // Providers whose pre-KAN-1136 channel analytics stored a lifetime or
 // multi-day range total on a single day. Their stored rows are rebuilt by the
@@ -419,6 +420,15 @@ export class BackfillService {
       (tx) => this.deleteAlertRulesForDeletedChannels(tx),
       true,
     );
+    // KAN-2791: digest rows queued before enqueue-side eligibility checks could
+    // belong to placeholder login recipients (wallet/Farcaster ids without `@`
+    // or synthetic `*.login.postmill.local` addresses) that can never be
+    // mailed. Those rows could never be delivered or cleaned by the digest
+    // sender, so remove them once at upgrade.
+    await this._runOneTimeStepOutsideTransaction(
+      'digest rows for placeholder recipients',
+      () => this.deleteDigestRowsForPlaceholderRecipients(),
+    );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
     await this._runOneTimeStepOutsideTransaction(
@@ -522,6 +532,46 @@ export class BackfillService {
         `Backfill step "${label}" skipped: ${
           (e as Error).message.split('\n')[0]
         }`
+      );
+    }
+  }
+
+  // KAN-2791: remove queued/staged digest rows for placeholder login addresses
+  // that can never receive mail. Pages the User table so a large deployment
+  // does not load every account at once, and deletes each batch with its own
+  // statement so partial progress commits.
+  private async deleteDigestRowsForPlaceholderRecipients(): Promise<void> {
+    let cursor: string | undefined;
+    let removedQueue = 0;
+    let removedDelivery = 0;
+    for (;;) {
+      const users = await this.prisma.user.findMany({
+        where: cursor ? { id: { gt: cursor } } : undefined,
+        orderBy: { id: 'asc' },
+        select: { id: true, email: true },
+        take: BACKFILL_BATCH_SIZE,
+      });
+      if (users.length === 0) break;
+      cursor = users[users.length - 1].id;
+      const ids = users
+        .filter((user) => isPlaceholderLoginEmail(user.email))
+        .map((user) => user.id);
+      if (ids.length > 0) {
+        const [queue, delivery] = await Promise.all([
+          this.prisma.notificationDigestQueue.deleteMany({
+            where: { userId: { in: ids } },
+          }),
+          this.prisma.notificationDigestDelivery.deleteMany({
+            where: { userId: { in: ids } },
+          }),
+        ]);
+        removedQueue += queue.count;
+        removedDelivery += delivery.count;
+      }
+    }
+    if (removedQueue || removedDelivery) {
+      this._logger.log(
+        `digest rows for placeholder recipients: removed ${removedQueue} queued and ${removedDelivery} staged row(s)`,
       );
     }
   }

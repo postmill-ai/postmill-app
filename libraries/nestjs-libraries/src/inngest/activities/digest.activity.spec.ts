@@ -373,11 +373,53 @@ describe('DigestActivity', () => {
       expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
+    it('KAN-2791: deletes the batch when the send returns undefined and does not block later rows', async () => {
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([
+          pendingRow({ id: 'q-3', title: 'T3', message: 'M3' }),
+        ] as any)
+        .mockResolvedValueOnce([
+          pendingRow({
+            id: 'q-4',
+            title: 'T4',
+            message: 'M4',
+            deliveryId: 'delivery-2',
+          }),
+        ] as any);
+      vi.mocked(emailService.sendEmailSync)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ status: 'sent', logId: 'log-2' });
+
+      const target = {
+        userId: 'user-1',
+        email: 'wallet_abc',
+        organizationId: 'org-1',
+        frequency: 'daily' as const,
+      };
+      const first = await activity.sendOneDigest(target);
+
+      expect(first).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
+      expect(digestService.releaseDeliveryClaim).not.toHaveBeenCalled();
+
+      const second = await activity.sendOneDigest(target);
+
+      expect(second).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(2);
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-2', 'claim-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenLastCalledWith('delivery-2', 'claim-1');
+    });
+
     it('keeps the claimed batch when delivery is skipped', async () => {
       vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
         pendingRow({ id: 'q-3', title: 'T3', message: 'M3' }),
       ] as any);
-      vi.mocked(emailService.sendEmailSync).mockResolvedValue(undefined);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValue({
+        status: 'skipped',
+        logId: 'log-skip',
+      });
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',

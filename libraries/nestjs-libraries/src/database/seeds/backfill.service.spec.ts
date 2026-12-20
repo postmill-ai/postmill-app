@@ -103,6 +103,9 @@ type Tx = {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
+  user: { findMany: ReturnType<typeof vi.fn> };
+  notificationDigestQueue: { deleteMany: ReturnType<typeof vi.fn> };
+  notificationDigestDelivery: { deleteMany: ReturnType<typeof vi.fn> };
 };
 
 const makeTx = (): Tx => ({
@@ -175,9 +178,12 @@ const makeTx = (): Tx => ({
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
+  user: { findMany: vi.fn().mockResolvedValue([]) },
+  notificationDigestQueue: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+  notificationDigestDelivery: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
 });
 
-const makeService = (tx: Tx) => {
+const makeService = (tx: Tx, ledger?: unknown) => {
   // One-time steps that do slow per-row work run on the client directly (no
   // interactive transaction); the others still receive `tx` as their callback
   // argument. Give the client its own empty delegates so per-test fixtures on
@@ -202,7 +208,7 @@ const makeService = (tx: Tx) => {
     file: { ...emptyDelegate(), update: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
-  return new BackfillService(prisma as never);
+  return new BackfillService(prisma as never, ledger as never);
 };
 
 describe('BackfillService — ragSettings.mediaProviders migration', () => {
@@ -616,6 +622,56 @@ describe('BackfillService — template store cleanup errors', () => {
     await makeService(tx).backfill();
 
     expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — digest rows for placeholder recipients (KAN-2791)', () => {
+  it('deletes queued and staged rows only for placeholder login addresses and is ledger-gated', async () => {
+    const tx = makeTx();
+    tx.user.findMany
+      .mockResolvedValueOnce([
+        { id: 'u-1', email: 'jane@acme.com' },
+        { id: 'u-2', email: 'wallet_abc' },
+        { id: 'u-3', email: 'farcaster_1' },
+        { id: 'u-4', email: 'fb_1@facebook.login.postmill.local' },
+      ])
+      .mockResolvedValueOnce([]);
+    tx.notificationDigestQueue.deleteMany.mockResolvedValue({ count: 2 });
+    tx.notificationDigestDelivery.deleteMany.mockResolvedValue({ count: 1 });
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await makeService(tx, ledger).backfill();
+
+    expect(tx.notificationDigestQueue.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['u-2', 'u-3', 'u-4'] } },
+    });
+    expect(tx.notificationDigestDelivery.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['u-2', 'u-3', 'u-4'] } },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:digest rows for placeholder recipients',
+    );
+  });
+
+  it('does not rescan once the cleanup marker is applied', async () => {
+    const tx = makeTx();
+    const ledger = {
+      wasApplied: vi.fn(async (key: string) =>
+        key === 'backfill:digest rows for placeholder recipients'
+      ),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await makeService(tx, ledger).backfill();
+
+    expect(tx.user.findMany).not.toHaveBeenCalled();
+    expect(tx.notificationDigestQueue.deleteMany).not.toHaveBeenCalled();
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(
+      'backfill:digest rows for placeholder recipients',
+    );
   });
 });
 

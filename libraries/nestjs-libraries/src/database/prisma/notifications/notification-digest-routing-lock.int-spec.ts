@@ -29,7 +29,7 @@ describe('NotificationService — digest routing vs frequency change (KAN-1405)'
       .mockResolvedValue({ status: 'sent', logId: 'log-1' });
     const service = new NotificationService(
       {} as any,
-      { sendEmail, sendEmailSync } as any,
+      { sendEmail, sendEmailSync, hasProvider: () => true } as any,
       {} as any,
       preference,
       {} as any,

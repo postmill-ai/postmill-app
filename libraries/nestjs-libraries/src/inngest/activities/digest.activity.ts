@@ -104,11 +104,13 @@ export class DigestActivity {
       this._categoryEmailEnabled(preferences, item.category)
     );
 
-    // Delivery is synchronous inside this Inngest step. A provider error or a
-    // skipped send releases the claim while keeping the batch rows, so a retry
-    // or the next sweep can take over the same delivery id; a retry after a
-    // successful send only finishes cleanup. The delivery key is also the
-    // provider idempotency key.
+    // Delivery is synchronous inside this Inngest step. A thrown provider
+    // error or a skipped send releases the claim while keeping the batch rows,
+    // so a retry or the next sweep can take over the same delivery id; a retry
+    // after a successful send only finishes cleanup. An undefined send result
+    // is permanent (unmailable recipient / missing sender identity) and the
+    // batch is deleted instead. The delivery key is also the provider
+    // idempotency key.
     const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
     let enqueued = false;
 
@@ -140,6 +142,22 @@ export class DigestActivity {
         throw err;
       }
       if (result?.status !== 'sent') {
+        if (result === undefined) {
+          // sendEmailSync returns undefined only for a permanently unmailable
+          // recipient (e.g. a placeholder login address) or missing sender
+          // identity. Retaining the batch would keep it at the head of the
+          // queue forever and block later rows, so delete it.
+          this._logger.warn(
+            `Digest delivery is permanently undeliverable (${frequency}); ${deliverable.length} queued item(s) deleted`
+          );
+          try {
+            await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+          } catch (err) {
+            await this._releaseClaimQuietly(deliveryId, claimToken);
+            throw err;
+          }
+          return { sent: false };
+        }
         this._logger.warn(
           `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
         );
