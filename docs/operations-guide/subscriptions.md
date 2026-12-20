@@ -103,7 +103,8 @@ catalog on first use (`Postmill PRO MONTHLY`, `… TRIAL`, …), so nothing need
 Setup: [developer.paypal.com](https://developer.paypal.com) → **Apps & Credentials** → create a
 REST app (a sandbox app for testing, a live app for production) → copy the client id and secret →
 **Webhooks** → add `https://<your-domain>/payments/webhooks/paypal` subscribed to
-`BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED` → copy the **Webhook ID**. For sandbox
+`BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`
+and `CUSTOMER.DISPUTE.CREATED` → copy the **Webhook ID**. For sandbox
 testing create a business and a personal sandbox account under **Sandbox → Accounts** and set
 `PAYPAL_ENV=sandbox`.
 
