@@ -245,6 +245,10 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
     });
     const guard = new PoliciesGuard(reflector, service);
     const controllerPostsService = {
+      getPostById: vi.fn().mockResolvedValue({ id: 'post-1', state: 'QUEUE' }),
+      getPostRootsByGroup: vi
+        .fn()
+        .mockResolvedValue([{ id: 'post-1', state: 'QUEUE' }]),
       changeDate: vi.fn().mockResolvedValue({ id: 'post-1', state: 'QUEUE' }),
       changeGroupDate: vi.fn().mockResolvedValue({ count: 2 }),
       changePostStatus: vi.fn().mockResolvedValue({ id: 'post-1', state: 'DRAFT' }),
@@ -322,6 +326,27 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       'draft'
     );
 
+    // Draft updates and explicit date-only edits never consume monthly capacity.
+    controllerPostsService.getPostById.mockResolvedValue({
+      id: 'post-1',
+      state: 'DRAFT',
+    });
+    await expect(
+      controller.changeDate(org, 'post-1', {
+        date: '2030-01-02T10:00:00.000Z',
+      })
+    ).resolves.toEqual({ id: 'post-1', state: 'QUEUE' });
+    controllerPostsService.getPostById.mockResolvedValue({
+      id: 'post-1',
+      state: 'ERROR',
+    });
+    await expect(
+      controller.changeDate(org, 'post-1', {
+        date: '2030-01-03T10:00:00.000Z',
+        action: 'update',
+      })
+    ).resolves.toEqual({ id: 'post-1', state: 'QUEUE' });
+
     const ability = await service.check(org.id, org.createdAt, 'USER', [
       [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
     ]);
@@ -329,6 +354,75 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       ability.can(AuthorizationActions.Create, Sections.POSTS_PER_MONTH)
     ).toBe(false);
     expect(postsService.countPostsFromDay).toHaveBeenCalled();
+  });
+
+  it('rejects re-queuing a failed post at the monthly cap on single and group date routes', async () => {
+    const { service } = buildPermissions({
+      tier: 'STARTER',
+      postsUsed: pricing.STARTER.posts_per_month,
+    });
+    const guard = new PoliciesGuard(reflector, service);
+    const controllerPostsService = {
+      getPostById: vi
+        .fn()
+        .mockResolvedValue({ id: 'post-1', state: 'ERROR' }),
+      getPostRootsByGroup: vi.fn().mockResolvedValue([
+        { id: 'post-1', state: 'QUEUE' },
+        { id: 'post-2', state: 'ERROR' },
+      ]),
+      changeDate: vi.fn(),
+      changeGroupDate: vi.fn(),
+    };
+    const controller = new PostsController(
+      controllerPostsService as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      service as any
+    );
+
+    await expect(
+      guard.canActivate(
+        contextFor(PostsController.prototype.changeDate, {
+          path: '/posts/post-1/date',
+          org,
+        })
+      )
+    ).resolves.toBe(true);
+    const singleErr = await controller
+      .changeDate(org, 'post-1', {
+        date: '2030-01-02T10:00:00.000Z',
+      })
+      .catch((e) => e);
+    expect(singleErr).toBeInstanceOf(SubscriptionException);
+    expect(singleErr.getStatus()).toBe(HttpStatus.PAYMENT_REQUIRED);
+    expect(singleErr.getResponse()).toMatchObject({
+      section: Sections.POSTS_PER_MONTH,
+      action: AuthorizationActions.Create,
+    });
+    expect(controllerPostsService.changeDate).not.toHaveBeenCalled();
+
+    await expect(
+      guard.canActivate(
+        contextFor(PostsController.prototype.changeGroupDate, {
+          path: '/posts/group/group-1/date',
+          org,
+        })
+      )
+    ).resolves.toBe(true);
+    const groupErr = await controller
+      .changeGroupDate(org, 'group-1', {
+        date: '2030-01-02T10:00:00.000Z',
+      })
+      .catch((e) => e);
+    expect(groupErr).toBeInstanceOf(SubscriptionException);
+    expect(groupErr.getStatus()).toBe(HttpStatus.PAYMENT_REQUIRED);
+    expect(groupErr.getResponse()).toMatchObject({
+      section: Sections.POSTS_PER_MONTH,
+      action: AuthorizationActions.Create,
+    });
+    expect(controllerPostsService.changeGroupDate).not.toHaveBeenCalled();
   });
 
   it('rejects moving a draft back to scheduled and creating a post at the monthly cap with 402', async () => {

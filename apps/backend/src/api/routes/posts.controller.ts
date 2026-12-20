@@ -70,9 +70,10 @@ export class PostsController {
   ) {}
 
   // Moves into the scheduled queue consume the monthly post allowance, but the
-  // status decorator runs before the body is available. The route policy uses
-  // the non-blocking Update action; scheduled transitions re-check Create here
-  // and answer the same 402 envelope as PoliciesGuard.
+  // status/date decorators run before the body or post state is available. The
+  // route policy uses the non-blocking Update action; a scheduled transition
+  // that would consume capacity (including re-queuing a failed post) re-checks
+  // Create here and answers the same 402 envelope as PoliciesGuard.
   private async _assertPostScheduleAllowance(org: Organization) {
     const ability = await this._permissionsService.check(
       org.id,
@@ -493,17 +494,19 @@ export class PostsController {
   @Put('/group/:group/date')
   @RequirePermission('posts', 'update')
   @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
-  changeGroupDate(
+  async changeGroupDate(
     @GetOrgFromRequest() org: Organization,
     @Param('group') group: string,
     @Body() body: ChangePostDateDto
   ) {
-    return this._postsService.changeGroupDate(
-      org.id,
-      group,
-      body.date,
-      body.action ?? 'schedule'
-    );
+    const action = body.action ?? 'schedule';
+    if (action === 'schedule') {
+      const posts = await this._postsService.getPostRootsByGroup(org.id, group);
+      if (posts.some((post) => post.state === 'ERROR')) {
+        await this._assertPostScheduleAllowance(org);
+      }
+    }
+    return this._postsService.changeGroupDate(org.id, group, body.date, action);
   }
 
   @Put('/:id/metadata')
@@ -519,17 +522,19 @@ export class PostsController {
   @Put('/:id/date')
   @RequirePermission('posts', 'update')
   @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
-  changeDate(
+  async changeDate(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string,
     @Body() body: ChangePostDateDto
   ) {
-    return this._postsService.changeDate(
-      org.id,
-      id,
-      body.date,
-      body.action ?? 'schedule'
-    );
+    const action = body.action ?? 'schedule';
+    if (action === 'schedule') {
+      const post = await this._postsService.getPostById(id, org.id);
+      if (post?.state === 'ERROR') {
+        await this._assertPostScheduleAllowance(org);
+      }
+    }
+    return this._postsService.changeDate(org.id, id, body.date, action);
   }
 
   // In-app status changes (post details) stay on the session-authenticated

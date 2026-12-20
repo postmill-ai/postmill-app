@@ -327,6 +327,10 @@ export class PostsService {
     return this._postRepository.getPostById(postId, orgId);
   }
 
+  async getPostRootsByGroup(orgId: string, group: string) {
+    return this._postRepository.getPostRootsByGroup(orgId, group);
+  }
+
   updateCommentCount(postId: string, count: number, orgId: string) {
     return this._postRepository.updateCommentCount(postId, count, orgId);
   }

@@ -44,6 +44,8 @@ describe('PostsController', () => {
   let postsService: {
     changeGroupDate: ReturnType<typeof vi.fn>;
     changePostStatus: ReturnType<typeof vi.fn>;
+    getPostById: ReturnType<typeof vi.fn>;
+    getPostRootsByGroup: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
@@ -63,6 +65,8 @@ describe('PostsController', () => {
     postsService = {
       changeGroupDate: vi.fn(),
       changePostStatus: vi.fn(),
+      getPostById: vi.fn().mockResolvedValue(null),
+      getPostRootsByGroup: vi.fn().mockResolvedValue([]),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
