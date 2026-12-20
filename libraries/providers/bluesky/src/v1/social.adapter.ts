@@ -440,22 +440,67 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  private async getAgent(integration: Integration) {
+  private async getAgent(
+    integration: Integration,
+    options?: { ambiguousLoginMessage?: string }
+  ) {
     // Empty customInstanceDetails means the channel was never properly
-    // connected (e.g. demo-fixture rows) — fail with an actionable message
-    // instead of the misleading fixedDecryption "not v2:-encrypted" throw.
+    // connected (e.g. demo-fixture rows) — fail with a definite pre-dispatch
+    // provider error instead of the misleading fixedDecryption
+    // "not v2:-encrypted" throw or an unclassified raw Error.
     if (!integration.customInstanceDetails) {
-      throw new Error(
-        'Bluesky channel has no stored credentials — reconnect the channel'
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Bluesky channel has no stored credentials — reconnect the channel',
+        400
       );
     }
-    const body = JSON.parse(
-      AuthService.fixedDecryption(integration.customInstanceDetails)
-    );
-    const agent = new BskyAgent({
-      service: body.service,
-      fetch: this.agentFetch,
-    });
+
+    let body: { service: string; identifier: string; password: string };
+    try {
+      const parsed = JSON.parse(
+        AuthService.fixedDecryption(integration.customInstanceDetails)
+      );
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.service !== 'string' ||
+        !parsed.service.trim() ||
+        typeof parsed.identifier !== 'string' ||
+        !parsed.identifier.trim() ||
+        typeof parsed.password !== 'string' ||
+        !parsed.password.trim()
+      ) {
+        throw new Error('Invalid stored credentials');
+      }
+      body = parsed;
+    } catch {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Bluesky channel credentials could not be read — reconnect the channel',
+        400
+      );
+    }
+
+    let agent: BskyAgent;
+    try {
+      agent = new BskyAgent({
+        service: body.service,
+        fetch: this.agentFetch,
+      });
+    } catch {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Bluesky channel credentials could not be read — reconnect the channel',
+        400
+      );
+    }
 
     try {
       await agent.login({
@@ -463,7 +508,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         password: body.password,
       });
     } catch (err) {
-      throw new RefreshToken('bluesky', JSON.stringify(err), {} as BodyInit);
+      // Login is an ordinary XRPC call through the channel transport: a 429
+      // stays retriable, a 401 asks for reconnect, other 4xx are definite
+      // rejections, and 5xx/lost responses are ambiguous. Do not turn a
+      // transient failure into RefreshTokenError (which would disconnect a
+      // live channel).
+      const ambiguousMessage =
+        options?.ambiguousLoginMessage ??
+        'Bluesky did not confirm whether the request succeeded. Check the channel before trying again.';
+      throw this.mapReplyError(err, ambiguousMessage, 'login');
     }
 
     return agent;
@@ -787,7 +840,11 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     return undefined;
   }
 
-  private mapReplyError(err: unknown, ambiguousMessage: string): Error {
+  private mapReplyError(
+    err: unknown,
+    ambiguousMessage: string,
+    subject = 'reply'
+  ): Error {
     const typed = this.findTypedSocialError(err);
     if (typed) {
       if (
@@ -800,7 +857,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       if (typed instanceof Error && typed.name === 'BadBodyError') {
         const status = (typed as { status?: unknown }).status;
         if (typeof status === 'number' && status >= 500) {
-          // A 5xx can arrive after Bluesky accepted the reply.
+          // A 5xx can arrive after Bluesky accepted the write.
           return new SocialCommentAmbiguousError(
             this.identifier,
             ambiguousMessage,
@@ -836,7 +893,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         this.identifier,
         JSON.stringify({ error: detail }),
         {} as BodyInit,
-        `Bluesky rejected the reply: ${detail}`,
+        `Bluesky rejected the ${subject}: ${detail}`,
         status
       );
     }
@@ -860,10 +917,13 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   ) {
     const ambiguousMessage =
       'Bluesky did not confirm whether the reply was posted. Check the comment on Bluesky before trying again.';
-    const agent = await this.getAgent(integration);
 
+    let agent: BskyAgent;
     let uri: string | undefined;
     try {
+      agent = await this.getAgent(integration, {
+        ambiguousLoginMessage: ambiguousMessage,
+      });
       const rt = new RichText({ text: message });
       await rt.detectFacets(agent);
 
