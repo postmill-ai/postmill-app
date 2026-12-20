@@ -507,6 +507,20 @@ export class AiDesignerComposerService implements OnModuleInit {
    *  `_hardenAddedShape`, which is the ONE place both add paths apply it. */
   private static readonly MAX_ADDED_SHAPE_OPACITY = 0.6;
 
+  /**
+   * Cut-outs already bought for a session, keyed by session (and org) then by
+   * `${slotId}\0${source}`. A recompose and the ship-gate rebuild re-dispatch
+   * the composer with the same assets and a plan that keeps the slot's mask;
+   * without this the same photograph is sent through background removal again
+   * and stored as another File. Bounded so a long-lived process does not
+   * retain every session's patches forever.
+   */
+  private readonly _knockoutCache = new Map<
+    string,
+    Map<string, Partial<DesignerElement>>
+  >();
+  private static readonly KNOCKOUT_CACHE_MAX_SESSIONS = 200;
+
   constructor(
     private readonly _docService: DesignerDocService,
     private readonly _model: AIModelProvider,
@@ -6584,40 +6598,59 @@ export class AiDesignerComposerService implements OnModuleInit {
       return doc;
     }
 
-    let changed = false;
-    const patches = await applyKnockouts(
-      uniqueRequests,
-      {
-        removeBackground: (url, org) => media.imageBgRemove(org ?? orgId, url),
-        importFromUrl: async (url) => {
-          const file = await fileService.importFromUrl(orgId, {
-            url,
-            name: 'subject-knockout',
-            aiDesigner: 'asset',
-            ...(sessionId ? { aiDesignerSessionId: sessionId } : {}),
-          });
-          return { path: file.path, id: file.id };
-        },
-        warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
-      },
-      orgId,
-      signal
-    );
-    throwIfAborted(signal);
-    if (!patches.size) return doc;
-
+    const sessionCacheKey = sessionId
+      ? `${orgId}\0${sessionId}`
+      : undefined;
+    const sessionCache = sessionCacheKey
+      ? this._knockoutCache.get(sessionCacheKey)
+      : undefined;
     const bySlotAndSource = new Map<string, Partial<DesignerElement>>();
+    const toResolve: KnockoutRequest[] = [];
     for (const request of uniqueRequests) {
-      const patch =
-        patches.get(request.element.id || request.slot.id) ??
-        patches.get(request.slot.id);
-      if (!patch) continue;
-      bySlotAndSource.set(
-        `${request.slot.id}\0${request.element.src ?? ''}`,
-        patch
+      const key = `${request.slot.id}\0${request.element.src ?? ''}`;
+      const cached = sessionCache?.get(key);
+      if (cached) {
+        bySlotAndSource.set(key, cached);
+      } else {
+        toResolve.push(request);
+      }
+    }
+
+    if (toResolve.length) {
+      const patches = await applyKnockouts(
+        toResolve,
+        {
+          removeBackground: (url, org) => media.imageBgRemove(org ?? orgId, url),
+          importFromUrl: async (url) => {
+            const file = await fileService.importFromUrl(orgId, {
+              url,
+              name: 'subject-knockout',
+              aiDesigner: 'asset',
+              ...(sessionId ? { aiDesignerSessionId: sessionId } : {}),
+            });
+            return { path: file.path, id: file.id };
+          },
+          warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
+        },
+        orgId,
+        signal
       );
+      throwIfAborted(signal);
+      for (const request of toResolve) {
+        const patch =
+          patches.get(request.element.id || request.slot.id) ??
+          patches.get(request.slot.id);
+        if (!patch) continue;
+        const key = `${request.slot.id}\0${request.element.src ?? ''}`;
+        bySlotAndSource.set(key, patch);
+        if (sessionCacheKey) {
+          this._rememberKnockout(sessionCacheKey, key, patch);
+        }
+      }
     }
     if (!bySlotAndSource.size) return doc;
+
+    let changed = false;
 
     const outputs = doc.outputs.map((out) => {
       throwIfAborted(signal);
@@ -6638,6 +6671,30 @@ export class AiDesignerComposerService implements OnModuleInit {
     });
 
     return changed ? ({ ...doc, outputs } as DesignerDoc) : doc;
+  }
+
+  private _rememberKnockout(
+    sessionCacheKey: string,
+    slotSourceKey: string,
+    patch: Partial<DesignerElement>
+  ) {
+    let cache = this._knockoutCache.get(sessionCacheKey);
+    if (!cache) {
+      cache = new Map();
+    } else {
+      // Refresh insertion order: oldest sessions are evicted first.
+      this._knockoutCache.delete(sessionCacheKey);
+    }
+    this._knockoutCache.set(sessionCacheKey, cache);
+    cache.set(slotSourceKey, patch);
+    while (
+      this._knockoutCache.size >
+      AiDesignerComposerService.KNOCKOUT_CACHE_MAX_SESSIONS
+    ) {
+      const oldest = this._knockoutCache.keys().next().value;
+      if (oldest === undefined) break;
+      this._knockoutCache.delete(oldest);
+    }
   }
 
   private _recoupleAdjustments(doc: DesignerDoc): DesignerDoc {
