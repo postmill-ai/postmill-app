@@ -393,7 +393,8 @@ describe('PublicIntegrationsController.changePostStatus — KAN-2754 public sche
     expect(postRepository.changePostStatus).toHaveBeenCalledWith(
       'failed-1',
       'QUEUE',
-      'org-1'
+      'org-1',
+      expect.any(Date)
     );
     expect(validatePosts).not.toHaveBeenCalled();
     expect(startWorkflow).toHaveBeenCalledWith(

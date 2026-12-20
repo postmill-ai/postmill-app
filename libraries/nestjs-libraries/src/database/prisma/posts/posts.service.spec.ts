@@ -2251,6 +2251,171 @@ describe('1.2 — changePostStatus approval gate', () => {
   });
 });
 
+describe('KAN-2821 — re-queueing old posts bumps publishDate past the aged-out sweep', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const makeRealRepository = async (rows: any[]) => {
+    const { PostsRepository: RealPostsRepository } = await vi.importActual<
+      typeof import('./posts.repository')
+    >('./posts.repository');
+    const matchesWhere = (row: any, where: any): boolean => {
+      if (!where) return true;
+      if (typeof where.state === 'string' && row.state !== where.state) {
+        return false;
+      }
+      if (where.state?.in && !where.state.in.includes(row.state)) return false;
+      if (where.deletedAt === null && row.deletedAt != null) return false;
+      if (where.integrationId?.not === null && row.integrationId == null) {
+        return false;
+      }
+      if (where.pausedAt === null && row.pausedAt != null) return false;
+      if (
+        where.organization?.pausedAt === null &&
+        row.organization?.pausedAt != null
+      ) {
+        return false;
+      }
+      if ('parentPostId' in where) {
+        if (where.parentPostId === null) {
+          if (row.parentPostId != null) return false;
+        } else if (where.parentPostId?.not === null) {
+          if (row.parentPostId == null) return false;
+        }
+      }
+      if (typeof where.id === 'string' && row.id !== where.id) return false;
+      if (where.id?.in && !where.id.in.includes(row.id)) return false;
+      if (where.publishDate?.lt) {
+        if (
+          !row.publishDate ||
+          row.publishDate.getTime() >= where.publishDate.lt.getTime()
+        ) {
+          return false;
+        }
+      }
+      if (where.group?.in && !where.group.in.includes(row.group)) return false;
+      return true;
+    };
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of rows) {
+        if (!matchesWhere(row, args.where)) continue;
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    });
+    const findMany = vi.fn(async (args: any) =>
+      rows.filter((row) => matchesWhere(row, args.where))
+    );
+    const repository = Object.create(
+      RealPostsRepository.prototype
+    ) as InstanceType<typeof RealPostsRepository>;
+    (repository as any)._post = { model: { post: { updateMany, findMany } } };
+    return repository;
+  };
+
+  const makeRow = (over: any = {}) => ({
+    id: 'p1',
+    organizationId: 'org-1',
+    state: 'ERROR',
+    publishDate: new Date('2026-12-15T12:00:00.000Z'),
+    deletedAt: null,
+    integrationId: 'int-1',
+    pausedAt: null,
+    organization: { pausedAt: null },
+    parentPostId: null,
+    delay: 0,
+    group: 'g1',
+    updatedAt: new Date('2026-12-15T12:00:00.000Z'),
+    integration: { id: 'int-1', providerIdentifier: 'x', providerVersion: 'v1' },
+    ...over,
+  });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    'bumps a >2-day-old %s post and flagAgedOutQueueAsError does not match it',
+    async (sourceState) => {
+      const row = makeRow({ state: sourceState });
+      const repository = await makeRealRepository([row]);
+      const { service, postRepository } = makePostsService({
+        postRepository: {
+          getPostById: vi.fn(async () => ({ ...row })),
+          changePostStatus: vi.fn(
+            repository.changePostStatus.bind(repository)
+          ),
+          flagAgedOutQueueAsError: vi.fn(
+            repository.flagAgedOutQueueAsError.bind(repository)
+          ),
+        },
+      });
+      const startWorkflow = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+      expect(row.state).toBe('QUEUE');
+      expect(row.publishDate.toISOString()).toBe('2026-12-20T12:01:00.000Z');
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1',
+        new Date('2026-12-20T12:01:00.000Z')
+      );
+      expect(startWorkflow).toHaveBeenCalledWith(
+        'x',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        'v1'
+      );
+
+      await expect(
+        postRepository.flagAgedOutQueueAsError()
+      ).resolves.toBe(0);
+      expect(row.state).toBe('QUEUE');
+      expect(row.error).toBeUndefined();
+    }
+  );
+
+  it('keeps a future publishDate unchanged when re-queueing', async () => {
+    const future = new Date('2027-01-01T12:00:00.000Z');
+    const row = makeRow({ publishDate: future });
+    const repository = await makeRealRepository([row]);
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn(async () => ({ ...row })),
+        changePostStatus: vi.fn(
+          repository.changePostStatus.bind(repository)
+        ),
+      },
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+    expect(row.publishDate).toBe(future);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'p1',
+      'QUEUE',
+      'org-1'
+    );
+  });
+});
+
 describe('approveDraft campaign membership gate', () => {
   it('rejects approving a detached draft without updating approval status', async () => {
     const { service, postRepository, auditService } = makePostsService();
@@ -2376,7 +2541,8 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
       expect(postRepository.changePostStatus).toHaveBeenCalledWith(
         'p1',
         'QUEUE',
-        'org-1'
+        'org-1',
+        expect.any(Date)
       );
       expect(startSpy).toHaveBeenCalledWith(
         'youtube',
