@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { updateUserSelfTier } from '@postmill-ai/frontend/components/layout/user-self.cache';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
@@ -13,10 +14,23 @@ import {
   type AddonType,
   type PlanInterface,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { useSWRConfig } from 'swr';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
+import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
+import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
+  SUBSCRIPTION_CONFIRMATION_RETRY_MS,
+  SUBSCRIPTION_CONFIRMATION_TIMEOUT_MS,
+  SUBSCRIPTION_KEY,
+  SUBSCRIPTION_WEBHOOK_SETTLE_MS,
+  USAGE_KEY,
   refreshSubscriptionData,
   useSubscription,
   useSubscriptionUsage,
@@ -24,6 +38,13 @@ import {
   type UsageData,
   type UsageLimits,
 } from '@postmill-ai/frontend/components/settings/subscription/use-subscription';
+import { SubscriptionStatusNotice } from '@postmill-ai/frontend/components/billing/subscription-status-notice';
+import {
+  getSubscriptionLifecycleState,
+  isCancelScheduled,
+  isSubscriptionLapsed,
+} from '@postmill-ai/frontend/components/billing/subscription-lifecycle';
+import type { Subscription } from '@prisma/client';
 
 // Browser-safe mirrors of the server-side ADDON_* env vars. Every var must be
 // its own static `process.env.NEXT_PUBLIC_...` reference so Next can inline it —
@@ -138,7 +159,7 @@ const tierRank = (tier?: string | null) =>
 
 const formatDate = (value: string | Date | null | undefined) => {
   if (!value) return '';
-  return newDayjs(value).format('D MMM, YYYY');
+  return formatDateForLanguage(newDayjs(value), 'D MMM, YYYY');
 };
 
 const bytesToGb = (bytes: number) => bytes / 1024 / 1024 / 1024;
@@ -278,9 +299,91 @@ const Stepper: React.FC<{
 
 export const SubscriptionPanel: React.FC = () => {
   const t = useT();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const fetch = useFetch();
   const toaster = useToaster();
   const user = useUser();
+  const decision = useDecisionModal();
+  const openCancellationFeedback = useCancellationFeedbackModal();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const { mutate } = useSWRConfig();
+  const feedbackDeepLinkHandled = useRef(false);
+  const subscriptionRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subscriptionConfirmationToken = useRef(0);
+
+  const stopSubscriptionConfirmation = useCallback(() => {
+    subscriptionConfirmationToken.current += 1;
+    if (subscriptionRefreshTimer.current) {
+      clearTimeout(subscriptionRefreshTimer.current);
+      subscriptionRefreshTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopSubscriptionConfirmation(), [stopSubscriptionConfirmation]);
+
+  const applyOptimisticSubscriptionTier = useCallback(
+    async (tier: SubscriptionTier) => {
+      await mutate(
+        SUBSCRIPTION_KEY,
+        (previous: Subscription | undefined) =>
+          previous
+            ? { ...previous, subscriptionTier: tier, pendingTier: null }
+            : previous,
+        { revalidate: false }
+      );
+    },
+    [mutate]
+  );
+
+  const confirmSubscriptionTier = useCallback(
+    (tier: SubscriptionTier, token: number) => {
+      const deadline = Date.now() + SUBSCRIPTION_CONFIRMATION_TIMEOUT_MS;
+
+      const attempt = async () => {
+        if (token !== subscriptionConfirmationToken.current) return;
+        try {
+          const res = await fetch('/billing/');
+          if (token !== subscriptionConfirmationToken.current) return;
+          if (res.ok) {
+            const text = await res.text();
+            if (token !== subscriptionConfirmationToken.current) return;
+            const row = text.trim()
+              ? (JSON.parse(text) as Subscription)
+              : null;
+            if (token !== subscriptionConfirmationToken.current) return;
+            if (row?.subscriptionTier === tier) {
+              await mutate(SUBSCRIPTION_KEY, row, { revalidate: false });
+              if (token !== subscriptionConfirmationToken.current) return;
+              void mutate(USAGE_KEY);
+              return;
+            }
+          }
+        } catch {
+          // A transient read failure keeps the optimistic row and retries.
+        }
+        if (token !== subscriptionConfirmationToken.current) return;
+        // The provider webhook has not landed yet; put the requested plan back
+        // instead of letting the pre-webhook read replace it.
+        await applyOptimisticSubscriptionTier(tier);
+        if (token !== subscriptionConfirmationToken.current) return;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return;
+        subscriptionRefreshTimer.current = setTimeout(() => {
+          subscriptionRefreshTimer.current = null;
+          void attempt();
+        }, Math.min(SUBSCRIPTION_CONFIRMATION_RETRY_MS, remaining));
+      };
+
+      subscriptionRefreshTimer.current = setTimeout(() => {
+        subscriptionRefreshTimer.current = null;
+        void attempt();
+      }, Math.min(SUBSCRIPTION_WEBHOOK_SETTLE_MS, Math.max(0, deadline - Date.now())));
+    },
+    [fetch, mutate, applyOptimisticSubscriptionTier]
+  );
 
   const { data: subscription, isLoading: subLoading, error: subError } = useSubscription();
   const { data: usage, isLoading: usageLoading, error: usageError } = useSubscriptionUsage();
@@ -290,6 +393,9 @@ export const SubscriptionPanel: React.FC = () => {
   const capabilities = billingConfig?.org?.capabilities;
   const managedByStore = billingConfig?.org?.checkoutMode === 'native';
   const manageUrl = billingConfig?.org?.manageUrl ?? null;
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume is meaningless for them (KAN-929).
+  const manualOrLifetime = !!subscription && (subscription.isLifetime || subscription.provider === 'manual');
   // Hold provider-specific sections until the config resolves (no flash of
   // Stripe-only affordances for a store-billed org); show everything only if
   // the config endpoint itself fails.
@@ -305,15 +411,28 @@ export const SubscriptionPanel: React.FC = () => {
   const currentTier = (subscription?.subscriptionTier as SubscriptionTier) ?? 'STARTER';
   const period: 'MONTHLY' | 'YEARLY' =
     subscription?.period === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
-  const renewalDate = subscription?.cancelAt
-    ? formatDate(subscription.cancelAt)
-    : '';
+  const cancelScheduled = isCancelScheduled(subscription);
+  const lifecycle = manualOrLifetime
+    ? 'active'
+    : getSubscriptionLifecycleState(subscription);
+  const lapsedState =
+    lifecycle === 'payment_failed' || lifecycle === 'ended'
+      ? lifecycle
+      : null;
+  const lapsed = isSubscriptionLapsed(lifecycle);
+  // The renewal / period-end date is the pending switch date. `cancelAt` is
+  // only the day a cancelled subscription stops, so keep the two separate.
+  const renewalDate = formatDate(subscription?.currentPeriodEnd);
+  const cancellationDate = formatDate(subscription?.cancelAt);
+  const gracePeriodEndDate = formatDate(subscription?.gracePeriodEnd);
 
   const usageData: UsageData | null = usage?.usage ?? null;
   const limits: UsageLimits | null = usage?.limits ?? null;
 
   const handleChangePlan = useCallback(async () => {
     if (!selectedTier || selectedTier === currentTier) return;
+    stopSubscriptionConfirmation();
+    const token = subscriptionConfirmationToken.current;
     setChangeLoading(true);
     try {
       const res = await fetch('/billing/change-plan', {
@@ -321,9 +440,10 @@ export const SubscriptionPanel: React.FC = () => {
         body: JSON.stringify({ tier: selectedTier }),
       });
       const body = await res.json();
+      if (token !== subscriptionConfirmationToken.current) return;
       if (!res.ok) {
         toaster.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;
@@ -336,35 +456,107 @@ export const SubscriptionPanel: React.FC = () => {
         window.location.href = body.portal;
         return;
       }
+      if (body.pendingTier) {
+        toaster.show(
+          t(
+            'billing_downgrade_scheduled',
+            'Your plan will change at the end of the current billing period'
+          )
+        );
+        setSelectedTier(null);
+        refreshSubscriptionData();
+        return;
+      }
+      const requestedTier = selectedTier;
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
-      refreshSubscriptionData();
+      await applyOptimisticSubscriptionTier(requestedTier);
+      if (token !== subscriptionConfirmationToken.current) return;
+      void updateUserSelfTier(mutate, requestedTier).catch(() => undefined);
+      confirmSubscriptionTier(requestedTier, token);
     } catch (err) {
       toaster.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
     } finally {
-      setChangeLoading(false);
+      if (token === subscriptionConfirmationToken.current) {
+        setChangeLoading(false);
+      }
     }
-  }, [fetch, selectedTier, currentTier, toaster, t]);
+  }, [
+    fetch,
+    selectedTier,
+    currentTier,
+    toaster,
+    t,
+    mutate,
+    stopSubscriptionConfirmation,
+    applyOptimisticSubscriptionTier,
+    confirmSubscriptionTier,
+  ]);
+
+  const updatePayment = useCallback(async () => {
+    try {
+      const res = await fetch('/billing/portal');
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.portal) {
+        // A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          toaster.show(
+            billingErrorMessage(
+              t,
+              body,
+              'error_occurred',
+              'An error occurred. Please try again.'
+            ),
+            'warning'
+          );
+        }
+        return;
+      }
+      window.location.href = body.portal;
+    } catch {
+      toaster.show(
+        t('error_occurred', 'An error occurred. Please try again.'),
+        'warning'
+      );
+    }
+  }, [fetch, toaster, t]);
 
   const handleCancel = useCallback(async () => {
+    const resuming = cancelScheduled;
+    let feedback = {};
+    if (!resuming) {
+      const confirmed = await decision.open({
+        title: t('cancel_subscription_1', 'Cancel subscription'),
+        description: t(
+          'billing_cancel_subscription_confirmation',
+          'Are you sure you want to cancel your subscription?'
+        ),
+        approveLabel: t('billing_yes_cancel', 'Yes, cancel'),
+      });
+      if (!confirmed) return;
+      const answer = await openCancellationFeedback('cancel');
+      if (answer === null) return;
+      feedback = answer;
+    }
+
     setCancelLoading(true);
     try {
-      const res = await fetch('/billing/cancel', {
+      const res = await fetch(resuming ? '/billing/resume' : '/billing/cancel', {
         method: 'POST',
-        body: JSON.stringify({ feedback: '' }),
+        ...(!resuming ? { body: JSON.stringify(feedback) } : {}),
       });
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('cancel_failed', 'Failed to update cancellation'),
+          billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
           'warning'
         );
         return;
       }
       toaster.show(
-        body.cancel_at
-          ? t('subscription_canceled', 'Subscription canceled at period end')
-          : t('subscription_resumed', 'Subscription resumed'),
+        resuming
+          ? t('subscription_resumed', 'Subscription resumed')
+          : t('subscription_canceled', 'Subscription canceled at period end'),
         'success'
       );
       refreshSubscriptionData();
@@ -373,9 +565,38 @@ export const SubscriptionPanel: React.FC = () => {
     } finally {
       setCancelLoading(false);
     }
-  }, [fetch, toaster, t]);
+  }, [fetch, toaster, t, cancelScheduled, decision, openCancellationFeedback]);
+
+  useEffect(() => {
+    if (searchParams.get('cancellationFeedback') !== '1') {
+      feedbackDeepLinkHandled.current = false;
+      return;
+    }
+    if (!permissions.isResolved || !canManageBilling) return;
+    if (feedbackDeepLinkHandled.current) return;
+    feedbackDeepLinkHandled.current = true;
+
+    void (async () => {
+      const feedback = await openCancellationFeedback('feedback');
+      try {
+        if (feedback && (feedback.reason || feedback.feedback)) {
+          const res = await fetch('/billing/cancellation-feedback', {
+            method: 'POST',
+            body: JSON.stringify(feedback),
+          });
+          if (!res.ok) throw new Error('Feedback failed');
+          toaster.show(t('cancellation_feedback_received', 'Thank you for your feedback'), 'success');
+        }
+      } catch {
+        toaster.show(t('cancellation_feedback_failed', 'Failed to save feedback'), 'warning');
+      } finally {
+        router.replace('/settings/subscription');
+      }
+    })();
+  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router, permissions.isResolved, canManageBilling]);
 
   const handleUndoPending = useCallback(async () => {
+    stopSubscriptionConfirmation();
     setChangeLoading(true);
     try {
       const res = await fetch('/billing/change-plan', {
@@ -385,19 +606,35 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('undo_pending_failed', 'Failed to undo pending change'),
+          billingErrorMessage(t, body, 'undo_pending_failed', 'Failed to undo pending change'),
           'warning'
         );
         return;
       }
+      if (body.url) {
+        window.location.href = body.url;
+        return;
+      }
+      if (body.portal) {
+        window.location.href = body.portal;
+        return;
+      }
+      const [updated] = await refreshSubscriptionData();
+      if (updated?.pendingTier) {
+        toaster.show(
+          t('undo_pending_failed', 'Failed to undo pending change'),
+          'warning'
+        );
+        return;
+      }
+      void updateUserSelfTier(mutate, currentTier).catch(() => undefined);
       toaster.show(t('pending_change_cleared', 'Pending change cleared'), 'success');
-      refreshSubscriptionData();
     } catch (err) {
       toaster.show(t('undo_pending_failed', 'Failed to undo pending change'), 'warning');
     } finally {
       setChangeLoading(false);
     }
-  }, [fetch, currentTier, toaster, t]);
+  }, [fetch, currentTier, toaster, t, mutate, stopSubscriptionConfirmation]);
 
   const updateAddon = useCallback(
     async (type: AddonType, packs: number) => {
@@ -410,7 +647,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_update_failed', 'Failed to update add-on'),
+            billingErrorMessage(t, body, 'addon_update_failed', 'Failed to update add-on'),
             'warning'
           );
           return;
@@ -436,7 +673,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_remove_failed', 'Failed to remove add-on'),
+            billingErrorMessage(t, body, 'addon_remove_failed', 'Failed to remove add-on'),
             'warning'
           );
           return;
@@ -506,21 +743,30 @@ export const SubscriptionPanel: React.FC = () => {
   const selectedRank = selectedTier ? tierRank(selectedTier) : -1;
   const currentRank = tierRank(currentTier);
 
+  const canProrate = can('proration');
+
   const changeActionLabel =
     selectedTier == null || selectedTier === currentTier
       ? t('select_a_plan', 'Select a plan')
       : selectedRank > currentRank
-        ? t('upgrade_now', 'Upgrade now')
+        ? canProrate
+          ? t('upgrade_now', 'Upgrade now')
+          : t('upgrade', 'Upgrade')
         : t('downgrade_plan', 'Downgrade plan');
 
   const changeHint =
     selectedTier == null || selectedTier === currentTier
       ? ''
       : selectedRank > currentRank
-        ? t(
-            'upgrade_charge_hint',
-            "You'll be charged the prorated difference today."
-          )
+        ? canProrate
+          ? t(
+              'upgrade_charge_hint',
+              "You'll be charged the prorated difference today."
+            )
+          : t(
+              'upgrade_deferred_hint',
+              'Your new plan starts at your next billing date.'
+            )
         : t(
             'downgrade_date_hint',
             'Downgrade takes effect {{date}}.',
@@ -529,6 +775,59 @@ export const SubscriptionPanel: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-[24px]">
+      {lifecycle === 'grace' && (
+        <SubscriptionStatusNotice
+          state="grace"
+          gracePeriodEndLabel={gracePeriodEndDate}
+          action={
+            canManageBilling &&
+            !manualOrLifetime &&
+            !managedByStore &&
+            can('portal') ? (
+              <Button onClick={updatePayment}>
+                {t('billing_update_payment_method', 'Update Payment Method')}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+      {lapsedState ? (
+        <SubscriptionStatusNotice
+          state={lapsedState}
+          action={
+            canManageBilling && !manualOrLifetime ? (
+              <>
+                {!managedByStore && can('portal') && (
+                  <Button onClick={updatePayment}>
+                    {t('billing_update_payment_method', 'Update Payment Method')}
+                  </Button>
+                )}
+                {managedByStore && manageUrl && (
+                  <a href={manageUrl} target="_blank" rel="noreferrer">
+                    <Button secondary>
+                      {t('billing_manage_in_store', 'Manage subscription')}
+                    </Button>
+                  </a>
+                )}
+                {!managedByStore &&
+                  configReady &&
+                  !cancelScheduled &&
+                  lifecycle === 'payment_failed' && (
+                    <Button
+                      loading={cancelLoading}
+                      secondary
+                      danger
+                      onClick={handleCancel}
+                    >
+                      {t('cancel_subscription_1', 'Cancel subscription')}
+                    </Button>
+                  )}
+              </>
+            ) : undefined
+          }
+        />
+      ) : (
+      <>
       {/* Current plan */}
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[12px]">
@@ -551,10 +850,11 @@ export const SubscriptionPanel: React.FC = () => {
                   : t('billing_slash_month', '/month')}
               </span>
             </div>
-            {renewalDate && (
+            {((cancelScheduled && cancellationDate) ||
+              (lifecycle === 'active' && renewalDate)) && (
               <div className="text-[13px] text-newTableText">
-                {subscription?.cancelAt
-                  ? t('active_until_date', 'Active until {{date}}', { date: renewalDate })
+                {cancelScheduled
+                  ? t('active_until_date', 'Active until {{date}}', { date: cancellationDate })
                   : t('renews_on_date', 'Renews on {{date}}', { date: renewalDate })}
               </div>
             )}
@@ -564,30 +864,34 @@ export const SubscriptionPanel: React.FC = () => {
               </div>
             )}
           </div>
-          {managedByStore ? (
+          {manualOrLifetime ? (
+            <span className="text-[13px] text-newTableText">
+              {t('billing_managed_by_admin', 'Managed by your administrator')}
+            </span>
+          ) : !canManageBilling ? null : managedByStore ? (
             manageUrl ? (
               <a href={manageUrl} target="_blank" rel="noreferrer">
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
               </a>
             ) : null
-          ) : !configReady ? null : subscription?.cancelAt && !can('periodEndCancel') ? (
+          ) : !configReady ? null : cancelScheduled && !can('periodEndCancel') ? (
             <span className="text-[13px] text-newTableText">
               {t('billing_resubscribe_after_end', 'You can subscribe again once the current period ends.')}
             </span>
           ) : (
             <Button
               loading={cancelLoading}
-              secondary={!subscription?.cancelAt}
-              danger={!subscription?.cancelAt}
+              secondary={!cancelScheduled}
+              danger={!cancelScheduled}
               onClick={handleCancel}
             >
-              {subscription?.cancelAt
+              {cancelScheduled
                 ? t('resume_subscription', 'Resume subscription')
                 : t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
           )}
         </div>
-        {managedByStore && (
+        {managedByStore && !manualOrLifetime && (
           <div className="text-[13px] text-newTableText">
             {t('billing_managed_by_store', 'Your subscription is managed through the app store on your phone.')}
           </div>
@@ -596,25 +900,35 @@ export const SubscriptionPanel: React.FC = () => {
         {subscription?.pendingTier && (
           <div className="rounded-[4px] bg-amber-500/10 border border-amber-500/20 p-[12px] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[12px]">
             <span className="text-[13px] text-textColor">
-              {t(
-                'pending_tier_banner',
-                'Switches to {{tier}} on {{date}}.',
-                {
-                  tier: subscription.pendingTier,
-                  date: renewalDate || t('at_renewal', 'at renewal'),
-                }
-              )}
+              {cancelScheduled
+                ? t(
+                    'pending_tier_ends',
+                    'Your plan ends on {{date}}.',
+                    { date: cancellationDate }
+                  )
+                : t(
+                    'pending_tier_banner',
+                    'Switches to {{tier}} on {{date}}.',
+                    {
+                      tier: subscription.pendingTier,
+                      date: renewalDate || t('at_renewal', 'at renewal'),
+                    }
+                  )}
             </span>
-            <Button
-              loading={changeLoading}
-              secondary
-              onClick={handleUndoPending}
-            >
-              {t('undo', 'Undo')}
-            </Button>
+            {canManageBilling && !cancelScheduled && can('planChange') && !managedByStore && (
+              <Button
+                loading={changeLoading}
+                secondary
+                onClick={handleUndoPending}
+              >
+                {t('undo', 'Undo')}
+              </Button>
+            )}
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Usage */}
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
@@ -641,9 +955,8 @@ export const SubscriptionPanel: React.FC = () => {
             <UsageBar
               label={t('storage_gb_label', 'Storage')}
               used={bytesToGb(usageData.storageBytes)}
-              limit={usage?.byoStorageActive ? 0 : limits.storageGb}
+              limit={limits.storageGb}
               unit="GB"
-              unlimited={usage?.byoStorageActive}
             />
             <UsageBar
               label={t('channels', 'Channels')}
@@ -680,8 +993,8 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow) */}
-      {can('planChange') && !managedByStore && (
+      {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow; hidden while a cancellation is scheduled — plans change only after an explicit resume) */}
+      {canManageBilling && can('planChange') && !managedByStore && !cancelScheduled && !lapsed && (
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <h3 className="text-[16px] font-semibold text-textColor">
           {t('change_plan', 'Change plan')}
@@ -709,9 +1022,10 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
       )}
+      <BillingContact />
 
-      {/* Add-ons (hidden for lifetime orgs — no base vendor subscription to ride on — and for providers without them) */}
-      {!subscription?.isLifetime && can('addons') && (
+      {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — for providers without them, and while a cancellation is scheduled: the base and its add-ons end at the period end) */}
+      {canManageBilling && !subscription?.isLifetime && subscription?.provider !== 'manual' && !cancelScheduled && !lapsed && can('addons') && (
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
           <h3 className="text-[16px] font-semibold text-textColor">
             {t('addons', 'Add-ons')}

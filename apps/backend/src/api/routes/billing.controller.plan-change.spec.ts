@@ -9,24 +9,27 @@ describe('BillingController — plan changes and cancellations', () => {
   function buildController(overrides: Record<string, unknown> = {}) {
     const subscriptionService = {
       getSubscriptionByOrganizationId: vi.fn(),
+      getSubscription: vi.fn().mockResolvedValue({ gracePeriodEnd: null }),
       ...((overrides.subscriptionService as any) || {}),
     };
     const paymentsService = {
       changePlan: vi.fn().mockResolvedValue({ ok: true }),
-      setToCancel: vi.fn().mockResolvedValue({ id: 'cancel-1' }),
+      grantSubscription: vi.fn().mockResolvedValue(undefined),
       ...((overrides.paymentsService as any) || {}),
     };
-    const notificationService = {
-      sendEmail: vi.fn().mockResolvedValue(undefined),
+    const cancellationService = {
+      cancel: vi.fn().mockResolvedValue({ id: 'cancel-1' }),
+      resume: vi.fn().mockResolvedValue({ id: 'resume-1' }),
+      submitFeedback: vi.fn().mockResolvedValue({ stored: true }),
     };
 
     const controller = new BillingController(
       subscriptionService as any,
       paymentsService as any,
-      notificationService as any
+      cancellationService as any
     );
 
-    return { controller, subscriptionService, paymentsService, notificationService };
+    return { controller, subscriptionService, paymentsService, cancellationService };
   }
 
   beforeEach(() => {
@@ -69,22 +72,100 @@ describe('BillingController — plan changes and cancellations', () => {
     });
   });
 
-  describe('POST /cancel', () => {
-    it('flags add-on subscriptions to cancel at period end', async () => {
-      const { controller, paymentsService, notificationService } = buildController();
+  describe('POST /add-subscription', () => {
+    it('drives the operator grant through PaymentsService', async () => {
+      const { controller, paymentsService } = buildController();
 
-      const result = await controller.cancel(org, user, {
-        feedback: 'too expensive',
-      } as any);
+      await controller.addSubscription({ subscription: 'TEAM' } as any, { ...user, isSuperAdmin: true }, org);
 
-      expect(notificationService.sendEmail).toHaveBeenCalledWith(
-        process.env.EMAIL_FROM_ADDRESS,
-        'Subscription Cancelled',
-        expect.stringContaining('Test Org'),
-        user.email
+      expect(paymentsService.grantSubscription).toHaveBeenCalledWith(
+        org.id,
+        user.id,
+        'TEAM'
       );
-      expect(paymentsService.setToCancel).toHaveBeenCalledWith(org.id);
+    });
+  });
+
+  describe('cancellation actions', () => {
+    it('delegates cancel with optional structured feedback', async () => {
+      const { controller, cancellationService } = buildController();
+      const body = { reason: 'too_expensive', feedback: 'short' } as any;
+
+      const result = await controller.cancel(org, user, body);
+
+      expect(cancellationService.cancel).toHaveBeenCalledWith(org, user, body);
       expect(result).toEqual({ id: 'cancel-1' });
+    });
+
+    it('uses an explicit resume action with no feedback', async () => {
+      const { controller, cancellationService } = buildController();
+
+      await controller.resume(org);
+
+      expect(cancellationService.resume).toHaveBeenCalledWith(org.id);
+      expect(cancellationService.cancel).not.toHaveBeenCalled();
+    });
+
+    it('stores email-link feedback without cancelling again', async () => {
+      const { controller, cancellationService } = buildController();
+      const body = { reason: 'other', feedback: 'Portal cancellation' } as any;
+
+      await controller.submitCancellationFeedback(org, user, body);
+
+      expect(cancellationService.submitFeedback).toHaveBeenCalledWith(org.id, user.id, body);
+      expect(cancellationService.cancel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /is-trial-finished', () => {
+    it('reports finished once the trial marker is cleared (e.g. by dunning)', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: false,
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: true })).toEqual({
+        finished: false,
+      });
+      expect(subscriptionService.getSubscription).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.getSubscription).toHaveBeenCalledWith(org.id);
+    });
+
+    it('reports a failed payment while the dunning grace marker is active', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: true,
+      });
+    });
+
+    it('keeps reporting a failed payment after an unresolved grace marker lapses', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: true,
+      });
+    });
+
+    it('reports no failed payment once recovery clears the grace marker', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: null,
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: false,
+      });
     });
   });
 });

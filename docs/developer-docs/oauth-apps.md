@@ -121,7 +121,34 @@ Response:
 }
 ```
 
-Only `grant_type=authorization_code` is supported. The endpoint is throttled to 20/min.
+The endpoint supports `grant_type=authorization_code` and `grant_type=refresh_token`. It is throttled to 20/min.
+
+### Step 4: Refresh tokens
+
+```http
+POST /oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "refresh_token",
+  "refresh_token": "posr_<base64>",
+  "client_id": "pca_...",
+  "client_secret": "<pcs_...>"
+}
+```
+
+Response:
+
+```json
+{
+  "access_token": "pos_<base64>",
+  "token_type": "bearer",
+  "expires_in": 3600,
+  "refresh_token": "posr_<base64>"
+}
+```
+
+Refresh responses do not include `id`, `cus`, or `scope`; the granted scope remains unchanged. Each refresh rotates both tokens. A rotated-out refresh token is invalid, and replaying it revokes the authorization, requiring a new interactive authorization flow.
 
 ### PKCE
 
@@ -165,7 +192,7 @@ flow with no app registration — see [Postmill ID](./postmill-id.md). It does n
 | `mcp:posts:write` | Create and manage posts via MCP |
 | `mcp:admin` | Administrative operations (reserved) |
 
-Scopes are requested during the authorization flow and enforced on every authenticated MCP request. The authorization server metadata only advertises `mcp:read` and `mcp:posts:write`.
+Scopes are requested during the authorization flow and enforced on every authenticated MCP request. The authorization server metadata only advertises `mcp:read` and `mcp:posts:write`. At approval time (`POST /oauth/authorize`) the requested scope is clamped to the approving user's current role: only a system `owner`/`admin` (or a role-less platform super-admin) can persist `mcp:posts:write`; other roles persist at most `mcp:read`.
 
 ## Token resolution (for MCP)
 
@@ -173,8 +200,8 @@ In the MCP server, token resolution works as follows:
 
 1. The token is extracted from the `Authorization: Bearer <token>` header.
 2. If the token starts with `pos_`, it is resolved via `OAuthService.getOrgByOAuthToken()` → returns the org and user.
-3. OAuth-resolved tokens get scopes from the granted authorization, floored at `mcp:read`.
-4. Write operations via OAuth require `mcp:posts:write` in the granted scope.
+3. OAuth-resolved tokens get scopes from the granted authorization, floored at `mcp:read`, then intersected with the granting user's current organization role ceiling (the same owner/admin rule as API keys).
+4. Write operations via OAuth require `mcp:posts:write` in the resulting scope, so a viewer/member token cannot call write tools even when its stored consent carries the scope.
 
 ## Security notes
 
@@ -183,4 +210,4 @@ In the MCP server, token resolution works as follows:
 - Redirect URIs are matched exactly.
 - PKCE is required for authorizations.
 
-> Verified against v1.6.0
+> Verified against v2.0.0

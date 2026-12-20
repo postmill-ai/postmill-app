@@ -90,16 +90,65 @@ export class DesignShareService {
     input: { enabled?: boolean; commentsEnabled?: boolean; expiresAt?: string | Date },
   ) {
     await this._design(orgId, designId);
-    const existing = await this._repository.findShareByDesign(orgId, designId) as ShareRecord | null;
-    const rotating = !!existing && !existing.enabled && input.enabled === true;
-    const share = await this._repository.saveShare(orgId, designId, {
-      token: rotating || !existing ? randomBytes(32).toString('hex') : existing.token,
-      enabled: input.enabled ?? existing?.enabled ?? true,
-      commentsEnabled: input.commentsEnabled ?? existing?.commentsEnabled ?? false,
-      expiresAt: this._expiry(input.expiresAt, existing?.expiresAt),
-      resetApproval: rotating,
-    });
-    return this._managementShare(share as ShareRecord);
+    const existing = await this._repository.findShareByDesign(
+      orgId,
+      designId,
+    ) as ShareRecord | null;
+    const enabled = input.enabled ?? existing?.enabled ?? true;
+    const commentsEnabled = input.commentsEnabled ?? existing?.commentsEnabled ?? false;
+    const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+    // A settings save writes `enabled` only to disable. The update below runs
+    // only while the row read was enabled (re-enabling rotates through
+    // rotateTokenIfDisabled), so writing `true` could only resurrect a link a
+    // concurrent request just disabled, on its old token.
+    const settings = {
+      commentsEnabled,
+      expiresAt,
+      ...(input.enabled === false ? { enabled: false } : {}),
+    };
+
+    // First save: create once. A concurrent request may win the unique designId
+    // race; we then reuse its row instead of replacing the token its successful
+    // response already returned.
+    if (!existing) {
+      const created = await this._repository.createShareIfAbsent(orgId, designId, {
+        token: randomBytes(32).toString('hex'),
+        enabled,
+        commentsEnabled,
+        expiresAt,
+      });
+      if (created) return this._managementShare(created as ShareRecord);
+    }
+
+    const current = existing ?? await this._repository.findShareByDesign(
+      orgId,
+      designId,
+    ) as ShareRecord | null;
+    if (!current) throw new NotFoundException('Design share not found');
+
+    // Re-enable rotates the token exactly once and clears the previous client
+    // approval. If a concurrent re-enable wins the conditional write, fall
+    // through and return the token it persisted.
+    if (!current.enabled && enabled) {
+      const rotated = await this._repository.rotateTokenIfDisabled(orgId, designId, {
+        token: randomBytes(32).toString('hex'),
+        enabled: true,
+        commentsEnabled,
+        expiresAt,
+        resetApproval: true,
+      });
+      if (rotated) return this._managementShare(rotated as ShareRecord);
+    } else {
+      const updated = await this._repository.updateShare(orgId, designId, settings);
+      if (updated) return this._managementShare(updated as ShareRecord);
+    }
+
+    const persisted = await this._repository.findShareByDesign(
+      orgId,
+      designId,
+    ) as ShareRecord | null;
+    if (!persisted) throw new NotFoundException('Design share not found');
+    return this._managementShare(persisted);
   }
 
   async disableShare(orgId: string, designId: string) {

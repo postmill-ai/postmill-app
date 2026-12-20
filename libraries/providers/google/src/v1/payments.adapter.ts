@@ -55,6 +55,9 @@ const RTDN = {
  *   Play after three days, so every verified purchase is acknowledged here.
  * - Products: `<PAYMENTS_GOOGLE_PRODUCT_PREFIX>.<tier>.<monthly|yearly>`, or
  *   one product per tier with `monthly`/`yearly` base plans (`productId.basePlanId`).
+ * - Trials: a subscription is reported as trialing when its line item's current
+ *   `offerPhase` is `freeTrial`. The installed `googleapis` types do not declare
+ *   the field, so it is read with a narrow cast.
  */
 export class GooglePaymentsAdapter implements PaymentsCapability {
   readonly name = 'google';
@@ -180,8 +183,13 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
         return 'past_due';
       case 'SUBSCRIPTION_STATE_PENDING':
         return 'incomplete';
-      default:
+      case 'SUBSCRIPTION_STATE_EXPIRED':
+      case 'SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED':
         return 'canceled';
+      default:
+        // UNSPECIFIED or a state added after this adapter shipped: never tear
+        // down a live entitlement on a guess (same policy as the Apple adapter).
+        return 'incomplete';
     }
   }
 
@@ -197,16 +205,31 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
     const expiresAt = item.expiryTime ? new Date(item.expiryTime) : null;
     const autoRenew = item.autoRenewingPlan?.autoRenewEnabled !== false;
     const status = this._toStatus(purchase.subscriptionState);
+    const phase = (item as { offerPhase?: { freeTrial?: unknown } }).offerPhase;
+    const isTrialing = !!phase?.freeTrial;
+    const priceChange = item.autoRenewingPlan?.priceChangeDetails;
+    const nextPrice = priceChange?.priceChangeState === 'CONFIRMED' ? priceChange.newPrice : null;
+    const nextUnits = nextPrice?.units == null ? null : Number(nextPrice.units);
     return {
       tier: plan.tier,
       period: plan.period,
       status,
       identifier: purchase.latestOrderId || token,
       providerSubscriptionRef: token,
-      isTrialing: false,
+      isTrialing,
       cancelAt: !autoRenew || purchase.subscriptionState === 'SUBSCRIPTION_STATE_CANCELED' ? expiresAt : null,
       pendingTier: null,
       expiresAt,
+      trialEndsAt: isTrialing ? expiresAt : null,
+      currentPeriodEnd: expiresAt,
+      ...(nextUnits !== null && Number.isFinite(nextUnits)
+        ? {
+            upcomingAmountCents: Math.round(nextUnits * 100 + (nextPrice?.nanos || 0) / 10_000_000),
+          }
+        : {}),
+      ...(nextPrice?.currencyCode
+        ? { upcomingCurrency: nextPrice.currencyCode.toLowerCase() }
+        : {}),
     };
   }
 
@@ -244,7 +267,7 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       return [];
     }
     if (state.status === 'canceled') {
-      return [{ type: 'subscription.canceled', customerRef: token }];
+      return [{ type: 'subscription.canceled', customerRef: token, providerSubscriptionRef: token }];
     }
     const events: NormalizedPaymentEvent[] = [];
     if (kind === 'renewed') {
@@ -325,7 +348,13 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       return {
         eventId,
         eventType: 'rtdn.voided',
-        events: [{ type: 'subscription.canceled', customerRef: notification.voidedPurchaseNotification.purchaseToken }],
+        events: [
+          {
+            type: 'subscription.canceled',
+            customerRef: notification.voidedPurchaseNotification.purchaseToken,
+            providerSubscriptionRef: notification.voidedPurchaseNotification.purchaseToken,
+          },
+        ],
       };
     }
     const sub = notification.subscriptionNotification;
@@ -400,7 +429,11 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       case RTDN.REVOKED:
       case RTDN.EXPIRED:
         // By ref only: for a rotated-out token this finds nothing and no-ops.
-        return { eventId, eventType, events: [{ type: 'subscription.canceled', customerRef: token }] };
+        return {
+          eventId,
+          eventType,
+          events: [{ type: 'subscription.canceled', customerRef: token, providerSubscriptionRef: token }],
+        };
       default:
         return { eventId, eventType, events: [] };
     }
@@ -444,8 +477,15 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
   async fetchSubscriptionState(input: { customerRef: string }): Promise<NormalizedSubscriptionState | null> {
     try {
       return this._toState(input.customerRef, await this._readPurchase(input.customerRef));
-    } catch {
-      return null;
+    } catch (err) {
+      // Play's own verdict on the token (400/404/410) means there is no live
+      // state to read. A 5xx/quota/network failure is a verification outage —
+      // never report it as null (a successful skip) or the dunning webhook is
+      // ledgered and the grace window is lost.
+      if (err instanceof PaymentsWebhookVerificationError) {
+        return null;
+      }
+      throw err;
     }
   }
 

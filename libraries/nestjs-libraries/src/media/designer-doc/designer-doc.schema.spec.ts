@@ -330,12 +330,13 @@ describe('DesignerDoc schema', () => {
 
   it('round-trips a clip textReveal through BOTH parsers, and tolerates its absence', () => {
     const doc = JSON.parse(JSON.stringify(videoDocFixture));
-    doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'chars', durationMs: 880 };
+    doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'chars', durationMs: 880, offsetMs: 440 };
     for (const schema of [DesignerDocLenientSchema, DesignerDocStrictSchema]) {
       const parsed = schema.parse(migrateDoc(doc));
       expect(parsed.outputs[0].tracks[0].clips[0].textReveal).toEqual({
         mode: 'chars',
         durationMs: 880,
+        offsetMs: 440,
       });
     }
     // Optional-additive: the fixture without the field keeps parsing.
@@ -348,6 +349,23 @@ describe('DesignerDoc schema', () => {
     const doc = JSON.parse(JSON.stringify(videoDocFixture));
     doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'glyphs' };
     expect(DesignerDocStrictSchema.safeParse(migrateDoc(doc)).success).toBe(false);
+  });
+
+  it('round-trips a caption clip wordsOffsetMs through BOTH parsers', () => {
+    const doc = JSON.parse(JSON.stringify(videoDocFixture));
+    doc.outputs[0].tracks[0].clips[0].words = [{ word: 'hello', startMs: 0, endMs: 400 }];
+    doc.outputs[0].tracks[0].clips[0].wordsOffsetMs = 800;
+    for (const schema of [DesignerDocLenientSchema, DesignerDocStrictSchema]) {
+      const parsed = schema.parse(migrateDoc(doc));
+      expect(parsed.outputs[0].tracks[0].clips[0].wordsOffsetMs).toBe(800);
+      expect(parsed.outputs[0].tracks[0].clips[0].words).toEqual([
+        { word: 'hello', startMs: 0, endMs: 400 },
+      ]);
+    }
+    // Optional-additive: the fixture without the field keeps parsing.
+    expect(
+      DesignerDocStrictSchema.safeParse(migrateDoc(videoDocFixture)).success
+    ).toBe(true);
   });
 
   it('drops non-finite keyframe props in lenient mode instead of rejecting the doc', () => {
@@ -557,6 +575,35 @@ describe('DesignerDoc schema', () => {
     expect(strict.outputs[0].tracks[0].clips[0].speedCurve).toEqual(curve);
     const lenient = DesignerDocLenientSchema.parse(migrateDoc(doc));
     expect(lenient.outputs[0].tracks[0].clips[0].speedCurve).toEqual(curve);
+  });
+
+  it('keeps a Freeze Frame hold at speed 0 in both parsers', () => {
+    // A hold is the one place a 0 speed is legitimate — the renderers freeze
+    // the source frame at trimInMs for the clip's duration. The old schema
+    // rejected 0 strictly and clamped it to 0.1 leniently, so a saved hold
+    // played at 1/10 speed.
+    const doc = JSON.parse(JSON.stringify(videoDocFixture));
+    const src = doc.outputs[0].tracks[0].clips[0].src;
+    doc.version = 18;
+    doc.outputs[0].tracks[0].clips = [
+      { id: 'before', startMs: 0, endMs: 2000, src, trimInMs: 0, speed: 1 },
+      { id: 'hold', startMs: 2000, endMs: 4000, src, trimInMs: 2000, speed: 0 },
+      { id: 'after', startMs: 4000, endMs: 6000, src, trimInMs: 2000, speed: 1 },
+    ];
+    doc.outputs[0].durationMs = 6000;
+
+    const strict = DesignerDocStrictSchema.parse(migrateDoc(doc));
+    expect(strict.outputs[0].tracks[0].clips[1].speed).toBe(0);
+    const lenient = DesignerDocLenientSchema.parse(migrateDoc(doc));
+    expect(lenient.outputs[0].tracks[0].clips[1].speed).toBe(0);
+  });
+
+  it('still keeps moving clips above the 0.1 minimum', () => {
+    const doc = JSON.parse(JSON.stringify(videoDocFixture));
+    doc.outputs[0].tracks[0].clips[0].speed = 0.05;
+    expect(DesignerDocStrictSchema.safeParse(migrateDoc(doc)).success).toBe(false);
+    const lenient = DesignerDocLenientSchema.parse(migrateDoc(doc));
+    expect(lenient.outputs[0].tracks[0].clips[0].speed).toBe(0.1);
   });
 
   it('rejects an out-of-range speedCurve point strictly, clamps it leniently', () => {

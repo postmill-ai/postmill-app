@@ -10,8 +10,13 @@ vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (p: string) => p }),
 }));
 
+const mockOpenModal = vi.fn();
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
+  Composer: () => null,
 }));
 
 const mockShow = vi.fn();
@@ -19,8 +24,9 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockShow }),
 }));
 
+const mockFetch = vi.fn();
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => mockFetch,
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/open-in-designer', () => ({
@@ -43,6 +49,23 @@ const job = (over: Record<string, unknown> = {}) => ({
 afterEach(cleanup);
 
 describe('HeyGen RenderQueue', () => {
+  it('opens the composer without marking the fallback date as explicit', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [],
+    });
+    mockOpenModal.mockClear();
+    render(<RenderQueue jobs={[job()]} isLoading={false} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledOnce());
+    const options = mockOpenModal.mock.calls[0][0] as {
+      children: React.ReactElement;
+    };
+    expect(options.children.props.date).toBeUndefined();
+  });
+
   it('copies the public artifact URL from a completed job', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

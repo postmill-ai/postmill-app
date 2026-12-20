@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -20,8 +21,14 @@ import dayjs from 'dayjs';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 @Rules(
   'Pinterest requires at least one media, if posting a video, you must have two attachment, one for video, one for the cover picture, When posting a video, there can be only one, if posting images, there can be maximum 5'
 )
@@ -50,6 +57,10 @@ export class PinterestProvider
   // production so connect keeps working either way.
   private get apiBase() {
     return process.env.PINTEREST_API_BASE || 'https://api.pinterest.com';
+  }
+
+  private accountName(businessName: string | undefined, username: string) {
+    return businessName?.trim() || username;
   }
 
   override setupDescriptor: ChannelSetupDescriptor = {
@@ -89,11 +100,9 @@ export class PinterestProvider
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     const isPicture = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) === -1
+      (item) => !hasExtension(item?.path, 'mp4')
     );
     if ((firstItem?.length ?? 0) === 0) {
       return 'Requires at least one media';
@@ -101,16 +110,18 @@ export class PinterestProvider
     if ((firstItem?.length ?? 0) > 5) {
       return 'You can only have up to 5 media items';
     }
-    if (isMp4 && firstItem?.length !== 2 && !isPicture) {
-      return 'If posting a video you have to also include a cover image as second media';
-    }
     if (isMp4 && (firstItem?.length ?? 0) > 2) {
       return 'If posting a video you can only have two media items';
+    }
+    // A video needs exactly one cover image next to it — this also rejects two
+    // videos, which previously passed and silently dropped the second one.
+    if (isMp4 && ((firstItem?.length ?? 0) !== 2 || !isPicture)) {
+      return 'If posting a video you have to also include a cover image as second media';
     }
 
     if (
       (firstItem?.length ?? 0) > 1 &&
-      firstItem?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)
+      firstItem?.every((p) => !hasExtension(p?.path, 'mp4'))
     ) {
       const loadAll = await Promise.all(
         firstItem?.map((p) => this.getImageDimensions(p?.path)) ?? []
@@ -187,7 +198,7 @@ export class PinterestProvider
       })
     ).json();
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity lookups always stay on production: OAuth issues production
       // tokens, and the sandbox rejects them. PINTEREST_API_BASE moves only
       // the data plane (boards/media/pins/analytics).
@@ -201,7 +212,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refreshToken,
       expiresIn: expires_in,
@@ -252,7 +263,7 @@ export class PinterestProvider
 
     this.checkScopes(this.scopes, scope);
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity on production — see refreshToken above.
       await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
@@ -264,7 +275,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refresh_token,
       expiresIn: expires_in,
@@ -275,21 +286,48 @@ export class PinterestProvider
 
   @Tool({ description: 'List of boards', dataSchema: [] })
   async boards(accessToken: string) {
-    const { items } = await (
-      await this.fetch(`${this.apiBase}/v5/boards?page_size=250`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
+    // Pinterest returns one page per request and a bookmark for the next one.
+    // Follow the bookmark until it is exhausted so every board is selectable.
+    const boards: any[] = [];
+    const seenBookmarks = new Set<string>();
+    const seenBoardIds = new Set<string>();
+    let bookmark: string | undefined;
+    let pages = 0;
 
-    return (
-      items?.map((item: any) => ({
-        name: item.name,
-        id: item.id,
-      })) || []
-    );
+    do {
+      const params = new URLSearchParams({ page_size: '250' });
+      if (bookmark) params.set('bookmark', bookmark);
+
+      const { items, bookmark: nextBookmark } = await (
+        await this.fetch(`${this.apiBase}/v5/boards?${params.toString()}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        })
+      ).json();
+
+      for (const item of items || []) {
+        if (!item?.id || seenBoardIds.has(item.id)) continue;
+        seenBoardIds.add(item.id);
+        boards.push(item);
+      }
+      if (++pages >= MAX_SELECTOR_PAGES) break;
+      if (
+        !nextBookmark ||
+        nextBookmark === bookmark ||
+        seenBookmarks.has(nextBookmark)
+      ) {
+        break;
+      }
+      seenBookmarks.add(nextBookmark);
+      bookmark = nextBookmark;
+    } while (bookmark);
+
+    return boards.map((item: any) => ({
+      name: item.name,
+      id: item.id,
+    }));
   }
 
   // Buffer a fetch Response body into a Blob with a hard byte cap, aborting the
@@ -343,6 +381,23 @@ export class PinterestProvider
     return new Blob(chunks as BlobPart[], { type });
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `${this.apiBase}/v5/pins/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -373,9 +428,9 @@ export class PinterestProvider
       // Download the source media through safeFetch (SSRF-validated). safeFetch
       // returns non-2xx responses without throwing, so guard `ok` before reading
       // (otherwise a 404/403 body would be uploaded as the "video").
-      const mediaResponse = await safeFetch(
-        postDetails?.[0]?.media?.[0]?.path!
-      );
+      // Download the MP4 itself — never media[0], which is the cover image when
+      // the cover is attached first (KAN-1225).
+      const mediaResponse = await safeFetch(findMp4.path!);
       if (!mediaResponse.ok) {
         throw new BadBody(
           'pinterest',
@@ -566,7 +621,9 @@ export class PinterestProvider
         if (typeof item.metrics.PIN_CLICK_RATE !== 'undefined') {
           acc[0].data.push({
             date: item.date,
-            total: item.metrics.PIN_CLICK_RATE,
+            // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction while the
+            // percent metric formatters expect 0–100.
+            total: Math.round(Number(item.metrics.PIN_CLICK_RATE) * 10000) / 100,
           });
 
           acc[1].data.push({

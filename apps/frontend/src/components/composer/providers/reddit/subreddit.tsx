@@ -2,6 +2,8 @@
 
 import { FC, FormEvent, useCallback, useMemo, useState } from 'react';
 import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { useProviderFunctionAction } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.action';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Input } from '@postmill-ai/react/form/input';
 import { useDebouncedCallback } from 'use-debounce';
 import { Button } from '@postmill-ai/react/form/button';
@@ -74,6 +76,12 @@ export const Subreddit: FC<{
   const errors = state?.formState?.errors?.[split?.[0]]?.[split?.[1]]?.value;
   const [results, setResults] = useState([]);
   const func = useCustomProviderFunction();
+  const {
+    error: lookupError,
+    loading: retrying,
+    run,
+    retry,
+  } = useProviderFunctionAction();
   const value = useWatch({
     name,
   });
@@ -81,18 +89,20 @@ export const Subreddit: FC<{
   const setResult = (result: { id: string; name: string }) => async () => {
     setLoading(true);
     setSearchValue('');
-    const restrictions = await func.get('restrictions', {
-      subreddit: result.name,
-    });
-    onChange({
-      target: {
-        name,
-        value: {
-          ...restrictions,
-          type: restrictions.allow[0],
-          media: [],
+    await run(async () => {
+      const restrictions = await func.get('restrictions', {
+        subreddit: result.name,
+      });
+      onChange({
+        target: {
+          name,
+          value: {
+            ...restrictions,
+            type: restrictions.allow[0],
+            media: [],
+          },
         },
-      },
+      });
     });
     setLoading(false);
   };
@@ -167,18 +177,21 @@ export const Subreddit: FC<{
     [name, onChange, value]
   );
   const search = useDebouncedCallback(
-    useCallback(async (e: FormEvent<HTMLInputElement>) => {
-      // @ts-ignore
-      setResults([]);
-      // @ts-ignore
-      if (!e.target.value) {
-        return;
-      }
-      // @ts-ignore
-      const results = await func.get('subreddits', { word: e.target.value });
-      // @ts-ignore
-      setResults(results);
-    }, [func]),
+    useCallback(
+      async (e: FormEvent<HTMLInputElement>) => {
+        setResults([]);
+        const word = (e.target as HTMLInputElement).value;
+        if (!word) {
+          return;
+        }
+        await run(async () => {
+          const results = await func.get('subreddits', { word });
+          // @ts-ignore
+          setResults(results);
+        });
+      },
+      [func, run]
+    ),
     500
   );
   return (
@@ -255,14 +268,24 @@ export const Subreddit: FC<{
           {!!results.length && !loading && (
             <div className="z-400 w-full absolute bg-input mt-[-20px] outline-hidden border-newTableBorder border cursor-pointer">
               {results.map((r: { id: string; name: string }) => (
-                <div
+                <button
+                  type="button"
                   onClick={setResult(r)}
                   key={r.id}
-                  className="px-[16px] py-[5px] hover:bg-secondary"
+                  className="px-[16px] py-[5px] hover:bg-secondary cursor-pointer text-left w-full border-0 bg-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >
                   {r.name}
-                </div>
+                </button>
               ))}
+            </div>
+          )}
+          {lookupError && (
+            <div className="mt-[12px]">
+              <ProviderFunctionError
+                error={lookupError}
+                onRetry={retry}
+                retrying={retrying}
+              />
             </div>
           )}
         </div>

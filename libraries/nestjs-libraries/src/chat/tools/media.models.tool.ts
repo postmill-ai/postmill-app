@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { Injectable } from '@nestjs/common';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
 import { z } from 'zod';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class ListMediaModelsTool implements AgentToolInterface {
@@ -41,7 +41,7 @@ export class ListMediaModelsTool implements AgentToolInterface {
       ),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context);
+        requireToolPermission(context, 'listMediaModels', inputData);
         const org = parseOrg(context);
         return this._mediaStudio.listModels(
           org.id,

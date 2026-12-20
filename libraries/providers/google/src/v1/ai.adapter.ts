@@ -1,4 +1,5 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
@@ -105,14 +106,19 @@ export class GoogleAdapter implements AIProviderAdapter {
 
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
+    // 5.15: verify the key with the free model-catalog read instead of a
+    // `doGenerate` ping. This does not consume paid tokens and succeeds for
+    // keys whose model access is restricted.
+    if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
     try {
-      const provider = this._buildProvider(creds);
-      const model = provider.languageModel('gemini-2.5-flash');
-      await (model as any).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text' as const, text: 'ping' }] }],
-        maxOutputTokens: 1,
+      const response = await this._safeFetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': creds.apiKey },
       });
-      return { ok: true };
+      if (response.ok) return { ok: true };
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        return { ok: false, error: 'Invalid API key' };
+      }
+      return { ok: false, error: `Unexpected response: ${response.status}` };
     } catch (err: any) {
       return { ok: false, error: err.message || 'Unknown error' };
     }
@@ -122,8 +128,14 @@ export class GoogleAdapter implements AIProviderAdapter {
     return this._buildProvider(creds).languageModel(modelId);
   }
 
-  createLangchainModel(_creds: Record<string, string>, _modelId: string, _opts?: AIModelOptions): BaseChatModel {
-    throw new Error('Google Generative AI LangChain integration is not installed. Use languageModel() instead.');
+  createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    return new ChatGoogleGenerativeAI({
+      apiKey: creds.apiKey,
+      model: modelId,
+      temperature: opts?.temperature,
+      topP: opts?.topP,
+      maxOutputTokens: opts?.maxTokens,
+    });
   }
 
   createImageModel(creds: Record<string, string>, modelId: string): ImageModelV2 | undefined {
@@ -150,6 +162,13 @@ export const googleAiModule: ProviderModule<any, any> = {
     docsUrl: 'https://ai.google.dev/gemini-api/docs',
     keysUrl: 'https://aistudio.google.com/apikey',
     freeTier: true,
+    costNote: 'Free tier covers light use; after that you pay Google directly.',
+    setupSteps: [
+      'Open Google AI Studio and sign in with a Google account.',
+      'Choose Get API key, then create an API key.',
+      'Copy the key and keep it private.',
+      'Paste the key into Postmill and save it.',
+    ],
   },
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);

@@ -11,8 +11,10 @@ import {
   ensureBuffer,
   getBuffer,
   commitBuffer,
+  discardCommit,
   captureLayerPixels,
   reconcileBuffersWithDoc,
+  type CommitResult,
 } from './raster-layers';
 import {
   fullMask,
@@ -41,6 +43,7 @@ import {
   rebakeSmartFilters,
 } from './smart-filters';
 import { clipMediaSourceMatches } from './clip-media';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 /**
  * The operations that act on PIXELS rather than on the document: the Select
@@ -68,6 +71,12 @@ export interface PixelTarget {
 
 const activeOutput = (store: Store): DesignerOutput | undefined =>
   store.getState().doc.outputs[store.getState().currentOutput] as DesignerOutput | undefined;
+
+const activeChildren = (store: Store): DesignerElement[] => {
+  const state = store.getState();
+  const output = activeOutput(store);
+  return output ? pageChildren(output, state.currentPage) : [];
+};
 
 /** Layer types whose pixels exist already — anything else must be rasterized. */
 const RASTERIZED_TYPES = new Set(['raster', 'image', 'icon']);
@@ -124,6 +133,33 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     []
   );
 
+  /** Remove an upload whose write was refused and tell the user the layer was not saved. */
+  /**
+   * Remove an upload that will not be used. `refusedWrite` marks a write the
+   * store refused (target missing, locked or frozen): the user is told the
+   * layer was not saved (KAN-2787). Superseded or stale bakes stay silent
+   * unless the delete fails (KAN-2830).
+   */
+  const discardRefusedCommit = useCallback(
+    async (result: CommitResult | null, refusedWrite = false) => {
+      const discarded = await discardCommit(result, fetchFn);
+      if (discarded && !refusedWrite) return;
+      toaster.show(
+        discarded
+          ? t(
+              'designer_layer_save_failed',
+              "Couldn't save that layer. It may be missing, locked, or frozen."
+            )
+          : t(
+              'designer_layer_cleanup_failed',
+              "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+            ),
+        'warning'
+      );
+    },
+    [fetchFn, toaster, t]
+  );
+
   // Unmount cancels everything in flight — a completion landing after the
   // designer is gone would write into a store nobody is watching.
   useEffect(() => {
@@ -155,7 +191,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
   const selectedLayer = useCallback((): DesignerElement | undefined => {
     const st = store.getState();
     if (st.selectedIds.length !== 1) return undefined;
-    return (activeOutput(store)?.children || []).find((c) => c.id === st.selectedIds[0]);
+    return activeChildren(store).find((c) => c.id === st.selectedIds[0]);
   }, [store]);
 
   const canEditPixels = useCallback(() => {
@@ -215,6 +251,8 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           { type: el.type }
         ),
         approveLabel: t('designer_rasterize', 'Rasterize'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return null;
       canvas = rasterizeLayer(el);
@@ -228,7 +266,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     if (!ctx) return null;
 
     // Re-read: rasterizing rewrote the element.
-    const fresh = (activeOutput(store)?.children || []).find((c) => c.id === el.id) || el;
+    const fresh = activeChildren(store).find((c) => c.id === el.id) || el;
     return { element: fresh, canvas, ctx };
   }, [selectedLayer, decision, rasterizeLayer, store, toaster, t]);
 
@@ -289,6 +327,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         toaster.show(t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'), 'warning');
         return false;
       }
+      const scope = { outputIndex: before.currentOutput, pageIndex: before.currentPage };
       const target = await resolveTarget();
       if (!target) return false;
 
@@ -304,17 +343,27 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
       target.ctx.putImageData(data, 0, 0);
 
       const result = await commitBuffer(target.element.id, fetchFn);
-      if (result && store.getState().updateElement(target.element.id, {
-        src: result.src,
-        fileId: result.fileId,
-      })) {
-        store.getState().pushHistory();
-        return true;
+      if (result) {
+        const state = store.getState();
+        const accepted = state.updateElementsSilent(
+          [target.element.id],
+          {
+            src: result.src,
+            fileId: result.fileId,
+          },
+          scope
+        );
+        if (accepted) {
+          state.pushHistory();
+          return true;
+        }
       }
       reconcileBuffersWithDoc(store.getState().doc);
+      // A refused write deletes its upload and says the layer was not saved.
+      await discardRefusedCommit(result, !!result);
       return false;
     },
-    [resolveTarget, coverageFor, fetchFn, store, toaster, t]
+    [resolveTarget, coverageFor, fetchFn, store, toaster, t, discardRefusedCommit]
   );
 
   // ── Edit ▸ Fill / Stroke ─────────────────────────────────────────────────
@@ -401,6 +450,9 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     const track = out?.tracks?.find((tr) => tr.id === sel.trackId);
     const clip = track?.clips.find((c) => c.id === sel.clipId);
     if (!clip || !track) return null;
+    // A filter stack is a clip write like any other — the shared store guard
+    // refuses it on a locked track (and a frozen output) before any bake runs.
+    if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return null;
     const moving =
       track.type === 'video' || clipIsVideo(clip);
     if (moving) return null;
@@ -415,7 +467,15 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = (activeOutput(store)?.children || []).find((c) => c.id === elementId);
+      const startState = store.getState();
+      const target = {
+        outputIndex: startState.currentOutput,
+        pageIndex: startState.currentPage,
+      };
+      const startOutput = startState.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+      const el = startOutput
+        ? pageChildren(startOutput, target.pageIndex).find((c) => c.id === elementId)
+        : undefined;
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -423,7 +483,10 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         const result = await rebakeSmartFilters(el, fetchFn, { signal: run.signal });
         // A newer bake owns the layer now — its pixels, not these, describe
         // the current recipe.
-        if (!isCurrentRun(elementId, run)) return;
+        if (!isCurrentRun(elementId, run)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         if (!result) {
           toaster.show(
             t('designer_filter_failed', "Couldn't apply that filter"),
@@ -431,23 +494,36 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           );
           return;
         }
-        store.getState().updateElement(elementId, {
-          src: result.src,
-          fileId: result.fileId,
-          qr: el.qr,
-        });
-        store.getState().pushHistory();
+        const state = store.getState();
+        const accepted = state.updateElementsSilent(
+          [elementId],
+          {
+            src: result.src,
+            fileId: result.fileId,
+            qr: el.qr,
+          },
+          target
+        );
+        if (accepted) state.pushHistory();
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          await discardRefusedCommit(result, true);
+        }
       } finally {
         if (isCurrentRun(elementId, run)) setBaking(null);
       }
     },
-    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun]
+    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun, discardRefusedCommit]
   );
 
   /** Re-bake a clip's stack, the clip-shaped twin of `rebake`. */
   const rebakeClip = useCallback(
     async (sel: { outputIndex: number; trackId: string; clipId: string }) => {
       const st = store.getState();
+      // The signature watcher can reach here long after the menu did; refuse
+      // a locked/frozen target before spending a bake on pixels that cannot
+      // be written back.
+      if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return;
       const out = st.doc.outputs[sel.outputIndex] as { tracks?: VideoTrack[] } | undefined;
       const clip = out?.tracks
         ?.find((tr) => tr.id === sel.trackId)
@@ -468,28 +544,39 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           fetchFn,
           { signal: run.signal }
         );
-        if (!isCurrentRun(sel.clipId, run)) return;
+        if (!isCurrentRun(sel.clipId, run)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         const current = (store.getState().doc.outputs[sel.outputIndex] as { tracks?: VideoTrack[] } | undefined)?.tracks
           ?.find((track) => track.id === sel.trackId)
           ?.clips.find((candidate) => candidate.id === sel.clipId);
-        if (!clipMediaSourceMatches(clip, current)) return;
+        if (!clipMediaSourceMatches(clip, current)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         if (!result) {
           toaster.show(t('designer_filter_failed', "Couldn't apply that filter"), 'warning');
           return;
         }
-        store
-          .getState()
-          .updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
-            src: result.src,
-            fileId: result.fileId,
-            qr: clip.qr,
-          });
-        store.getState().pushHistory();
+        const state = store.getState();
+        const landed = state.updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
+          src: result.src,
+          fileId: result.fileId,
+          qr: clip.qr,
+        });
+        // The stack patch and its bake share one history entry; a refused
+        // write (track locked while the bake ran) adds none.
+        if (landed) state.pushHistory();
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          await discardRefusedCommit(result, true);
+        }
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);
       }
     },
-    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun]
+    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun, discardRefusedCommit]
   );
 
   const applyFilterById = useCallback(
@@ -510,6 +597,21 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         // covering both the stack change and its bake.
         store.getState().updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, patch);
         await rebakeClip(sel);
+        return;
+      }
+
+      // A selected clip that refuses writes (locked track, frozen output) is
+      // read-only: stop here instead of falling through to the layer path,
+      // which would warn about selecting a layer and still change nothing.
+      const selectedClipRef = store.getState().selectedClip;
+      if (
+        selectedClipRef &&
+        !store.getState().canWriteClip(
+          selectedClipRef.outputIndex,
+          selectedClipRef.trackId,
+          selectedClipRef.clipId
+        )
+      ) {
         return;
       }
 
@@ -609,7 +711,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         return previous !== undefined && previous !== sig && hasOriginal;
       };
 
-      for (const el of (activeOutput(store)?.children || []) as DesignerElement[]) {
+      for (const el of activeChildren(store)) {
         if (note(el.id, stackSignature(el), !!el.originalSrc)) changedLayers.push(el.id);
       }
 
@@ -650,10 +752,13 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         'The filters become part of the layer. They can no longer be retuned or removed.'
       ),
       approveLabel: t('designer_flatten', 'Flatten'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!ok) return;
-    store.getState().updateElement(el.id, flattenSmartFilters());
-    store.getState().pushHistory();
+    if (store.getState().updateElement(el.id, flattenSmartFilters())) {
+      store.getState().pushHistory();
+    }
   }, [selectedLayer, decision, t, store]);
 
   const hasSmartFilters = useCallback(
@@ -663,13 +768,22 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
 
   const hasLastFilter = useCallback(() => !!lastFilter.current, []);
 
-  const lastFilterLabel = useCallback(() => {
+  const lastFilterDescriptor = useCallback(() => {
     const last = lastFilter.current;
-    const label = last ? filterById(last.id)?.label : undefined;
-    return label
-      ? t('designer_last_filter_named', '{{name}}', { name: label })
+    return last ? filterById(last.id) : undefined;
+  }, []);
+
+  const lastFilterKey = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor ? `designer_filter_${descriptor.id}` : 'designer_last_filter';
+  }, [lastFilterDescriptor]);
+
+  const lastFilterLabel = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor
+      ? t(`designer_filter_${descriptor.id}`, descriptor.label)
       : t('designer_last_filter', 'Last Filter');
-  }, [t]);
+  }, [lastFilterDescriptor, t]);
 
   return {
     onSelectAll,
@@ -680,6 +794,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     onFilter,
     onLastFilter,
     hasLastFilter,
+    lastFilterKey,
     lastFilterLabel,
     onFlattenFilters,
     hasSmartFilters,

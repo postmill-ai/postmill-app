@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -23,6 +24,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.service';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
+import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 import { User, Organization } from '@prisma/client';
 import {
   AuthorizeFederationQueryDto,
@@ -33,6 +35,7 @@ import {
   DESIGN_IMPORT_MAX_BYTES,
   DesignImportValidationPipe,
 } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 
 // Disk-spooled template installs (bundled .pdesign files can reach 1 GB) —
 // same pattern as the design import route in design.controller.ts.
@@ -69,6 +72,9 @@ export class FederationController {
     summary: 'Validate a federation authorize request (consent screen metadata)',
   })
   authorize(@Query() query: AuthorizeFederationQueryDto) {
+    if (query.state !== undefined && typeof query.state !== 'string') {
+      throw new BadRequestException('Invalid state');
+    }
     this._federationService.validateAuthorizeRequest(query.redirect_uri);
 
     return {
@@ -118,9 +124,7 @@ export class FederationController {
   }
 
   private async userinfo(authorization?: string) {
-    const token = authorization?.startsWith('Bearer ')
-      ? authorization.slice('Bearer '.length)
-      : undefined;
+    const token = stripBearerScheme(authorization);
     if (!token || !token.startsWith('posf_')) {
       throw new HttpException(
         { error: 'invalid_token' },
@@ -155,22 +159,20 @@ export class FederationController {
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({ destination: TMP_UPLOAD_DIR }),
     limits: { fileSize: DESIGN_IMPORT_MAX_BYTES },
-  }))
+  }), TempUploadCleanupInterceptor)
   async installTemplate(
     @Headers('authorization') authorization: string | undefined,
     @UploadedFile(new DesignImportValidationPipe()) file: Express.Multer.File,
   ) {
-    const token = authorization?.startsWith('Bearer ')
-      ? authorization.slice('Bearer '.length)
-      : undefined;
-    if (!token || !token.startsWith('posf_')) {
-      throw new HttpException(
-        { error: 'invalid_token' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
     try {
+      const token = stripBearerScheme(authorization);
+      if (!token || !token.startsWith('posf_')) {
+        throw new HttpException(
+          { error: 'invalid_token' },
+          HttpStatus.UNAUTHORIZED
+        );
+      }
+
       return await this._federationService.installTemplate(token, file);
     } finally {
       // The temp spool file is always removed, success or failure.
@@ -184,6 +186,12 @@ export class FederationController {
 export class FederationAuthorizedController {
   constructor(private _federationService: FederationService) {}
 
+  /**
+   * Approve or deny a federation consent request. Deny stays available to
+   * every authenticated member; approving `templates:install` is additionally
+   * gated in FederationService on the member's current media:create/media:manage
+   * (identity-only sign-in must remain usable by read-only members).
+   */
   @Post('/authorize')
   @ApiOperation({ summary: 'Approve or deny a federation consent request' })
   async approveOrDeny(
@@ -211,6 +219,7 @@ export class FederationAuthorizedController {
         codeChallengeMethod: body.code_challenge_method,
         nonce: body.nonce,
         scope: body.scope,
+        isSuperAdmin: user.isSuperAdmin,
       }
     );
 

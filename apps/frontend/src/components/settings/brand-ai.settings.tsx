@@ -17,7 +17,7 @@ interface BrandProfile {
 }
 
 const PLATFORM_OPTIONS = [
-  { value: 'x', label: 'X/Twitter' },
+  { value: 'x', label: 'X' },
   { value: 'linkedin', label: 'LinkedIn' },
   { value: 'facebook', label: 'Facebook' },
   { value: 'instagram', label: 'Instagram' },
@@ -227,6 +227,7 @@ export const BrandVoiceSection = () => {
           value={enabled ? 'on' : 'off'}
           onChange={(value) => setEnabled(value === 'on')}
           fill={true}
+          ariaLabel={t('enable_brand_profile', 'Enable Brand Profile')}
         />
       </div>
 

@@ -116,6 +116,9 @@ export class AiSettingsManager implements OnModuleInit, OnModuleDestroy {
         );
       });
       sub.subscribe(AI_INVALIDATE_CHANNEL).catch((err: any) => {
+        // Close the duplicated connection so a rejected SUBSCRIBE (e.g. a Redis
+        // ACL NOPERM) does not orphan it.
+        sub.disconnect();
         this._subscriber = null;
         this._logger.error(`Failed to subscribe to ${AI_INVALIDATE_CHANNEL}: ${err?.message}`);
       });

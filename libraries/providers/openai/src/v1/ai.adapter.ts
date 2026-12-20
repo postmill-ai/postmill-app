@@ -4,9 +4,12 @@ import { ChatOpenAI } from '@langchain/openai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2, SpeechModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
+import { openaiAiManifest } from './manifest';
 import {
   fetchOpenAIStyleModels,
+  isBlockedUrlError,
   mergeLiveModels,
+  transportErrorMessage,
   type AiCapability as AIProviderAdapter,
   type AiCredentialField as CredentialField,
   type AiModelInfo as ModelInfo,
@@ -69,7 +72,9 @@ const OPENAI_MODELS: ModelInfo[] = [
   { id: 'text-embedding-ada-002', label: 'Text Embedding Ada 002', kind: 'embedding', dimension: 1536, capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false } },
   { id: 'tts-1', label: 'TTS-1', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
   { id: 'tts-1-hd', label: 'TTS-1 HD', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
-  { id: 'whisper-1', label: 'Whisper-1', kind: 'text', capabilities: { text: true, image: false, vision: false, embeddings: false, speech: true, tools: false } },
+  // Whisper is an audio-transcription model (see OpenaiMediaAdapter.speechToText);
+  // it is not a chat/text-generation model and must never enter the text defaults catalogs.
+  { id: 'whisper-1', label: 'Whisper-1', kind: 'text', capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false } },
   ...[
     { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
     { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
@@ -79,6 +84,25 @@ const OPENAI_MODELS: ModelInfo[] = [
     capabilities: { ...OPENAI_CAPABILITIES, image: false, embeddings: false, speech: false },
   })),
 ];
+
+/**
+ * Curated non-chat entries (speech/image/embedding) must never be dispatched to
+ * the chat-completions or responses endpoints. Live-only ids are not in the
+ * static catalog and pass through unchanged.
+ */
+const isChatTextModel = (modelId: string): boolean => {
+  const model = OPENAI_MODELS.find((entry) => entry.id === modelId);
+  return !model || model.capabilities.text === true;
+};
+
+const assertChatTextModel = (modelId: string): void => {
+  if (!isChatTextModel(modelId)) {
+    throw new Error(
+      `OpenAI model "${modelId}" is not a text-generation model. ` +
+        'Choose a chat model in Settings → AI.',
+    );
+  }
+};
 
 export class OpenAIAdapter implements AIProviderAdapter {
   readonly identifier = 'openai';
@@ -148,10 +172,20 @@ export class OpenAIAdapter implements AIProviderAdapter {
     if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
     const baseURL = (creds.baseURL || OPENAI_BASE_URL).replace(/\/+$/, '');
     // 5.15: cheap authenticated GET /models — no paid-generation fallback.
-    // safeFetch throws on an SSRF/private URL; let it propagate.
-    const response = await this._safeFetch(`${baseURL}/models`, {
-      headers: { Authorization: `Bearer ${creds.apiKey}` },
-    });
+    // 0.4: safeFetch throws on an SSRF/private URL; let that propagate so the
+    // caller keeps its deliberate client-error handling. Every other failure
+    // (DNS, connection reset, TLS, timeout) is an ordinary transport problem:
+    // return a failed-connection result instead of letting the plain Error
+    // escape as an unhandled HTTP 500.
+    let response: Response;
+    try {
+      response = await this._safeFetch(`${baseURL}/models`, {
+        headers: { Authorization: `Bearer ${creds.apiKey}` },
+      });
+    } catch (err) {
+      if (isBlockedUrlError(err)) throw err;
+      return { ok: false, error: transportErrorMessage(err) };
+    }
     if (response.ok) return { ok: true };
     if (response.status === 401 || response.status === 403) {
       return { ok: false, error: 'Invalid API key' };
@@ -164,6 +198,7 @@ export class OpenAIAdapter implements AIProviderAdapter {
     modelId: string,
     _opts?: AIModelOptions,
   ): LanguageModelV2 {
+    assertChatTextModel(modelId);
     const provider = this._buildProvider(creds);
     // Both SDK implementations accept LanguageModelV2 prompts and translate text,
     // reasoning, tool calls/results and streaming into the endpoint's wire format.
@@ -193,6 +228,7 @@ export class OpenAIAdapter implements AIProviderAdapter {
     modelId: string,
     opts?: AIModelOptions,
   ): BaseChatModel {
+    assertChatTextModel(modelId);
     const responses = usesResponses(modelId);
     return new ChatOpenAI({
       useResponsesApi: responses,
@@ -239,15 +275,7 @@ const adapter = new OpenAIAdapter();
 
 export const openaiAiModule: ProviderModule<any, any> = {
   metadata: providerMetadata,
-  manifest: {
-    domain: 'ai',
-    providerId: adapter.identifier,
-    version: 'v1',
-    displayName: adapter.name,
-    status: 'active',
-    credentialFields: (adapter as any).credentialFields || [],
-    capabilities: (adapter as any).capabilities,
-  },
+  manifest: openaiAiManifest,
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
     return adapter as any;

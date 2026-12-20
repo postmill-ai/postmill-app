@@ -38,7 +38,7 @@ If neither path yields credentials, `requireClientInformation` throws `ProviderN
 | `discord` | `DISCORD_CLIENT_ID` | `DISCORD_CLIENT_SECRET` |
 | `telegram` | `TELEGRAM_TOKEN` | — (token-only) |
 
-Token-only providers (e.g. Telegram bots) carry a single token instead of an id/secret pair. Id-only providers (e.g. `vk`, `whop`) require only the primary env var. See `CHANNEL_ENV_MAPPINGS` for the full list.
+Token-only providers (e.g. Telegram bots) carry a single token instead of an id/secret pair. Id-only providers (e.g. `vk`, `whop`) require only the primary env var. See `CHANNEL_ENV_MAPPINGS` for the full list. This mapping is channels-only: comms has its own dedicated `TELEGRAM_COMMS_TOKEN` so its webhook never shares the posting bot that channel connect and comment sync poll.
 
 The add-channel list and `isEnabled`/`getSocialIntegration` gates union `getEnvEnabledIdentifiers()` so env-backed providers always stay connectable.
 
@@ -59,17 +59,20 @@ interface ProviderCapability {
   linkPreview: boolean;
   refreshToken: boolean;
   watchlist: boolean;
+  deletePost?: boolean;
   richText?: boolean;
 }
 ```
 
-The matrix lives in `libraries/providers/kernel/src/domains/social-capabilities.ts` and is exposed through `IntegrationManager.getSocialProviderCatalog()` at `GET /integrations/`. The composer, preflight, and channel list read it to hide or disable unsupported controls (polls, video, carousel, alt text, first comment, etc.) consistently. A user-facing summary is in [Supported channels](../user-guide/supported-channels.md).
+The matrix lives in `libraries/providers/kernel/src/domains/social-capabilities.ts`. `IntegrationManager.getSocialProviderCatalog()` serves it per provider at `GET /channels/config/providers`, and each row of `GET /channels/config` carries the matching `capabilities`; the composer editor and analytics tabs import `PROVIDER_CAPABILITIES` directly from the kernel and post-publish gates (e.g. the first comment) read the same matrix, so unsupported controls and settings (polls, video, carousel, alt text, first comment, etc.) are hidden or disabled consistently. A user-facing summary is in [Supported channels](../user-guide/supported-channels.md).
 
 Key call-outs:
 
 - `maxMedia: 0` means the provider does not accept uploaded media (e.g. Kick, Nostr).
 - `richText: false` suppresses the rich-text toolbar for providers whose markup flavour lacks links/bullets/headings (e.g. Telegram).
 - `analytics: true` means the provider feeds the analytics surface; for some providers this is post-level only.
+- `deletePost: true` means the adapter implements `deletePost`, so a published post can be removed from the platform (`GET /posts/group/:group/deletion-capabilities` previews support per channel; `DELETE /posts/:group/remote` deletes every release, then the local group). A conformance spec keeps the flag and the method in sync.
+- Adapters may also implement the optional `listPublishedPosts` method (X, Threads, Bluesky, and the Mastodon family: Mastodon, GoToSocial, Akkoma, Friendica). On connect or reconnect, the `post-import-published` Inngest function imports up to 50 posts from the last 30 days as `PUBLISHED` posts with `creationMethod = IMPORT`, deduplicated by channel and release id.
 
 ## OAuth vs token/cookie auth
 
@@ -91,7 +94,7 @@ A failed exchange answers **409** through `NotEnoughScopesFilter` with `{ msg }`
 Some providers do not use OAuth:
 
 - **API-token providers** (e.g. Telegram bots, Nostr) connect by pasting a token. The token is encrypted at rest and used directly.
-- **Browser-extension providers** (e.g. Instagram standalone) authenticate by extracting cookies via the Postmill browser extension. `POST /integrations/extension-refresh` accepts a signed JWT, verifies the integration id, and refreshes the stored cookie token.
+- **Browser-extension providers** (e.g. Instagram standalone) authenticate by extracting cookies via the Postmill browser extension. `POST /integrations/extension-refresh` accepts a signed JWT, verifies the integration id, and refreshes the stored cookie token. The production extension build derives its backend `host_permissions` from `NEXT_PUBLIC_BACKEND_URL` (the build fails without it), and the backend allows the configured `EXTENSION_ID`'s `chrome-extension://` origin so the JSON preflight succeeds.
 - **Custom-instance providers** (e.g. Mastodon, Lemmy, PeerTube) may ask for an instance URL plus an access token.
 
 All stored credentials — OAuth tokens, refresh tokens, API tokens, cookies, and custom instance details — are encrypted with `EncryptionService` (AES-GCM, `v2:` prefix) before being written to the database.
@@ -107,6 +110,7 @@ An `OrgProviderConfiguration` can opt into routing **all outbound posting reques
 - The channel config stores the non-secret `vpnSelection` JSON: `{ enabled, identifier, regionId, vpnVersion }`.
 - At publish time, `PostActivity.postSocial` resolves the selection and calls `VpnDispatcherService.get`, which returns a pooled undici dispatcher.
 - The provider's `post()` runs inside `runWithVpnDispatcher` (AsyncLocalStorage). `SocialAbstract.fetch()` reads `getVpnDispatcher()` and uses it in place of the default `ssrfSafeDispatcher`.
+- Vendor SDKs are wired into the same transport: Bluesky creates every `@atproto/api` agent with a custom `fetch` hook that delegates to `SocialAbstract.fetch()`, and the YouTube and Google My Business adapters give their Google OAuth2/Gaxios clients a fetch implementation built on `SocialAbstract.fetchRaw()` (same dispatcher, but non-2xx responses go back to the SDK).
 
 ### Security posture
 
@@ -115,7 +119,7 @@ An `OrgProviderConfiguration` can opt into routing **all outbound posting reques
 - The destination URL is re-checked with `isSafePublicHttpsUrl` before dispatch.
 - Dispatchers are keyed by `(org, provider, region, creds-fingerprint)` and invalidated on any VPN config change.
 
-Only **SOCKS5 / HTTP-CONNECT** providers route per-request. WireGuard/OpenVPN tunnels are out of scope. Providers that bypass `SocialAbstract.fetch()` with raw `fetch` or `axios` (e.g. parts of Medium, LinkedIn auth, Bluesky) are not currently proxied.
+Only **SOCKS5 / HTTP-CONNECT** providers route per-request. WireGuard/OpenVPN tunnels are out of scope. Calls that bypass the `SocialAbstract` transport with raw `fetch`, `axios` or `safeFetch` are not proxied.
 
 ## Controllers and routes
 
@@ -138,6 +142,8 @@ Key routes:
 | `POST` | `/integrations/:id/time` | Set posting schedule for a channel |
 | `POST` | `/integrations/enable` / `/disable` / `DELETE /` | Toggle or remove a channel |
 
+Channel rows from `GET /integrations/list` and catalog entries from `GET /integrations/` carry `providerName`, the platform display name from `IntegrationManager.getSocialProviderName` (the first non-blank line of the provider's `name`, so qualifier lines like Instagram's `(Standalone)` are dropped, falling back to `Unavailable platform`); the channel-facing UI uses it as the platform label. `identifier` stays the key for filtering and OAuth flows.
+
 Tool dispatch is whitelisted: only methods decorated with `@Tool` plus the special `mention` helper can be invoked through `/integrations/function`.
 
 ## Caching
@@ -153,4 +159,4 @@ Tool dispatch is whitelisted: only methods decorated with `@Tool` plus the speci
 - [Public API](./public-api.md)
 - [Operations: configuration](../operations-guide/configuration.md)
 
-> Verified against v1.6.0
+> Verified against v2.0.0

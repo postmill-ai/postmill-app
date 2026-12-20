@@ -4,6 +4,7 @@ import type {
   DesignerOutput,
   VideoOutput,
 } from './designer.store';
+import { MAX_SIMPLE_UPLOAD_BYTES } from './export-format';
 
 /**
  * Client-side pixel buffers for `raster` elements.
@@ -302,9 +303,6 @@ export const reconcileBuffersWithDoc = (doc: DesignerDoc): void => {
   }
 };
 
-/** Upload endpoint switch — mirrors export-dialog's uploadBlob. */
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
 export interface CommitResult {
   src: string;
   fileId?: string;
@@ -328,7 +326,7 @@ export const commitCanvas = async (
   formData.append('file', blob, `paint-${id}.png`);
   formData.append('internal', 'design-asset');
   const endpoint =
-    blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
+    blob.size > MAX_SIMPLE_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
 
   const res = await fetchFn(endpoint, { method: 'POST', body: formData });
   if (!res.ok) return null;
@@ -346,6 +344,28 @@ export const commitBuffer = async (
 ): Promise<CommitResult | null> => {
   const canvas = buffers.get(id);
   return canvas ? commitCanvas(canvas, id, fetchFn) : null;
+};
+
+/**
+ * Delete an uploaded commit the document never adopted.
+ *
+ * Async paint and rebake writes can be refused after the upload has already
+ * stored an internal design-asset File row. Leaving it behind strands storage
+ * with no reference from the document; callers reconcile their buffers and
+ * discard the upload, and disclose its retention if this cleanup fails.
+ */
+export const discardCommit = async (
+  result: CommitResult | null,
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>
+): Promise<boolean> => {
+  if (!result) return true;
+  if (!result.fileId) return false;
+  try {
+    const res = await fetchFn(`/files/${result.fileId}`, { method: 'DELETE' });
+    return !!res?.ok;
+  } catch {
+    return false;
+  }
 };
 
 /** A blank raster element sized to the current output. */

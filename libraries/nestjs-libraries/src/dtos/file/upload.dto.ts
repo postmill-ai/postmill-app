@@ -1,6 +1,6 @@
 import { IsDefined, IsString, Validate } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
-import { ValidUrlExtension } from '@postmill-ai/helpers/utils/valid.url.path';
+import { ValidUrlImportExtension } from '@postmill-ai/helpers/utils/valid.url.path';
 import { IsSafeWebhookUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 
 export class UploadDto {
@@ -11,7 +11,7 @@ export class UploadDto {
   })
   @IsString()
   @IsDefined()
-  @Validate(ValidUrlExtension)
+  @Validate(ValidUrlImportExtension)
   @IsSafeWebhookUrl({
     message:
       'URL must be a public HTTPS URL and cannot point to internal network addresses',

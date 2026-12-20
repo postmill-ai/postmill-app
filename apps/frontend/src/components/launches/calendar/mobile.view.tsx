@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useCalendar } from './context';
 import { CalendarItem } from './card';
+import { CalendarCardModel, groupCalendarPosts } from './model';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
-import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { formatDisplayDateTime } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { usePostActions } from './helpers';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -20,15 +21,27 @@ const DAYS_PER_PAGE = 7;
 export const MobileView = () => {
   const t = useT();
   const user = useUser();
-  const { integrations, loading, posts, listState } = useCalendar();
+  const {
+    integrations,
+    platformNames,
+    campaigns,
+    loading,
+    posts,
+    listState,
+    timezone,
+  } = useCalendar();
   const {
     editPost,
+    editTags,
     deletePost,
+    deletePostFromPlatforms,
     copyDebugJson,
     openStatistics,
     openMissingRelease,
     openPostDetail,
     changeColor,
+    retryPost,
+    reconnectChannel,
     postAnalyticsDrawer,
   } = usePostActions();
 
@@ -48,7 +61,7 @@ export const MobileView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     posts.forEach((post) => {
-      const dateKey = newDayjs(post.publishDate).format('YYYY-MM-DD');
+      const dateKey = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       (groups[dateKey] = groups[dateKey] || []).push(post);
     });
     return Object.entries(groups)
@@ -57,13 +70,15 @@ export const MobileView = () => {
         ([dateKey, list]) =>
           [
             dateKey,
-            [...list].sort(
-              (p1, p2) =>
-                +new Date(p1.publishDate) - +new Date(p2.publishDate)
+            groupCalendarPosts(
+              [...list].sort(
+                (p1, p2) =>
+                  +new Date(p1.publishDate) - +new Date(p2.publishDate)
+              )
             ),
-          ] as [string, any[]]
+          ] as [string, CalendarCardModel[]]
       );
-  }, [posts]);
+  }, [posts, timezone]);
 
   // Same 7-day pagination as ListView so a busy month window stays bounded (each
   // card mounts a useDrag + an observer target). `current` = index of the card the
@@ -97,10 +112,15 @@ export const MobileView = () => {
 
   // Flatten the current page to a card list, marking the first card of each day.
   const flat = useMemo(() => {
-    const out: { post: any; dateKey: string; isFirstOfDay: boolean }[] = [];
+    const out: {
+      post: any;
+      card: CalendarCardModel;
+      dateKey: string;
+      isFirstOfDay: boolean;
+    }[] = [];
     pageGroups.forEach(([dateKey, list]) => {
-      list.forEach((post, i) =>
-        out.push({ post, dateKey, isFirstOfDay: i === 0 })
+      list.forEach((card, i) =>
+        out.push({ post: card.post, card, dateKey, isFirstOfDay: i === 0 })
       );
     });
     return out;
@@ -135,10 +155,11 @@ export const MobileView = () => {
   }, [flat]);
 
   const labelPost = flat[Math.min(current, Math.max(0, flat.length - 1))]?.post;
-  const labelText = labelPost
-    ? newDayjs(labelPost.publishDate)
-        .local()
-        .format(isUSCitizen() ? 'ddd, MMM D · hh:mm A' : 'ddd, D MMM · HH:mm')
+  const labelDate = labelPost
+    ? newDayjs(labelPost.publishDate, timezone).local()
+    : null;
+  const labelText = labelDate
+    ? `${labelDate.format('ddd')}, ${formatDisplayDateTime(labelDate)}`
     : '';
 
   return (
@@ -168,8 +189,8 @@ export const MobileView = () => {
               {emptyMessage}
             </div>
           ) : (
-            flat.map(({ post, isFirstOfDay }, index) => (
-              <React.Fragment key={post.id}>
+            flat.map(({ post, card, isFirstOfDay }, index) => (
+              <React.Fragment key={card.key}>
                 {/* Muted, non-sticky day boundary — a thin hairline (NOT a header);
                     the authoritative date lives in the floating label above. */}
                 {isFirstOfDay && index > 0 && (
@@ -181,11 +202,12 @@ export const MobileView = () => {
                   <CalendarItem
                     display="day"
                     isBeforeNow={false}
-                    date={newDayjs(post.publishDate)}
+                    date={newDayjs(post.publishDate, timezone)}
                     state={post.state}
                     statistics={openStatistics(post.id)}
                     missingRelease={openMissingRelease(post.id)}
                     editPost={editPost(post, false)}
+                    editTags={editTags(post)}
                     duplicatePost={editPost(post, true)}
                     copyDebugJson={
                       user?.isSuperAdmin ? copyDebugJson(post) : undefined
@@ -193,8 +215,18 @@ export const MobileView = () => {
                     openPostDetail={openPostDetail(post)}
                     changeColor={changeColor(post)}
                     post={post}
+                    card={card}
+                    campaignName={
+                      campaigns.find(
+                        (campaign) => campaign.id === post.campaignId
+                      )?.name
+                    }
+                    platformNames={platformNames}
                     integrations={integrations}
                     deletePost={deletePost(post)}
+                    deletePostFromPlatforms={deletePostFromPlatforms(post)}
+                    retryPost={() => retryPost(post.id)}
+                    reconnectChannel={() => reconnectChannel(post.integration)}
                     showTime={true}
                   />
                 </div>
@@ -207,19 +239,28 @@ export const MobileView = () => {
       {totalPages > 1 && (
         <div className="shrink-0 flex items-center justify-center gap-[10px] select-none text-textColor pt-[2px]">
           <div className="border h-[36px] border-newTableBorder bg-newTableBorder gap-px flex items-center rounded-[8px] overflow-hidden">
-            <div
+            <button
+              type="button"
+              aria-label={t('previous_page', 'Previous page')}
               onClick={() => {
-                setPage((p) => Math.max(0, p - 1));
+                setPage(Math.max(0, safePage - 1));
                 setCurrent(0);
               }}
+              disabled={safePage === 0}
               className={clsx(
-                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center',
+                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',
                 safePage > 0
                   ? 'cursor-pointer text-textColor hover:text-textItemFocused hover:bg-boxFocused'
                   : 'opacity-40 cursor-not-allowed text-textColor'
               )}
             >
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+              <svg
+                aria-hidden="true"
+                width="8"
+                height="12"
+                viewBox="0 0 8 12"
+                fill="none"
+              >
                 <path
                   d="M6.5 11L1.5 6L6.5 1"
                   stroke="currentColor"
@@ -228,26 +269,35 @@ export const MobileView = () => {
                   strokeLinejoin="round"
                 />
               </svg>
-            </div>
+            </button>
             <div className="min-w-[130px] text-center bg-newBgColorInner h-full flex items-center justify-center text-[13px] px-[9px]">
               {t('page_of', 'Page {{page}} of {{total}}', {
                 page: String(safePage + 1),
                 total: String(totalPages),
               })}
             </div>
-            <div
+            <button
+              type="button"
+              aria-label={t('next_page', 'Next page')}
               onClick={() => {
-                setPage((p) => Math.min(totalPages - 1, p + 1));
+                setPage(Math.min(totalPages - 1, safePage + 1));
                 setCurrent(0);
               }}
+              disabled={safePage >= totalPages - 1}
               className={clsx(
-                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center',
+                'rtl:rotate-180 px-[10px] bg-newBgColorInner h-full flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60',
                 safePage < totalPages - 1
                   ? 'cursor-pointer text-textColor hover:text-textItemFocused hover:bg-boxFocused'
                   : 'opacity-40 cursor-not-allowed text-textColor'
               )}
             >
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+              <svg
+                aria-hidden="true"
+                width="8"
+                height="12"
+                viewBox="0 0 8 12"
+                fill="none"
+              >
                 <path
                   d="M1.5 11L6.5 6L1.5 1"
                   stroke="currentColor"
@@ -256,7 +306,7 @@ export const MobileView = () => {
                   strokeLinejoin="round"
                 />
               </svg>
-            </div>
+            </button>
           </div>
         </div>
       )}

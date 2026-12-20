@@ -5,11 +5,11 @@ import { useParams } from 'next/navigation';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 interface MemberProfileData {
   id: string;
-  name: string;
+  name: string | null;
   bio: string | null;
   avatarUrl: string | null;
   role: string | null;
@@ -46,7 +46,8 @@ export const MemberProfile: FC = () => {
     return <div className="p-[24px] text-center text-newTableText">{t('loading', 'Loading')}</div>;
   }
 
-  const initials = (data.name || '?').charAt(0).toUpperCase();
+  const displayName = data.name || t('team_member_fallback', 'Team member');
+  const initials = displayName.charAt(0).toUpperCase();
 
   return (
     <div className="p-[24px]">
@@ -56,7 +57,7 @@ export const MemberProfile: FC = () => {
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={data.avatarUrl}
-              alt={data.name}
+              alt={displayName}
               className="w-[72px] h-[72px] rounded-full object-cover border border-newTableBorder"
             />
           ) : (
@@ -65,7 +66,7 @@ export const MemberProfile: FC = () => {
             </div>
           )}
           <div className="flex flex-col gap-[4px] min-w-0">
-            <h1 className="text-[22px] font-semibold text-textColor truncate">{data.name}</h1>
+            <h1 className="text-[22px] font-semibold text-textColor truncate">{displayName}</h1>
             <div className="flex flex-wrap items-center gap-[8px] mt-[4px]">
               {data.role && (
                 <span className="px-[8px] py-[2px] rounded-full bg-btnPrimary/15 text-btnPrimaryAccent text-[11px] capitalize">
@@ -73,7 +74,7 @@ export const MemberProfile: FC = () => {
                 </span>
               )}
               <span className="text-[12px] text-newTableText">
-                {t('member_since', 'Member since')} {dayjs(data.joinedAt).format(t('member_since_date_format', 'MMM D, YYYY'))}
+                {t('member_since', 'Member since')} {formatDateForLanguage(data.joinedAt, t('member_since_date_format', 'MMM D, YYYY'))}
               </span>
             </div>
           </div>

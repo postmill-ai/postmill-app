@@ -32,6 +32,18 @@ export class PgVectorStoreAdapter implements VectorStoreAdapter {
     return this._aiRagRepository.vectorSearch(organizationId, queryVector, limit);
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const { pgvectorAvailable } = await this._ensureTable();
+    // Without the side table there is nowhere to store vectors, so an absent
+    // vector is not a reason to re-index on every backfill.
+    if (!pgvectorAvailable) return true;
+    return this._aiRagRepository.sourceHasVectors(organizationId, sourceType, sourceId);
+  }
+
   async upsertBatch(
     organizationId: string,
     points: Array<{ id: string; vector: number[]; text: string; sourceType: string; sourceId: string }>,
@@ -39,11 +51,20 @@ export class PgVectorStoreAdapter implements VectorStoreAdapter {
     const { pgvectorAvailable, dimension } = await this._ensureTable();
     if (!pgvectorAvailable) return;
 
+    const sourceType = points[0]?.sourceType || 'unknown';
+    const sourceId = points[0]?.sourceId || 'unknown';
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      sourceId,
+    );
+
     await this._aiRagRepository.replaceSourceChunks({
       organizationId,
-      sourceType: points[0]?.sourceType || 'unknown',
-      sourceId: points[0]?.sourceId || 'unknown',
+      sourceType,
+      sourceId,
       contentHash: '',
+      indexVersion,
       chunks: points.map((p) => p.text),
       embeddings: points.map((p) => p.vector),
       pgvectorAvailable,

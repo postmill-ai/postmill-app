@@ -1,11 +1,12 @@
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, SocialAbstract } from '@postmill-ai/provider-kernel';
 import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   PostDetails,
   PostResponse,
   SocialProvider,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -253,6 +254,26 @@ export class ListmonkProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
+  private listmonkWriteError(status: number, body: any, action: string): Error {
+    const detail =
+      typeof body?.message === 'string'
+        ? body.message
+        : typeof body?.error === 'string'
+          ? body.error
+          : '';
+    const message = detail ? `${action}: ${detail}` : action;
+    if (status === 429 || status >= 500) {
+      return new SocialRateLimitError(this.identifier, status, message);
+    }
+    return new BadBody(
+      this.identifier,
+      JSON.stringify(body ?? {}),
+      '{}',
+      message,
+      status || undefined
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -312,45 +333,77 @@ export class ListmonkProvider extends SocialAbstract implements SocialProvider {
   </div>
 `;
 
-    const {
-      data: { uuid: postId, id: campaignId },
-    } = await (
-      await safeFetch(body.url + '/api/campaigns', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Basic ${auth}`,
-        },
-        body: JSON.stringify({
-          name: slugify(postDetails[0].settings.subject, {
-            lower: true,
-            strict: true,
-            trim: true,
-          }),
-          type: 'regular',
-          content_type: 'html',
-          subject: postDetails[0].settings.subject,
-          lists: [+postDetails[0].settings.list],
-          body: sendBody,
-          ...(+postDetails?.[0]?.settings?.template
-            ? { template_id: +postDetails[0].settings.template }
-            : {}),
-        }),
-      })
-    ).json();
-
-    await safeFetch(body.url + `/api/campaigns/${campaignId}/status`, {
-      method: 'PUT',
+    const createdResponse = await safeFetch(body.url + '/api/campaigns', {
+      method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Basic ${auth}`,
       },
       body: JSON.stringify({
-        status: 'running',
+        name: slugify(postDetails[0].settings.subject, {
+          lower: true,
+          strict: true,
+          trim: true,
+        }),
+        type: 'regular',
+        content_type: 'html',
+        subject: postDetails[0].settings.subject,
+        lists: [+postDetails[0].settings.list],
+        body: sendBody,
+        ...(+postDetails?.[0]?.settings?.template
+          ? { template_id: +postDetails[0].settings.template }
+          : {}),
       }),
     });
+    const created = await createdResponse.json().catch(() => null);
+    if (
+      createdResponse.ok === false ||
+      createdResponse.status >= 300 ||
+      !created?.data?.id
+    ) {
+      // Nothing was created yet, so a transient failure may be retried safely.
+      throw this.listmonkWriteError(
+        createdResponse.status,
+        created,
+        'Listmonk did not create the campaign'
+      );
+    }
+    const {
+      data: { uuid: postId, id: campaignId },
+    } = created;
+
+    // The campaign exists after the POST above. Starting it is a second write,
+    // so a failure here must stay non-retriable: a retry would create another
+    // campaign instead of starting this one.
+    await this.fetchAfterWrite(
+      async () => {
+        const started = await safeFetch(
+          body.url + `/api/campaigns/${campaignId}/status`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Basic ${auth}`,
+            },
+            body: JSON.stringify({
+              status: 'running',
+            }),
+          }
+        );
+        if (started.ok === false || started.status >= 300) {
+          const failed = await started.json().catch(() => null);
+          throw this.listmonkWriteError(
+            started.status,
+            failed,
+            'Your campaign was created but could not be started. Start it from Listmonk'
+          );
+        }
+        return started;
+      },
+      'Your campaign was created but could not be started. Start it from Listmonk.'
+    );
 
     return [
       {

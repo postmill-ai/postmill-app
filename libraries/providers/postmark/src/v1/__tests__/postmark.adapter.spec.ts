@@ -6,7 +6,17 @@ vi.mock('postmark', () => ({
   ServerClient: vi.fn(),
 }));
 
+// Wrap the real builtin so the comparison path can be asserted without changing behavior.
+vi.mock('crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('crypto')>();
+  return {
+    ...actual,
+    timingSafeEqual: vi.fn(actual.timingSafeEqual),
+  };
+});
+
 import { ServerClient } from 'postmark';
+import { timingSafeEqual } from 'crypto';
 import { PostmarkAdapter } from '../email.adapter';
 
 describe('PostmarkAdapter', () => {
@@ -189,15 +199,48 @@ describe('PostmarkAdapter', () => {
     expect(result).toBe(false);
   });
 
+  it('rejects a wrong secret of equal length', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'shared-secret-124',
+    });
+
+    expect(result).toBe(false);
+  });
+
+  it('compares the secret through crypto.timingSafeEqual', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'shared-secret-123',
+    });
+
+    expect(result).toBe(true);
+    expect(vi.mocked(timingSafeEqual)).toHaveBeenCalled();
+  });
+
+  it('rejects a length-mismatched secret without skipping the constant-time compare', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'short',
+    });
+
+    expect(result).toBe(false);
+    expect(vi.mocked(timingSafeEqual)).toHaveBeenCalled();
+  });
+
   // --- parseWebhook ---
 
-  it('maps Delivery RecordType to delivered', () => {
+  it('maps Delivery RecordType to delivered and uses DeliveredAt', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
         RecordType: 'Delivery',
         MessageID: 'msg-abc',
         Recipient: 'user@example.com',
-        ReceivedAt: '2024-01-15T10:30:00Z',
+        DeliveredAt: '2024-01-15T10:30:00Z',
+        ReceivedAt: '2024-01-15T10:31:00Z',
       }),
     );
 
@@ -212,18 +255,68 @@ describe('PostmarkAdapter', () => {
     ]);
   });
 
-  it('maps Bounce RecordType to bounced', () => {
+  it('falls back to ReceivedAt when a Delivery payload has no DeliveredAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'Delivery',
+        MessageID: 'msg-abc',
+        Recipient: 'user@example.com',
+        ReceivedAt: '2024-01-15T10:31:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events[0].occurredAt).toEqual(new Date('2024-01-15T10:31:00Z'));
+  });
+
+  it.each(['HardBounce', 'BadEmailAddress'])(
+    'maps a %s Bounce RecordType to bounced',
+    (bounceType) => {
+      const rawBody = Buffer.from(
+        JSON.stringify({
+          RecordType: 'Bounce',
+          Type: bounceType,
+          MessageID: 'msg-bad',
+          Recipient: 'bad@example.com',
+          ReceivedAt: '2024-01-15T10:00:00Z',
+        }),
+      );
+
+      const events = adapter.parseWebhook!(rawBody, {});
+      expect(events[0].status).toBe('bounced');
+    },
+  );
+
+  it.each(['SoftBounce', 'Transient', 'Blocked'])(
+    'ignores a %s Bounce RecordType',
+    (bounceType) => {
+      const rawBody = Buffer.from(
+        JSON.stringify({
+          RecordType: 'Bounce',
+          Type: bounceType,
+          MessageID: 'msg-soft',
+          Recipient: 'temporary@example.com',
+          ReceivedAt: '2024-01-15T10:00:00Z',
+        }),
+      );
+
+      const events = adapter.parseWebhook!(rawBody, {});
+      expect(events).toEqual([]);
+    },
+  );
+
+  it('ignores a Bounce RecordType without a type', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
         RecordType: 'Bounce',
-        MessageID: 'msg-bad',
-        Recipient: 'bad@example.com',
+        MessageID: 'msg-unknown',
+        Recipient: 'unknown@example.com',
         ReceivedAt: '2024-01-15T10:00:00Z',
       }),
     );
 
     const events = adapter.parseWebhook!(rawBody, {});
-    expect(events[0].status).toBe('bounced');
+    expect(events).toEqual([]);
   });
 
   it('maps SpamComplaint RecordType to complained', () => {
@@ -270,7 +363,7 @@ describe('PostmarkAdapter', () => {
   it('uses OccurredAt when ReceivedAt is missing', () => {
     const rawBody = Buffer.from(
       JSON.stringify({
-        RecordType: 'Delivery',
+        RecordType: 'Open',
         MessageID: 'msg-1',
         Recipient: 'user@example.com',
         OccurredAt: '2024-01-15T13:00:00Z',
@@ -279,6 +372,49 @@ describe('PostmarkAdapter', () => {
 
     const events = adapter.parseWebhook!(rawBody, {});
     expect(events[0].occurredAt).toEqual(new Date('2024-01-15T13:00:00Z'));
+  });
+
+  it('reads the bounce recipient and time from Email/BouncedAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'Bounce',
+        Type: 'HardBounce',
+        MessageID: 'msg-bad',
+        Email: 'bad@example.com',
+        BouncedAt: '2024-01-15T10:00:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-bad',
+        recipient: 'bad@example.com',
+        status: 'bounced',
+        occurredAt: new Date('2024-01-15T10:00:00Z'),
+      },
+    ]);
+  });
+
+  it('reads the complaint recipient and time from Email/BouncedAt', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        RecordType: 'SpamComplaint',
+        MessageID: 'msg-spam',
+        Email: 'spam@example.com',
+        BouncedAt: '2024-01-15T10:05:00Z',
+      }),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-spam',
+        recipient: 'spam@example.com',
+        status: 'complained',
+        occurredAt: new Date('2024-01-15T10:05:00Z'),
+      },
+    ]);
   });
 
   it('returns empty array for unknown RecordType', () => {

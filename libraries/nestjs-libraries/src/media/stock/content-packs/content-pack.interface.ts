@@ -8,5 +8,6 @@
 export type {
   ContentPackCapability as ContentPack,
   ContentPackCapabilityName as ContentPackCapability,
+  ContentPackDownload,
 } from '@postmill-ai/provider-kernel';
 export { ContentPackDailyCapError } from '@postmill-ai/provider-kernel';

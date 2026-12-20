@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type DesignerElement } from './designer.store';
-import { aiImageToImage, aiInpaint, aiRemoveBackground, aiUpscale, applyAiRemoveBackground } from './ai-image-actions';
+import { aiImageToImage, aiInpaint, aiRemoveBackground, aiUpscale, applyAiRemoveBackground, readErrorMessage } from './ai-image-actions';
+import { DEFAULT_STICKER_SETTINGS } from './sticker-preset';
 
 const setup = () => {
   const store = createDesignerStore();
@@ -177,6 +178,34 @@ describe('AI background removal review', () => {
     }));
   });
 
+  it('applies removal and sticker styling as one editable history step', async () => {
+    const store = setup();
+    const candidate = await candidateFor(store);
+    const historyLength = store.getState().history.length;
+
+    await expect(applyAiRemoveBackground({
+      store,
+      candidate: candidate!,
+      output: { width: 1080, height: 1080 },
+      fetch: vi.fn(),
+      createMask: async () => ({ src: '/mask.png', fileId: 'mask-file' }),
+      sticker: DEFAULT_STICKER_SETTINGS,
+    })).resolves.toBe(true);
+
+    expect(element(store)).toMatchObject({
+      src: '/before.png',
+      originalFileId: 'before-file',
+      maskSrc: '/mask.png',
+      maskFileId: 'mask-file',
+      styles: [{ type: 'stroke', color: '#FFFFFF', size: 12, position: 'outside' }],
+    });
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('turn_into_sticker');
+
+    store.getState().undo();
+    expect(element(store)).toEqual(candidate.before);
+  });
+
   it('applies the flattened cutout when mask preparation fails', async () => {
     const store = setup();
     const candidate = await candidateFor(store);
@@ -273,5 +302,35 @@ describe('direct image AI actions', () => {
     await expect(aiImageToImage({ store, elementId: 'page-2-image', fetch }, 'watercolor')).resolves.toBe(true);
     expect((store.getState().doc.outputs[0] as any).pages[0].children[0].src).toBe('/page-2-result.png');
     expect(store.getState().history).toHaveLength(depth + 1);
+  });
+});
+
+describe('Designer AI error messages', () => {
+  const response = (body: unknown, status: number) =>
+    ({ status, json: () => Promise.resolve(body) }) as unknown as Response;
+
+  it('maps the framework throttler body to the localized rate-limit notice', async () => {
+    const message = await readErrorMessage(
+      response({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }, 429),
+      'Background removal failed'
+    );
+
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toMatch(/too many requests/i);
+  });
+
+  it('maps the bare framework reason on a 429', async () => {
+    await expect(
+      readErrorMessage(response({ statusCode: 429, message: 'Too Many Requests' }, 429), 'fallback')
+    ).resolves.toMatch(/too many requests/i);
+  });
+
+  it('keeps a specific 429 reason instead of the generic notice', async () => {
+    await expect(
+      readErrorMessage(
+        response({ statusCode: 429, message: 'Image provider is rate limited' }, 429),
+        'fallback'
+      )
+    ).resolves.toBe('Image provider is rate limited');
   });
 });

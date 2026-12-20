@@ -423,6 +423,9 @@ export const VIDEO_CLIP_LOCAL_KEYS = new Set([
   // Same rule as keyframes: reveal state is timing-anchored animation, not
   // content — a variant keeps its own.
   'textReveal',
+  // A split continuation's elapsed caption time is timing-anchored too: copying
+  // it to a linked variant would shift that variant's captions.
+  'wordsOffsetMs',
   'beats',
 ]);
 
@@ -495,7 +498,9 @@ export const applyLinkedVideoClip = (
     ) as Partial<VideoClip>;
 
     let changed = false;
-    const tracks = out.tracks.map((t) => ({
+    // A locked track protects its clips from linked propagation too — only the
+    // unlocked tracks of another format are allowed to mirror the edit.
+    const tracks = out.tracks.map((t) => t.locked ? t : ({
       ...t,
       clips: t.clips.map((c) => {
         if (c.originId && c.originId === originId) {

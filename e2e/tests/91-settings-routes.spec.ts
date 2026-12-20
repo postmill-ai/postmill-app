@@ -5,12 +5,13 @@ import { test, expect, Page } from '@playwright/test';
 // session (playwright.media.config.ts shares e2e/.auth/state.json). Run:
 //   npx playwright test -c playwright.media.config.ts -g "Settings routes"
 
+// Every static settings route in the app router (dynamic [id] routes need a fixture).
 const SETTINGS_ROUTES = [
-  'channels', 'team', 'broadcast', 'shortlinks', 'vpn',
-  'ai/llm-providers', 'ai/model-defaults', 'ai/brands', 'ai/prompt-templates', 'ai/prompt-library',
-  'content/ai-media', 'content/media-defaults', 'content/content-packs', 'content/sets', 'content/signatures',
-  'storage/providers', 'storage/audit', 'storage/usage',
-  'webhooks', 'autopost', 'developers', 'approved-apps',
+  'subscription', 'team', 'data', 'broadcast', 'channels', 'templates', 'templates/callback',
+  'comms', 'ai', 'ai/llm-providers', 'ai/model-defaults', 'ai/brands', 'ai/prompt-templates',
+  'ai/prompt-library', 'shortlinks', 'vpn', 'content', 'content/ai-media', 'content/media-defaults',
+  'content/content-packs', 'content/sets', 'content/signatures', 'storage', 'storage/providers',
+  'storage/audit', 'storage/usage', 'webhooks', 'autopost', 'developers', 'approved-apps',
 ];
 
 const IGNORE_CONSOLE = [/Download the React DevTools/i, /\[Fast Refresh\]/i, /Sentry/i, /401/i, /favicon/i, /ResizeObserver/i];

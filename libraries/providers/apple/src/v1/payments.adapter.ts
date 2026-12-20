@@ -275,20 +275,22 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
     }
 
     // The signed transaction proves the purchase; the subscription-status API is
-    // authoritative for the current state and carries the renewal info. No
-    // matching status item ⇒ fail closed (a stale or foreign transaction must
+    // authoritative for the current state. Use its signed transaction — not the
+    // caller-supplied one — for the entitlement fields: replaying an older valid
+    // receipt must not restore a tier/period/expiry the store has since changed.
+    // No matching status item ⇒ fail closed (a stale or foreign transaction must
     // not activate anything).
     const client = this._client(this._envOf(transaction.environment));
     const statuses = await client.getAllSubscriptionStatuses(transaction.originalTransactionId);
     let status: PaymentsSubscriptionStatus | null = null;
-    let renewal: JWSRenewalInfoDecodedPayload | undefined;
+    let currentJws: string | undefined;
+    let renewalJws: string | undefined;
     for (const group of statuses.data || []) {
       for (const item of group.lastTransactions || []) {
         if (item.originalTransactionId !== transaction.originalTransactionId) continue;
         status = this._toStatus(item.status);
-        if (item.signedRenewalInfo) {
-          renewal = await this._verifyStrict((v) => v.verifyAndDecodeRenewalInfo(item.signedRenewalInfo!));
-        }
+        currentJws = item.signedTransactionInfo;
+        renewalJws = item.signedRenewalInfo;
       }
     }
     if (status === null) {
@@ -297,9 +299,38 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       );
     }
     if (status === 'canceled') {
-      return [{ type: 'subscription.canceled', customerRef: transaction.originalTransactionId, orgIdHint: input.orgId }];
+      return [
+        {
+          type: 'subscription.canceled',
+          customerRef: transaction.originalTransactionId,
+          providerSubscriptionRef: transaction.originalTransactionId,
+          orgIdHint: input.orgId,
+        },
+      ];
     }
-    const state = this._toState(transaction, renewal, status);
+    if (!currentJws) {
+      throw new PaymentsWebhookVerificationError(
+        'App Store reports no current signed transaction for this subscription',
+      );
+    }
+    const currentTransaction = await this._verifyStrict((v) => v.verifyAndDecodeTransaction(currentJws!));
+    if (
+      currentTransaction.originalTransactionId !== transaction.originalTransactionId ||
+      (currentTransaction.bundleId && currentTransaction.bundleId !== this._bundleId)
+    ) {
+      throw new PaymentsWebhookVerificationError(
+        'App Store reported a current transaction for another subscription or app',
+      );
+    }
+    if (!this._sandboxAllowedFor(input.orgId, currentTransaction.environment)) {
+      throw new PaymentsWebhookVerificationError(
+        'Apple sandbox purchases are not accepted for this organization',
+      );
+    }
+    const renewal: JWSRenewalInfoDecodedPayload | undefined = renewalJws
+      ? await this._verifyStrict((v) => v.verifyAndDecodeRenewalInfo(renewalJws!))
+      : undefined;
+    const state = this._toState(currentTransaction, renewal, status);
     if (!state) {
       return [];
     }
@@ -339,10 +370,14 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       return null;
     }
     const expiresAt = transaction.expiresDate ? new Date(transaction.expiresDate) : null;
+    const renewalAt = renewal?.renewalDate ? new Date(renewal.renewalDate) : expiresAt;
     const autoRenewOff = renewal?.autoRenewStatus === 0;
     const pending = renewal?.autoRenewProductId
       ? parseStoreProductId(this._prefix, renewal.autoRenewProductId)
       : null;
+    const isTrialing =
+      transaction.offerDiscountType === 'FREE_TRIAL' ||
+      (transaction.offerType === 1 && !transaction.offerDiscountType);
     return {
       tier: plan.tier,
       period: plan.period,
@@ -351,12 +386,16 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       providerSubscriptionRef: transaction.originalTransactionId,
       // An introductory offer is a trial only when it is free; older payloads
       // carry offerType without offerDiscountType.
-      isTrialing:
-        transaction.offerDiscountType === 'FREE_TRIAL' ||
-        (transaction.offerType === 1 && !transaction.offerDiscountType),
+      isTrialing,
       cancelAt: autoRenewOff ? expiresAt : null,
       pendingTier: pending && pending.tier !== plan.tier ? pending.tier : null,
       expiresAt,
+      trialEndsAt: isTrialing ? renewalAt : null,
+      currentPeriodEnd: renewalAt,
+      ...(typeof renewal?.renewalPrice === 'number'
+        ? { upcomingAmountCents: Math.round(renewal.renewalPrice / 10) }
+        : {}),
+      ...(renewal?.currency ? { upcomingCurrency: renewal.currency.toLowerCase() } : {}),
     };
   }
 
@@ -419,6 +458,9 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       ...(transaction.appAccountToken ? { orgIdHint: transaction.appAccountToken } : {}),
     };
     const byRef = { customerRef };
+    // A cancel carries the ref it tears down; a delayed one for a replaced
+    // subscription must not tear down the live row.
+    const cancelRefs = { customerRef, providerSubscriptionRef: customerRef };
     const status = this._toStatus(data.status);
     const state = this._toState(transaction, renewal, status === 'canceled' ? 'active' : status);
     const activated = (): NormalizedPaymentEvent[] =>
@@ -429,8 +471,20 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
     switch (n.notificationType) {
       case 'SUBSCRIBED':
         return activated();
-      case 'DID_RENEW':
-        return [
+      case 'DID_RENEW': {
+        // Notifications are historical snapshots: Apple can replay an older
+        // DID_RENEW after a newer DID_FAIL_TO_RENEW opened a grace window. The
+        // signed renewal still says `active`, so never clear grace (or emit an
+        // active update) from the payload alone. Prefer the live subscription
+        // status; when the lookup returns no state (`null`), the signed
+        // transaction expiry is the fallback — an expired renewal is not a
+        // recovery.
+        const live = await this.fetchSubscriptionState({ customerRef });
+        const renewed = live
+          ? live.status === 'active' || live.status === 'trialing'
+          : transaction.expiresDate != null && transaction.expiresDate > Date.now();
+        const renewedState = live ?? (state ? { ...state, status: 'active' as const } : null);
+        const events: NormalizedPaymentEvent[] = [
           {
             type: 'payment.succeeded',
             ...byRef,
@@ -440,10 +494,14 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
             currency: (transaction.currency || 'USD').toLowerCase(),
             isAddon: false,
             providerSubscriptionRef: customerRef,
-            subscriptionStatus: 'active',
+            subscriptionStatus: live?.status ?? (renewed ? 'active' : 'past_due'),
           },
-          ...updated({ status: 'active' }),
         ];
+        if (renewed && renewedState) {
+          events.push({ type: 'subscription.updated', ...byRef, state: renewedState });
+        }
+        return events;
+      }
       case 'DID_CHANGE_RENEWAL_PREF':
       case 'DID_CHANGE_RENEWAL_STATUS':
       case 'RENEWAL_EXTENDED':
@@ -455,11 +513,11 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
       case 'GRACE_PERIOD_EXPIRED':
       case 'EXPIRED':
       case 'REVOKE':
-        return [{ type: 'subscription.canceled', ...byRef }];
+        return [{ type: 'subscription.canceled', ...cancelRefs }];
       case 'REFUND':
         // A refunded renewal on a still-active subscription keeps the entitlement;
         // only a refund that ends it (status expired/revoked) tears down.
-        return status === 'canceled' ? [{ type: 'subscription.canceled', ...byRef }] : updated();
+        return status === 'canceled' ? [{ type: 'subscription.canceled', ...cancelRefs }] : updated();
       case 'REFUND_REVERSED':
         return activated();
       default:
@@ -471,6 +529,7 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
   async fetchSubscriptionState(input: {
     customerRef: string;
   }): Promise<NormalizedSubscriptionState | null> {
+    let lookupError: unknown;
     for (const env of this._environments()) {
       try {
         const statuses = await this._client(env).getAllSubscriptionStatuses(input.customerRef);
@@ -484,9 +543,15 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
             return this._toState(transaction, renewal, this._toStatus(item.status));
           }
         }
-      } catch {
-        // try the next environment
+      } catch (err) {
+        // A lookup/verification outage is not "no such subscription": try the
+        // next environment, but never report null (a successful skip) when every
+        // environment failed — the orchestrator must see the error and retry.
+        lookupError = err;
       }
+    }
+    if (lookupError) {
+      throw lookupError;
     }
     return null;
   }

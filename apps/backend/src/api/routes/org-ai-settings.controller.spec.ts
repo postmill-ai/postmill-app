@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { OrgAiSettingsController } from './org-ai-settings.controller';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 
@@ -109,12 +110,41 @@ describe('OrgAiSettingsController — provider config + cache invalidation', () 
     expect(mockOrgAiSetActive).toHaveBeenCalledWith('org-1', 'openai', undefined);
   });
 
+  it('setActive propagates NotFoundException for an unconfigured provider', async () => {
+    mockOrgAiSetActive.mockRejectedValue(
+      new NotFoundException('Provider "openai-compatible" not configured for this organization'),
+    );
+    controller = makeController();
+
+    await expect(controller.setActive(org, 'openai-compatible')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('setActive still maps non-HTTP errors to BadRequestException', async () => {
+    mockOrgAiSetActive.mockRejectedValue(new Error('Unknown provider: openai'));
+    controller = makeController();
+
+    await expect(controller.setActive(org, 'openai')).rejects.toThrow(BadRequestException);
+  });
+
   it('deleteConfig delegates to OrgAiSettingsService', async () => {
     controller = makeController();
     const result = await controller.deleteConfig(org, 'openai');
 
     expect(result).toEqual({ success: true });
     expect(mockOrgAiDelete).toHaveBeenCalledWith('org-1', 'openai');
+  });
+
+  it('testConnection propagates NotFoundException for an unconfigured provider', async () => {
+    mockOrgAiTestConnection.mockRejectedValue(
+      new NotFoundException('Provider "openai-compatible" not configured for this organization'),
+    );
+    controller = makeController();
+
+    await expect(controller.testConnection(org, 'openai-compatible', {})).rejects.toThrow(
+      NotFoundException,
+    );
   });
 
   it('testConnection delegates candidate credentials to OrgAiSettingsService (A-22)', async () => {

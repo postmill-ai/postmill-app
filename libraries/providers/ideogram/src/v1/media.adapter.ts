@@ -48,6 +48,12 @@ export class IdeogramMediaAdapter implements MediaProviderAdapter {
   }
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // The v3 generate endpoint is text-only; image-to-image uses the separate
+    // remix endpoint with multipart image bytes. Reject the generic source URL
+    // before the paid request rather than returning an unconditioned image.
+    if (options?.sourceUrl) {
+      throw new Error('Ideogram does not support image-to-image generation through this adapter');
+    }
     const key = this._key(options);
     const form = new FormData();
     form.append('prompt', prompt);

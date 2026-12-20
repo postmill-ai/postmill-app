@@ -72,8 +72,28 @@ beforeAll(async () => {
 });
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+const budgetRes = () =>
+  ({
+    ok: false,
+    status: 429,
+    clone() {
+      return this;
+    },
+    json: async () => ({
+      statusCode: 429,
+      error: 'BudgetExceeded',
+      message: 'org_budget_exceeded',
+    }),
+  }) as unknown as Response;
+const BUDGET_TOAST_ARGS = [
+  'AI budget exceeded — contact your admin to increase limits.',
+  'warning',
+  '/settings/ai/llm-providers',
+  'Open settings',
+];
 
-const toaster = { show: vi.fn() } as never;
+const toasterShow = vi.fn();
+const toaster = { show: toasterShow } as never;
 
 const wrap = (ui: React.ReactElement) =>
   render(
@@ -85,6 +105,7 @@ const callsTo = (path: string) =>
 
 beforeEach(() => {
   sessionStorage.clear();
+  toasterShow.mockReset();
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string) => {
     if (url.includes('/media/generation-providers')) {
@@ -269,7 +290,53 @@ describe('AiVideoDialog provider picker wiring', () => {
   });
 });
 
+describe('AiVideoDialog budget refusals', () => {
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/generation-providers')) {
+        return Promise.resolve(
+          ok({
+            providers: [{ identifier: 'google', name: 'Google AI Studio' }],
+            default: { providerId: 'fal', model: 'kling-2.1' },
+          })
+        );
+      }
+      if (url.includes('/media/generate-video')) return Promise.resolve(budgetRes());
+      return Promise.resolve(ok({}));
+    });
+    wrap(<AiVideoDialog fetch={fetchMock as never} toaster={toaster} onResult={vi.fn()} />);
+    fireEvent.change(await screen.findByPlaceholderText('Describe the video you want to generate...'), {
+      target: { value: 'a rocket launch' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith(...BUDGET_TOAST_ARGS));
+    expect(toasterShow).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
+});
+
 describe('MusicDialog provider picker wiring', () => {
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/generation-providers')) {
+        return Promise.resolve(
+          ok({
+            providers: [{ identifier: 'suno', name: 'Suno' }],
+            default: { providerId: 'suno', model: 'v4' },
+          })
+        );
+      }
+      if (url.includes('/media/generate-music')) return Promise.resolve(budgetRes());
+      return Promise.resolve(ok({}));
+    });
+    wrap(<MusicDialog fetch={fetchMock as never} toaster={toaster} onResult={vi.fn()} />);
+    fireEvent.change(await screen.findByPlaceholderText('Describe the music you want to generate...'), {
+      target: { value: 'lo-fi beats' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith(...BUDGET_TOAST_ARGS));
+    expect(toasterShow).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
+
   it('posts the unchanged legacy payload on the Default path', async () => {
     const onResult = vi.fn();
     wrap(<MusicDialog fetch={fetchMock as never} toaster={toaster} onResult={onResult} />);

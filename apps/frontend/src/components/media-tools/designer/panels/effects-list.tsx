@@ -46,13 +46,22 @@ export const EffectsList: FC<EffectsListProps> = ({ element, ids, store }) => {
   const t = useT();
   const brandColors = useBrandColors();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
-  const updateElements = store((s: any) => s.updateElements);
+  const updateElementsSilent = store((s: any) => s.updateElementsSilent);
 
   const styles = element.styles || [];
 
   const write = (next: DesignerLayerStyle[], commit = true) => {
-    updateElements(ids, { styles: next.length ? next : undefined });
-    if (commit) store.getState().pushHistory();
+    // Always write silently and decide history here: `updateElements` pushes a
+    // snapshot itself, so using it for a continuous control would add one per
+    // tick and then a second one on release. Discrete edits commit once here;
+    // continuous controls commit once through their `onCommit` callback.
+    const accepted = updateElementsSilent(ids, {
+      styles: next.length ? next : undefined,
+    });
+    if (accepted && commit) store.getState().pushHistory();
+    // The gradient editor defers its own commit until it knows the write
+    // landed; a frozen format rejects it, so nothing is pushed.
+    return accepted;
   };
 
   const patch = (index: number, u: Partial<DesignerLayerStyle>, commit = true) =>

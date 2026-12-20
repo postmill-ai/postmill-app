@@ -2,11 +2,12 @@
 
 import { FC } from 'react';
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
-import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
+import { alignSliceEndToMentions, renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const PinterestPreview: FC<{
@@ -17,40 +18,27 @@ export const PinterestPreview: FC<{
   const t = useT();
 
   const renderContent = topValue.map((p) => {
-    const newContent = stripHtmlValidation(
-      'normal',
-      p.content.replace(
-        /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-        (match, match1, match2) => {
-          return `[[[${match2}]]]`;
-        }
-      ),
-      true
-    );
+    const newContent = toPreviewText(p.content, integration?.editor);
 
     const { start, end } = textSlicer(
       integration?.identifier || '',
       props.maximumCharacters || 10000,
       newContent
     );
+    const sliceEnd = alignSliceEndToMentions(newContent, end);
 
     const finalValue =
-      newContent
-        .slice(start, end)
-        .replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-          return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-        }) +
+      renderMentionPlaceholders(newContent.slice(start, sliceEnd)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      newContent.slice(end).replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-        return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-      }) +
+      renderMentionPlaceholders(newContent.slice(sliceEnd)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
 
   return (
     <div className="absolute left-0 top-0 gap-[10px] w-full h-full flex flex-col p-[16px] bg-bgYoutube">
@@ -147,19 +135,23 @@ export const PinterestPreview: FC<{
         </div>
       </div>
       <div
-        style={{ background: 'url(/no-video-youtube.png)' }}
-        className="bg-cover! w-full aspect-[calc(16/9)] rounded-[20px] overflow-hidden"
+        style={{
+          background: 'url(/no-video-youtube.png)',
+          ...(designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : {}),
+        }}
+        className={designFormat ? 'bg-cover! w-full rounded-[20px] overflow-hidden' : 'bg-cover! w-full aspect-[calc(16/9)] rounded-[20px] overflow-hidden'}
       >
         {!!renderContent?.[0]?.images?.[0]?.path && (
           <VideoOrImage
-            imageClassName="w-full aspect-[calc(16/9)]"
+            imageClassName={designFormat ? 'w-full' : 'w-full aspect-[calc(16/9)]'}
             videoClassName="w-full aspect-[calc(16/9)] bg-black"
             autoplay={true}
+            isContain={!!designFormat}
             src={mediaDir.set(renderContent?.[0]?.images?.[0]?.path || '')}
           />
         )}
       </div>
-      <SafeContent
+      <SocialTextContent
         className="mt-[13px] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />

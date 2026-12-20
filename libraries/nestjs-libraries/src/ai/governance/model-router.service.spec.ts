@@ -77,7 +77,7 @@ describe('ModelRouterService', () => {
     });
   });
 
-  describe('budget-aware strategy (real plugin)', () => {
+  describe('budget-aware strategy (real 0.2.0 plugin classes)', () => {
     it('does not block when budget headroom is ample', async () => {
       const { service } = createService({
         routingSettings: {
@@ -90,6 +90,36 @@ describe('ModelRouterService', () => {
       const result = await service.resolveModel('utility', 'org-1', 'strong');
       expect(result.blocked).toBe(false);
       expect(result.modelId).toBe('cheap');
+    });
+
+    it('keeps models eligible when no scope budget is configured (0.2.0 fail-closed default)', async () => {
+      const { service } = createService({
+        routingSettings: {
+          enabled: true,
+          candidates: { utility: ['cheap', 'strong'] },
+          modelCosts: { cheap: 0.0001, strong: 0.001 },
+        },
+      });
+      const result = await service.resolveModel('utility', 'org-1', 'strong');
+      // 0.1.x treated a missing budget as unbudgeted and still routed to the cheapest model.
+      expect(result.blocked).toBe(false);
+      expect(result.modelId).toBe('cheap');
+      expect(result.routed).toBe(true);
+    });
+
+    it('falls back to the configured model when all candidates exceed remaining headroom', async () => {
+      const { service } = createService({
+        routingSettings: {
+          enabled: true,
+          candidates: { utility: ['cheap', 'strong'] },
+          modelCosts: { cheap: 1, strong: 2 },
+          scopeBudgetUsd: 0.000001,
+        },
+      });
+      const result = await service.resolveModel('utility', 'org-1', 'strong');
+      expect(result.blocked).toBe(true);
+      expect(result.modelId).toBe('strong');
+      expect(result.routed).toBe(false);
     });
   });
 

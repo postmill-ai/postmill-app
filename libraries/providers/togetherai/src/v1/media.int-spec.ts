@@ -58,6 +58,19 @@ describe('togetherai media adapter (sync image + async video)', () => {
     expect(out.image).toBe('https://cdn.together/img.png');
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.together/img.png' }] }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'tg-key',
+        model: 'black-forest-labs/FLUX.1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Together AI does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key, a video without a model, and unsupported avatar generation', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = togetheraiMediaModule.create(ctx as any);
@@ -90,5 +103,52 @@ describe('togetherai media adapter testConnection', () => {
     const a4: any = togetheraiMediaModule.create(noKey.ctx as any);
     expect(await a4.testConnection({})).toEqual({ ok: false, message: 'Together AI API key is required' });
     expect(noKey.recs).toHaveLength(0);
+  });
+});
+
+describe('togetherai video orientation', () => {
+  it('keeps stored landscape dimensions for horizontal and swaps them for vertical', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'vid-1' }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '16:9', input: { width: 1920, height: 1080 },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '9:16', input: { width: 1920, height: 1080 },
+    });
+    const horizontal = JSON.parse(recs[0].body);
+    const vertical = JSON.parse(recs[1].body);
+    expect([horizontal.width, horizontal.height]).toEqual([1920, 1080]);
+    expect([vertical.width, vertical.height]).toEqual([1080, 1920]);
+  });
+
+  it('uses the fixed dimensions when no stored size is present', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'vid-1' }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '16:9',
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '9:16',
+    });
+    const horizontal = JSON.parse(recs[0].body);
+    const vertical = JSON.parse(recs[1].body);
+    expect([horizontal.width, horizontal.height]).toEqual([1280, 720]);
+    expect([vertical.width, vertical.height]).toEqual([720, 1280]);
+  });
+
+  it('falls back to the fixed dimensions when the stored size is square', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'vid-1' }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '16:9', input: { width: 960, height: 960 },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '9:16', input: { width: 960, height: 960 },
+    });
+    const horizontal = JSON.parse(recs[0].body);
+    const vertical = JSON.parse(recs[1].body);
+    expect([horizontal.width, horizontal.height]).toEqual([1280, 720]);
+    expect([vertical.width, vertical.height]).toEqual([720, 1280]);
   });
 });

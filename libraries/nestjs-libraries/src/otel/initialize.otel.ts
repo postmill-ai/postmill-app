@@ -13,6 +13,30 @@ import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
 // graceful-shutdown handler (G1).
 let sdk: NodeSDK | null = null;
 
+// Incoming server spans copy the request path into URL attributes. The MCP path
+// entrypoints (`/mcp/:id`, `/sse/:id`, `/message/:id`) carry a raw API key in
+// that path, so replace the credential segment before the span is exported.
+// `/mcp` and `/mcp-oauth` have no trailing path segment and are left untouched.
+const MCP_PATH_CREDENTIAL = /(\/(?:mcp|sse|message)\/)[^/?#]+/g;
+
+type SpanWithAttributes = {
+  attributes?: Record<string, unknown>;
+  setAttribute(key: string, value: string): void;
+};
+
+export function redactMcpPathCredential(span: SpanWithAttributes): void {
+  for (const key of ['http.target', 'http.url', 'url.path', 'url.full']) {
+    const value = span.attributes?.[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const redacted = value.replace(MCP_PATH_CREDENTIAL, '$1:id');
+    if (redacted !== value) {
+      span.setAttribute(key, redacted);
+    }
+  }
+}
+
 export function initializeOtel(): void {
   const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
 
@@ -72,7 +96,15 @@ export function initializeOtel(): void {
         requestIdProcessor,
         new BatchSpanProcessor(new OTLPTraceExporter({ url: endpoint })),
       ],
-      instrumentations: [getNodeAutoInstrumentations()],
+      instrumentations: [
+        getNodeAutoInstrumentations({
+          '@opentelemetry/instrumentation-http': {
+            // The path-keyed MCP entrypoints put the credential in `http.target`,
+            // `http.url`, `url.path` and `url.full`; redact it on every server span.
+            requestHook: (span) => redactMcpPathCredential(span as never),
+          },
+        }),
+      ],
     });
 
     sdk!.start();

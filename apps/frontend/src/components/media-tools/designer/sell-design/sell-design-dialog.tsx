@@ -12,6 +12,9 @@ import { useTemplateStorePairing } from '@postmill-ai/frontend/components/settin
 import { SellDesignForm } from './sell-design-form';
 import {
   isActionableSubmission,
+  isDestinationMismatch,
+  isDestinationUnbound,
+  isInProgressStatus,
   SellDesignSubmission,
   useSellDesignLatest,
   useSellDesignOptions,
@@ -27,6 +30,26 @@ const NEW_ATTEMPT_STATUSES = new Set([
   'delisted',
   'deleted',
   'needs_reconciliation',
+]);
+
+const LEGACY_CANCELLABLE_STATUSES = new Set([
+  'queued',
+  'rendering',
+  'packaging',
+  'ready',
+  'uploading',
+  'uncertain',
+  'awaiting_credits',
+]);
+
+const LEGACY_DUPLICATE_RISK_STATUSES = new Set([
+  'live',
+  'pending_review',
+  'submitted',
+  'processing',
+  'moderated',
+  'uncertain',
+  'uploading',
 ]);
 
 const statusLabel = (status: string, t: ReturnType<typeof useT>) => ({
@@ -68,10 +91,27 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   artifact_invalid: t('sell_error_artifact_invalid', 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.'),
   submission_expired: t('sell_error_submission_expired', 'The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.'),
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
+  handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
+  destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
 } as Record<string, string>)[errorCode || ''];
 
+const legacyDuplicateRisk = (submission?: SellDesignSubmission | null) =>
+  isDestinationUnbound(submission)
+  && (
+    submission?.destinationUnboundDuplicateRisk === true
+    || !!submission?.storeTemplateId
+    || LEGACY_DUPLICATE_RISK_STATUSES.has(submission?.status || '')
+    || (submission?.status === 'cancelled' && submission.errorCode === 'upload_outcome_unknown')
+  );
+
+const submissionFailureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
+  isDestinationUnbound(submission)
+  && ['destination_mismatch', 'handler_unavailable'].includes(submission.errorCode || '')
+    ? t('sell_error_destination_unbound', 'This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Start a new submission to publish this design again.')
+    : specificFailureCopy(submission.errorCode, t);
+
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
-  specificFailureCopy(submission.errorCode, t) || submission.processingError || t('sell_failed_description', 'Review the file issue and start a new attempt.');
+  submissionFailureCopy(submission, t) || submission.processingError || t('sell_failed_description', 'Review the file issue and start a new attempt.');
 
 const jobReadinessCopy = (jobError: string | undefined, t: ReturnType<typeof useT>) => ({
   'Selling requires Inngest': t('sell_job_error_inngest_required', 'Selling needs the background job system (Inngest), which is disabled on this install. Ask an administrator to enable it, then retry.'),
@@ -90,7 +130,7 @@ const Preview = ({ src, name, outputs, mode }: { src?: string; name: string; out
     </div>
     <div className="border-t border-studioBorder/50 pt-[16px] mobile:border-t-0 mobile:pt-0 mobile:min-w-0">
       <div className="text-[17px] font-[650] leading-[1.35] text-textColor break-words">{name}</div>
-      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {outputs === 1 ? t('sell_format_one', 'format') : t('sell_format_other', 'formats')}</div>
+      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {t('sell_format', outputs === 1 ? 'format' : 'formats', { count: outputs })}</div>
     </div>
   </aside>
   );
@@ -101,29 +141,41 @@ export const ResultView = ({
   onClose,
   onNew,
   onRetry,
+  onResume,
   retrying = false,
+  resuming = false,
   actionError = '',
 }: {
   submission: SellDesignSubmission;
   onClose: () => void;
   onNew: () => void;
   onRetry: () => void;
+  onResume?: () => void;
   retrying?: boolean;
+  resuming?: boolean;
   actionError?: string;
 }) => {
   const t = useT();
   const status = submission.status;
+  const unbound = isDestinationUnbound(submission);
+  const canStartNew = NEW_ATTEMPT_STATUSES.has(status) || unbound;
   const content: Record<string, { title: string; description: string; tone: string }> = {
     pending_review: { title: t('sell_pending_title', 'Your design is pending review'), description: t('sell_pending_description', 'The store has verified the package and prepared protected samples. An operator now reviews rights, fonts, linked media and listing quality before it can go on sale.'), tone: 'text-priorityMedium' },
     live: { title: t('sell_live_title', 'Your design is live'), description: t('sell_live_description', 'The listing is approved and available in Postmill Templates.'), tone: 'text-(--positive)' },
     rejected: { title: t('sell_rejected_title', 'The listing was not approved'), description: submission.listing?.rejectionReason || submission.processingError || t('sell_rejected_description', 'Open the selling dashboard for the review details. You can edit the design and submit a new version.'), tone: 'text-dangerText' },
     failed: { title: t('sell_failed_title', 'The submission could not be completed'), description: failureCopy(submission, t), tone: 'text-dangerText' },
-    cancelled: { title: t('sell_cancelled_title', 'The submission was cancelled'), description: t('sell_cancelled_description', 'No listing was created from this attempt. Temporary submission files are being removed. You can start a new submission whenever you are ready.'), tone: 'text-newTableText' },
+    cancelled: {
+      title: t('sell_cancelled_title', 'The submission was cancelled'),
+      description: legacyDuplicateRisk(submission)
+        ? t('sell_legacy_cancelled_description', 'Cancellation stopped local processing, but this pre-upgrade submission may already have been accepted by the store. Check the selling dashboard for an existing listing before starting another submission.')
+        : t('sell_cancelled_description', 'No listing was created from this attempt. Temporary submission files are being removed. You can start a new submission whenever you are ready.'),
+      tone: 'text-newTableText',
+    },
     moderated: { title: t('sell_moderated_title', 'The store moderated this listing'), description: submission.listing?.rejectionReason || submission.processingError || t('sell_moderated_description', 'The store changed this listing during moderation. Open the selling dashboard for the decision and any available next steps.'), tone: 'text-priorityMedium' },
     suspended: { title: t('sell_suspended_title', 'Paused by the store'), description: submission.listing?.rejectionReason || t('sell_suspended_description', 'The store has paused this listing. Existing purchases are unaffected.'), tone: 'text-priorityMedium' },
     delisted: { title: t('sell_delisted_title', 'Removed from sale'), description: t('sell_delisted_description', 'This listing is no longer available for new purchases. Existing buyers keep their files.'), tone: 'text-priorityMedium' },
     deleted: { title: t('sell_deleted_title', 'Deleted from the storefront'), description: t('sell_deleted_description', 'The store removed this listing from the storefront.'), tone: 'text-dangerText' },
-    needs_reconciliation: { title: t('sell_reconcile_title', 'Check the selling dashboard'), description: specificFailureCopy(submission.errorCode, t) || submission.processingError || t('sell_reconcile_description', 'The upload outcome stayed unknown beyond the safe retry window. Check whether the store accepted it before creating another submission.'), tone: 'text-priorityMedium' },
+    needs_reconciliation: { title: t('sell_reconcile_title', 'Check the selling dashboard'), description: submissionFailureCopy(submission, t) || submission.processingError || t('sell_reconcile_description', 'The upload outcome stayed unknown beyond the safe retry window. Check whether the store accepted it before creating another submission.'), tone: 'text-priorityMedium' },
   };
   const selected = content[status] || {
     title: t('sell_unknown_title', 'This listing has a new store status'),
@@ -137,12 +189,22 @@ export const ResultView = ({
       <div className={`text-[12px] font-[650] ${selected.tone}`}>{statusLabel(status, t)}</div>
       <h2 className="mt-[10px] text-[26px] leading-[1.2] font-[700] tracking-[-0.025em] text-textColor">{selected.title}</h2>
       <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{selected.description}</p>
+      {unbound ? (
+        <div role="alert" className="mt-[16px] w-full rounded-[6px] border border-priorityMedium/40 bg-priorityMedium/5 px-[12px] py-[9px] text-[12px] leading-[1.6] text-newTableText">
+          {t('sell_legacy_destination_notice', 'This submission was created before Postmill recorded its store account. Its original account was never saved, so Postmill cannot resume it or refresh its status. Start a new submission to publish this design again.')}
+        </div>
+      ) : submission.destinationMismatch && (
+        <div role="alert" className="mt-[16px] w-full rounded-[6px] border border-priorityMedium/40 bg-priorityMedium/5 px-[12px] py-[9px] text-[12px] leading-[1.6] text-newTableText">
+          {t('sell_destination_mismatch_notice', 'This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.')}
+        </div>
+      )}
       {actionError && <div role="alert" className="mt-[16px] w-full rounded-[6px] bg-dangerText/10 px-[12px] py-[9px] text-[12px] text-dangerText">{actionError}</div>}
       <div className="mt-[24px] flex flex-wrap gap-[10px]">
         {status === 'live' && <a href={liveUrl} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] bg-btnPrimary px-[18px] text-[13px] text-white">{t('sell_view_live', 'View live listing')}</a>}
         <a href={selling} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] border border-newTableBorder bg-btnSimple px-[18px] text-[13px] text-btnText">{t('sell_view_selling', 'View selling dashboard')}</a>
-        {NEW_ATTEMPT_STATUSES.has(status) && <Button onClick={onNew}>{status === 'needs_reconciliation' ? t('sell_new_attempt_anyway', 'Start a new submission anyway') : ['suspended', 'delisted', 'deleted'].includes(status) ? t('sell_new_version', 'Submit a new version') : t('sell_new_attempt', 'Start a new submission')}</Button>}
-        {status === 'needs_reconciliation' && <Button secondary loading={retrying} onClick={onRetry}>{t('sell_refresh_status', 'Refresh status')}</Button>}
+        {status === 'failed' && submission.errorCode === 'handler_unavailable' && onResume && !unbound && <Button loading={resuming} onClick={onResume}>{t('sell_resume', 'Resume submission')}</Button>}
+        {canStartNew && <Button onClick={onNew}>{status === 'needs_reconciliation' ? t('sell_new_attempt_anyway', 'Start a new submission anyway') : ['suspended', 'delisted', 'deleted'].includes(status) ? t('sell_new_version', 'Submit a new version') : t('sell_new_attempt', 'Start a new submission')}</Button>}
+        {status === 'needs_reconciliation' && !unbound && <Button secondary loading={retrying} onClick={onRetry}>{t('sell_refresh_status', 'Refresh status')}</Button>}
         <Button secondary onClick={onClose}>{t('sell_back_design', 'Back to design')}</Button>
       </div>
     </div>
@@ -171,7 +233,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [actionError, setActionError] = useState('');
-  const [actionPending, setActionPending] = useState<'load' | 'resume' | 'status' | null>(null);
+  const [actionPending, setActionPending] = useState<'load' | 'resume' | 'status' | 'cancel' | null>(null);
   const statusData = statusQuery.data;
   const mutateStatus = statusQuery.mutate;
   const connected = !!statusData?.pairing && !statusData.pairing.needsRepair;
@@ -185,7 +247,20 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const replaceSubmission = polledSubmission.replace;
   const storeOrigin = statusData?.storeOrigin || submission?.storeOrigin || 'https://templates.postmill.ai';
   const canManage = !permissions.isResolved || permissions.hasPermission('organization', 'update');
-  const waitingForUser = !!submission && (['awaiting_credits', 'uncertain'].includes(submission.status) || submission.errorCode === 'pairing_repair_required');
+  const unboundSubmission = isDestinationUnbound(submission);
+  const waitingStatus = !!submission && (
+    isInProgressStatus(submission.status)
+    || ['awaiting_credits', 'uncertain'].includes(submission.status)
+  );
+  const waitingForUser = !!submission && (
+    ['awaiting_credits', 'uncertain'].includes(submission.status)
+    || (waitingStatus && (
+      submission.errorCode === 'pairing_repair_required'
+      || submission.errorCode === 'destination_mismatch'
+      || submission.destinationMismatch === true
+      || unboundSubmission
+    ))
+  );
 
   useEffect(() => {
     if (pairing.result?.paired) void mutateStatus();
@@ -238,9 +313,13 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
         const code = body?.error || body?.code;
         throw new Error(code === 'pairing_repair_required'
           ? t('sell_resume_pairing_error', 'Reconnect Postmill Templates in Settings, then resume this submission.')
-          : code === 'video_export_allowance'
-            ? t('sell_resume_credits_error', 'Video-export allowance is still unavailable. Renew the allowance before resuming.')
-            : body?.message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
+          : code === 'destination_mismatch'
+            ? isDestinationUnbound(submission)
+              ? t('sell_error_destination_unbound', 'This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Cancel it and start a new submission.')
+              : t('sell_resume_destination_error', 'This submission belongs to a different store account. Reconnect that account in Settings, then resume this submission.')
+            : code === 'video_export_allowance'
+              ? t('sell_resume_credits_error', 'Video-export allowance is still unavailable. Renew the allowance before resuming.')
+              : body?.message || t('sell_resume_error', 'The submission could not be resumed. Check the connection and try again.'));
       }
       adopt(body as SellDesignSubmission);
     } catch (cause) {
@@ -268,15 +347,51 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
     }
   };
 
+  const cancelSubmission = async () => {
+    if (!submission || actionPending) return false;
+    setActionPending('cancel');
+    setActionError('');
+    try {
+      const response = await fetch(`/template-store/submissions/${submission.id}/cancel`, { method: 'POST' });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(body?.message || body?.error_description || t('sell_cancel_error', 'The submission could not be cancelled. Check the connection and try again.'));
+      }
+      const legacyOutcomeUnknown = isDestinationUnbound(submission) && ['uploading', 'uncertain'].includes(submission.status);
+      adopt({
+        ...submission,
+        status: 'cancelled',
+        errorCode: legacyOutcomeUnknown ? 'upload_outcome_unknown' : undefined,
+        processingError: undefined,
+        destinationMismatch: undefined,
+        destinationUnboundDuplicateRisk: legacyOutcomeUnknown || submission.destinationUnboundDuplicateRisk,
+      });
+      return true;
+    } catch (cause) {
+      setActionError((cause as Error).message || t('sell_cancel_error', 'The submission could not be cancelled. Check the connection and try again.'));
+      return false;
+    } finally {
+      setActionPending(null);
+    }
+  };
+
   const resetNew = async () => {
-    if (submission?.status === 'needs_reconciliation') {
+    const unbound = isDestinationUnbound(submission);
+    const legacyRisk = legacyDuplicateRisk(submission);
+    if (submission?.status === 'needs_reconciliation' || legacyRisk) {
       const approved = await decision.open({
         title: t('sell_reconcile_confirm_title', 'Start another submission?'),
-        description: t('sell_reconcile_confirm_description', 'The store may already have accepted the previous upload. Check the selling dashboard first. Continuing can create a duplicate listing if that upload was accepted.'),
+        description: legacyRisk && submission?.status !== 'needs_reconciliation'
+          ? t('sell_legacy_confirm_description', 'The store may already have a listing from this pre-upgrade submission. Check the selling dashboard first. Continuing can create a duplicate listing.')
+          : t('sell_reconcile_confirm_description', 'The store may already have accepted the previous upload. Check the selling dashboard first. Continuing can create a duplicate listing if that upload was accepted.'),
         approveLabel: t('sell_reconcile_confirm_approve', 'I checked — start a new submission'),
         cancelLabel: t('cancel', 'Cancel'),
       });
       if (!approved) return;
+    }
+    if (unbound && submission && !submission.storeTemplateId && LEGACY_CANCELLABLE_STATUSES.has(submission.status)) {
+      const cancelled = await cancelSubmission();
+      if (!cancelled) return;
     }
     setStartedNew(true);
     setSelectedSubmission(null);
@@ -417,9 +532,9 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               <div className="text-[12px] font-[650] text-btnPrimaryAccent">{t('sell_progress_step', 'Submission in progress')}</div>
               <div className="mt-[8px] text-[12px] font-[600] text-newTableText">{statusLabel(submission.status, t)}</div>
               <h2 className="mt-[10px] text-[25px] font-[700] tracking-[-0.02em] text-textColor">
-                {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
+                {unboundSubmission ? t('sell_legacy_destination_title', 'Original store account not recorded') : submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : isDestinationMismatch(submission) ? t('sell_destination_mismatch_title', 'This submission belongs to another store account') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
               </h2>
-              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.')}</p>
+              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{unboundSubmission ? t('sell_legacy_destination_notice', 'This submission was created before Postmill recorded its store account. Its original account was never saved, so Postmill cannot resume it or refresh its status. Start a new submission to publish this design again.') : submission.processingError || (isDestinationMismatch(submission) ? t('sell_destination_mismatch_notice', 'This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.') : t('sell_progress_description', "You can close this window. The submission continues on the server, and we'll notify you when it is accepted by the store or fails."))}</p>
               <div className="mt-[22px] flex flex-col gap-[10px]">
                 {renders.map((render, index) => (
                   <div key={render.outputId} className="flex items-center justify-between gap-[12px] border-b border-newTableBorder pb-[8px] text-[12px]"><span className="text-textColor">{outputName(render.outputId, index)}</span><span className="text-newTableText">{renderStatusLabel(render.status, t)}</span></div>
@@ -441,12 +556,14 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               )}
               {actionError && <div role="alert" className="mt-[16px] rounded-[6px] bg-dangerText/10 px-[12px] py-[9px] text-[12px] text-dangerText">{actionError}</div>}
               <div className="mt-[22px] flex flex-wrap gap-[10px]">
-                {waitingForUser && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
+                {unboundSubmission && <Button onClick={resetNew}>{t('sell_new_attempt', 'Start a new submission')}</Button>}
+                {unboundSubmission && !submission.storeTemplateId && LEGACY_CANCELLABLE_STATUSES.has(submission.status) && <Button secondary loading={actionPending === 'cancel'} onClick={cancelSubmission}>{t('sell_cancel_submission', 'Cancel submission')}</Button>}
+                {waitingForUser && !unboundSubmission && !submission.storeTemplateId && <Button loading={actionPending === 'resume'} onClick={resume}>{t('sell_resume', 'Resume submission')}</Button>}
                 <Button secondary onClick={onClose}>{isActionableSubmission(submission) ? t('sell_close_continue', 'Close and continue in background') : t('close', 'Close')}</Button>
               </div>
             </div>
           )}
-          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
+          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} onResume={resume} resuming={actionPending === 'resume'} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
         </div>
       </main>
     </div>

@@ -8,7 +8,7 @@ import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/gu
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
   guardOutbound,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
@@ -29,7 +29,7 @@ export class CommentReplyTool implements AgentToolInterface {
   name = 'commentReply';
 
   run() {
-    return createTool({
+    const tool = createTool({
       id: 'commentReply',
       description:
         'Reply to a synced social comment or post a first comment on a published post. Requires mcp:posts:write scope for MCP callers. The message text is guardrailed before being sent.',
@@ -59,6 +59,13 @@ export class CommentReplyTool implements AgentToolInterface {
             message: z.string(),
           }),
         }),
+        // The channel can't accept replies. This is a normal result the model
+        // relays to the user, not an error and not a draft to approve.
+        z.object({
+          canReply: z.literal(false),
+          channel: z.string(),
+          message: z.string(),
+        }),
       ]),
       mcp: {
         annotations: {
@@ -72,15 +79,35 @@ export class CommentReplyTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'commentReply', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
 
-        const guardedMessage = await guardOutbound(
-          this._guardrailService,
-          inputData.message,
-          { userId: user.id, orgId: org.id }
+        // A channel without comment-reply capability must never produce a reply
+        // draft: approving it would hit the REST route and fail with a raw server
+        // error. Tell the model up front so it can explain this to the user.
+        const capability = await this._socialCommentsService.getCommentReplyCapability(
+          org.id,
+          inputData.postId
         );
+        if (!capability.canReply) {
+          return {
+            canReply: false as const,
+            channel: capability.channelName,
+            message: `Replies aren't supported on ${capability.channelName}. Reply directly on the platform instead.`,
+          };
+        }
+
+        // A comms parked action was already guarded before the approval
+        // summary was shown; do not transform the approved text a second time.
+        const guardedMessage =
+          (ctx as any)?.confirmedAction?.approvalPrepared === true
+            ? inputData.message
+            : await guardOutbound(
+                this._guardrailService,
+                inputData.message,
+                { userId: user.id, orgId: org.id }
+              );
 
         // Structural, non-forgeable human-in-the-loop gate. In a browser/agent-UI
         // session (`ui === 'true'`) the tool NEVER dispatches — it always returns a
@@ -128,6 +155,34 @@ export class CommentReplyTool implements AgentToolInterface {
               ? createdAt
               : createdAt.toISOString()
             : new Date().toISOString(),
+        };
+      },
+    });
+    return Object.assign(tool, {
+      prepareApprovalArgs: async (inputData: any, context: any) => {
+        if (
+          typeof inputData?.postId !== 'string' ||
+          typeof inputData?.message !== 'string'
+        ) {
+          return { args: inputData, approvalPrepared: false };
+        }
+        const org = parseOrg(context);
+        const user = parseUser(context);
+        const capability = await this._socialCommentsService.getCommentReplyCapability(
+          org.id,
+          inputData.postId
+        );
+        if (!capability.canReply) {
+          return { args: inputData, approvalPrepared: false };
+        }
+        const message = await guardOutbound(
+          this._guardrailService,
+          inputData.message,
+          { userId: user.id, orgId: org.id }
+        );
+        return {
+          args: { ...inputData, message },
+          approvalPrepared: true,
         };
       },
     });

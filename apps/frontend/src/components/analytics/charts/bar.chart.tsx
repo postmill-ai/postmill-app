@@ -2,14 +2,16 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
 interface BarChartProps {
   labels: string[];
   values: number[];
   color?: string;
   height?: number;
-  format?: 'number' | 'percent';
+  format?: 'number' | 'count' | 'percent';
   horizontal?: boolean;
   onBarClick?: (index: number) => void;
 }
@@ -23,6 +25,7 @@ export const BarChart: FC<BarChartProps> = ({
   horizontal = false,
   onBarClick,
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const resolvedColor = useCSSToken(color, resolveCSSVar(color));
@@ -35,6 +38,7 @@ export const BarChart: FC<BarChartProps> = ({
     const c = resolveCSSVar('var(--new-table-border)', '#2b2b2b');
     return hexToRgba(c, 0.4);
   })();
+  const countFormat = format === 'number' || format === 'count';
 
   // Keep the latest click handler in a ref so the chart doesn't have to be
   // destroyed/recreated whenever the parent passes a new inline callback.
@@ -42,6 +46,29 @@ export const BarChart: FC<BarChartProps> = ({
   useEffect(() => {
     onBarClickRef.current = onBarClick;
   }, [onBarClick]);
+
+  const formatValue = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return '—';
+    if (format === 'percent') return value.toFixed(1) + '%';
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = labels.map((label, index) => {
+    const row: ChartTableRow = {
+      label,
+      values: [formatValue(values[index])],
+    };
+    if (onBarClick) {
+      row.action = {
+        label: t('chart_open_row_details', 'Open details for {{label}}', {
+          label,
+          interpolation: { escapeValue: false },
+        }),
+        onClick: () => onBarClickRef.current?.(index),
+      };
+    }
+    return row;
+  });
 
   useEffect(() => {
     if (!ref.current) return;
@@ -56,6 +83,7 @@ export const BarChart: FC<BarChartProps> = ({
             backgroundColor: resolvedColor,
             borderColor: resolvedColor,
             borderWidth: 0,
+            ...(horizontal ? { maxBarThickness: 36 } : {}),
             borderRadius: 4,
             borderSkipped: false,
           },
@@ -75,14 +103,16 @@ export const BarChart: FC<BarChartProps> = ({
             },
             border: { display: false },
             ticks: {
+              ...(countFormat && !horizontal ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
               callback(value) {
+                if (horizontal) return labels[Number(value)] || value;
                 const v = Number(value);
                 if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
                 if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
-                return v.toLocaleString();
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
               },
             },
           },
@@ -90,9 +120,18 @@ export const BarChart: FC<BarChartProps> = ({
             grid: { display: false },
             border: { display: false },
             ticks: {
+              ...(countFormat && horizontal ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
-              maxRotation: 0,
+              autoSkip: false,
+              maxRotation: 45,
+              callback(value) {
+                if (!horizontal) return labels[Number(value)] || value;
+                const v = Number(value);
+                if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
+                if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
+              },
             },
           },
         },
@@ -130,7 +169,28 @@ export const BarChart: FC<BarChartProps> = ({
     return () => {
       chartRef.current?.destroy();
     };
-  }, [labels, values, color, height, format, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
+  }, [labels, values, color, height, format, countFormat, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <ChartDataTable
+      caption={t('chart_bar_caption', 'Bar chart data by category')}
+      labelHeader={t('chart_category_column', 'Category')}
+      columns={[t('chart_value_column', 'Value')]}
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={t('chart_bar_aria_label', 'Bar chart with {{count}} bars', {
+          count: labels.length,
+        })}
+        style={{ width: '100%', height: '100%' }}
+      />
+    </ChartDataTable>
+  );
 };

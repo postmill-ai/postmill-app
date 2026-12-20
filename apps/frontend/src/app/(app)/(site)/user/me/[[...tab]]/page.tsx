@@ -13,6 +13,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { ProfileComponent } from '@postmill-ai/frontend/components/settings/profile.component';
 import MetricComponent from '@postmill-ai/frontend/components/settings/metric.component';
 import ChangePasswordComponent from '@postmill-ai/frontend/components/settings/change-password.component';
+import EmailVerificationComponent from '@postmill-ai/frontend/components/settings/email-verification.component';
 import { NotificationPreferencesPanel } from '@postmill-ai/frontend/components/settings/notifications/notification-preferences.panel';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { useParams, useRouter } from 'next/navigation';
@@ -96,6 +97,7 @@ export default function ProfilePage() {
 
       {tab === 'security' && (
         <>
+          <EmailVerificationComponent />
           <ChangePasswordComponent />
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] mt-[16px] flex flex-col gap-[24px]">
             <h4 className="text-[16px] font-[600]">{t('active_sessions', 'Active sessions')}</h4>
@@ -110,13 +112,13 @@ export default function ProfilePage() {
                 );
                 if (confirmed) {
                   await fetch('/user/sessions/revoke-all', { method: 'POST' });
-                  await fetch('/auth/logout', { method: 'POST' });
-                  window.location.href = '/login';
+                  await fetch('/user/logout', { method: 'POST' });
+                  window.location.href = '/auth/login';
                 }
               }}
               className="bg-red/10 border border-red/30 text-red rounded-[6px] px-[16px] py-[10px] text-[13px] font-[500] w-fit cursor-pointer hover:bg-red/20 transition-colors"
             >
-              {t('logout_all_devices', 'Log out all other sessions')}
+              {t('logout_all', 'Log out all devices')}
             </button>
           </div>
         </>
@@ -133,6 +135,7 @@ interface Session {
   ip: string | null;
   createdAt: string;
   lastUsedAt: string;
+  current: boolean;
 }
 
 function parseUA(ua: string, t: ReturnType<typeof useT>) {
@@ -208,18 +211,11 @@ const SessionsList: FC = () => {
   const fetch = useFetch();
   const { data, mutate } = useSessions();
   const sessions = data || [];
-  const currentUA = useMemo(() => parseUA(navigator.userAgent, t), [t]);
 
   const revokeSession = useCallback(async (id: string) => {
     await fetch(`/user/sessions/${id}/revoke`, { method: 'POST' });
     mutate();
   }, [fetch, mutate]);
-
-  const isCurrentSession = (ua: string | null) => {
-    if (!ua) return false;
-    const parsed = parseUA(ua, t);
-    return parsed.browser === currentUA.browser && parsed.os === currentUA.os;
-  };
 
   return (
     <div className="flex flex-col gap-[12px]">
@@ -231,7 +227,7 @@ const SessionsList: FC = () => {
               os: t('unknown', 'Unknown'),
               isMobile: false,
             };
-        const current = isCurrentSession(session.userAgent);
+        const current = session.current;
 
         return (
           <div key={session.id} className="flex items-center gap-[12px] bg-newBgColor border border-newTableBorder rounded-[6px] px-[16px] py-[12px]">

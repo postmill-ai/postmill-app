@@ -10,9 +10,7 @@
  * as `unknown` to avoid inventing contracts.
  */
 
-export interface CreatePostDto {
-  type: 'draft' | 'schedule' | 'now' | 'update';
-  date: string;
+interface CreatePostBaseDto {
   shortLink: boolean;
   tags: Array<{ value: string; label: string }>;
   posts: unknown[];
@@ -23,11 +21,20 @@ export interface CreatePostDto {
   inter?: number;
 }
 
+export type CreatePostDto = CreatePostBaseDto &
+  (
+    | { type: 'draft'; date?: string }
+    | { type: 'schedule' | 'now' | 'update'; date: string }
+  );
+
 export interface GetPostsDto {
   startDate: string;
   endDate: string;
   limit?: number;
+  /** Legacy numeric offset cursor from a previous page. */
   cursor?: number;
+  /** Opaque keyset cursor returned as `nextCursor` by a previous page. */
+  nextCursor?: string;
   display?: string;
 }
 
@@ -66,12 +73,15 @@ export interface GetNotificationsDto {
 
 /**
  * Paged response for `GET /public/v1/posts`. The route ALWAYS returns this
- * shape; `cursor` is the offset for the next page and is `null` on the last
- * page.
+ * shape; `cursor` is the legacy numeric offset for the next page and
+ * `nextCursor` is the opaque keyset cursor for the next page. Both are `null`
+ * on the last page, and `cursor` is also `null` on pages fetched with
+ * `nextCursor`.
  */
 export interface PostListResponse {
   posts: unknown[];
   cursor: number | null;
+  nextCursor: string | null;
 }
 
 /**
@@ -85,6 +95,15 @@ export interface PostListResponse {
  * - `artifactUrl`: the finished media URL, only when status is `'completed'`.
  * - `provider`: the media provider that ran the job (poll route only).
  * - `error`: the failure reason, only on a `'failed'` job.
+ * - `outputOrientationApplied`: whether the selected provider and model honoured
+ *   the required `output` orientation. `false` when the output frame cannot be
+ *   changed: source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability
+ *   image-to-video, Reel.Farm), MiniMax, image-to-video on Kling/fal/Wan/Qwen,
+ *   Replicate/ElevenLabs/fal models that do not declare aspect_ratio, and
+ *   Replicate image-to-video models whose schema ignores aspect_ratio once a
+ *   source image is supplied (e.g. Kling v2.5 and Seedance 1 Pro). So
+ *   callers can tell the request's orientation was not applied. `null` only for
+ *   legacy jobs created before the flag was recorded.
  *
  * Do not change field names or semantics without introducing a new API version.
  */
@@ -94,4 +113,5 @@ export interface VideoJobResponse {
   artifactUrl: string | null;
   provider: string | null;
   error: string | null;
+  outputOrientationApplied: boolean | null;
 }

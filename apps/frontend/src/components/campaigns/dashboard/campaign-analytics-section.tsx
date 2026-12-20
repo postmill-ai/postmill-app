@@ -10,6 +10,7 @@ import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-
 import {
   useCampaignAnalytics,
   resolveCampaignAnalyticsRange,
+  CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS,
 } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 
 interface CampaignAnalyticsSectionProps {
@@ -27,7 +28,7 @@ export const CampaignAnalyticsSection: FC<CampaignAnalyticsSectionProps> = ({
   endDate,
 }) => {
   const t = useT();
-  const { from, to } = useMemo(
+  const { from, to, capped } = useMemo(
     () => resolveCampaignAnalyticsRange(startDate, endDate),
     [startDate, endDate]
   );
@@ -55,15 +56,12 @@ export const CampaignAnalyticsSection: FC<CampaignAnalyticsSectionProps> = ({
   }, [data]);
 
   const windowLabel = useMemo(() => {
-    if (!data?.window) return '';
     const fromFmt = t('campaign_analytics_window_from_format', 'MMM D');
     const toFmt = t('campaign_date_format', 'MMM D, YYYY');
-    return `${dayjs(data.window.from).format(fromFmt)} – ${dayjs(data.window.to).format(toFmt)}`;
-  }, [data, t]);
+    return `${dayjs(from).format(fromFmt)} – ${dayjs(to).format(toFmt)}`;
+  }, [from, to, t]);
 
-  // 6.1 — weekly rollup lets the series extend past the 90-day daily window, so
-  // the label is honest: plain "last 90 days" only while every point is daily,
-  // otherwise it names the daily/weekly seam.
+  // Keep rollup granularity separate from the exact request range shown above.
   const hasWeekly = useMemo(
     () =>
       Object.values(data?.series || {}).some((points) =>
@@ -78,10 +76,15 @@ export const CampaignAnalyticsSection: FC<CampaignAnalyticsSectionProps> = ({
         {t('campaign_performance', 'Performance')}
       </h3>
       <span className="text-[12px] text-newTableText">
-        {hasWeekly
-          ? t('campaign_analytics_window_rollup', 'post metrics · daily ≤90d · weekly beyond')
-          : t('campaign_analytics_window', 'post metrics · last 90 days')}
-        {windowLabel ? ` · ${windowLabel}` : ''}
+        {t('campaign_analytics_range', 'Post metrics · {{range}}', { range: windowLabel })}
+        {capped
+          ? ` · ${t(
+              'campaign_analytics_range_capped',
+              'limited to the last {{days}} days',
+              { days: CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS }
+            )}`
+          : ''}
+        {hasWeekly ? ` · ${t('campaign_analytics_rollup', 'daily / weekly rollups')}` : ''}
       </span>
     </div>
   );

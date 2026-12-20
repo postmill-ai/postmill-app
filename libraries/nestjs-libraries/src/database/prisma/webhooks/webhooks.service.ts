@@ -3,6 +3,7 @@ import { WebhooksRepository } from '@postmill-ai/nestjs-libraries/database/prism
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { WebhooksDto } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { redactErrorFields, redactSecrets } from '@postmill-ai/provider-kernel';
 import {
   SUPPORTED_WEBHOOK_EVENTS,
   WebhookEventType,
@@ -59,16 +60,25 @@ export class WebhooksService {
 
     if (!webhooks.length) return;
 
+    // Redact only provider-error fields before serializing (e.g. a timeout
+    // message containing an access token) so user-authored comment content and
+    // author names are never rewritten by the secret redactor.
+    const safePayload = redactErrorFields(payload);
+
     await Promise.allSettled(
       webhooks.map(async (webhook) => {
         try {
           await safeFetch(webhook.url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ event: eventType, ...payload }),
+            body: JSON.stringify({ event: eventType, ...safePayload }),
           });
         } catch (err) {
-          this._logger.warn(`Webhook dispatch failed for ${webhook.url}: ${(err as Error)?.message}`);
+          this._logger.warn(
+            `Webhook dispatch failed for ${redactSecrets(webhook.url)}: ${redactSecrets(
+              (err as Error)?.message || ''
+            )}`
+          );
         }
       })
     );

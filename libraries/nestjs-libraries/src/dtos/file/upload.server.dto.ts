@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class UploadServerBodyDto {
@@ -16,4 +16,41 @@ export class UploadServerBodyDto {
   @IsOptional()
   @IsIn(['design-preview', 'design-asset'])
   internal?: 'design-preview' | 'design-asset';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  designId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  outputId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  formatId?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === '' || value == null ? undefined : Number(value))
+  @IsInt()
+  @Min(0)
+  pageNumber?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  sourceDesignName?: string;
+
+  // Client-generated identity for this upload attempt. A retried request with
+  // the same key returns the committed File row without storing a second
+  // object, matching `/files/save-media`.
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  @Matches(/^[A-Za-z0-9._:-]+$/, {
+    message: 'saveAttemptKey must be a stable identifier',
+  })
+  saveAttemptKey?: string;
 }

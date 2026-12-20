@@ -56,7 +56,7 @@ export class AiDesignerAttachmentsService {
       }
       let bytes: Buffer;
       try {
-        const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+        const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
         bytes = await adapter.readFile(file.path);
       } catch {
         throw new AiDesignerValidationException('An attachment could not be read from storage.');

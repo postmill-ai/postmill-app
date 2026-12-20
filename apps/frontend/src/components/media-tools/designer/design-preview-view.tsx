@@ -164,7 +164,7 @@ export const DesignPreviewView: FC<{
           </div>
 
           {data.approvedAt ? (
-            <div className="rounded-md bg-positive/10 p-3 text-[12px] text-positive">
+            <div className="rounded-md bg-(--positive)/10 p-3 text-[12px] text-(--positive)">
               <strong>{t('designer_approved', 'Approved')}</strong>
               <p>{t('designer_approved_by_on', 'Approved by {{name}} on {{date}}.', {
                 name: data.approvedBy || t('designer_client', 'Client'),

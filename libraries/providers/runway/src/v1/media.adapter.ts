@@ -19,6 +19,79 @@ import {
 
 const BASE = 'https://api.dev.runwayml.com/v1';
 const API_VERSION = '2024-11-06';
+const DEFAULT_VIDEO_DURATION = 5;
+
+// Runway's image_to_video schema (version 2024-11-06) declares `duration` as an integer.
+// The studio's Duration select submits the strings '5'/'10' and the public API's
+// `durationSeconds` may be fractional, so normalize before building the body: round to
+// the nearest second and fall back to the default when the value is absent or unusable.
+function normalizeVideoDuration(value: unknown): number {
+  if (value === undefined || value === null || value === '') return DEFAULT_VIDEO_DURATION;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return DEFAULT_VIDEO_DURATION;
+  const seconds = Math.round(parsed);
+  return seconds > 0 ? seconds : DEFAULT_VIDEO_DURATION;
+}
+
+type RatioOrientation = 'wide' | 'tall' | 'square';
+
+// gen3a_turbo predates Runway's 720p ratio family and only accepts these two
+// values; sending it the newer default (1280:720) is rejected with a 400.
+const GEN3A_TURBO_RATIOS = ['1280:768', '768:1280'];
+const ORIENTATION_HINTS: Record<string, RatioOrientation> = {
+  '16:9': 'wide',
+  '9:16': 'tall',
+  '1:1': 'square',
+};
+const NEWER_MODEL_RATIOS: Record<RatioOrientation, string> = {
+  wide: '1280:720',
+  tall: '720:1280',
+  square: '960:960',
+};
+
+function ratioOrientation(ratio?: string): RatioOrientation | undefined {
+  const match = ratio ? /^(\d+):(\d+)$/.exec(ratio.trim()) : null;
+  if (!match) return undefined;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!width || !height) return undefined;
+  if (width === height) return 'square';
+  return width > height ? 'wide' : 'tall';
+}
+
+// Runway's image-to-video models do not share one ratio vocabulary. Pick the
+// default per model and translate orientation hints (`aspect` from the public
+// API, or the coarse `16:9`/`9:16` aspectRatio it sends) into a documented
+// value. Coercing stale saved defaults (e.g. a gen3a_turbo default persisted as
+// 1280:720) here keeps an invalid ratio from ever reaching the provider.
+function resolveVideoRatio(
+  model: string,
+  options?: Pick<MediaGenerateOptions, 'aspect' | 'aspectRatio'>,
+  inputRatio?: string,
+): string {
+  // A requested orientation (the public API's `16:9`/`9:16`, or KAN-1207's
+  // `aspect`/`aspectRatio` pair) beats a stored org/studio ratio.
+  const hinted = options?.aspectRatio ? ORIENTATION_HINTS[options.aspectRatio] : undefined;
+  if (hinted) {
+    if (model === 'gen3a_turbo') return hinted === 'tall' ? '768:1280' : '1280:768';
+    return NEWER_MODEL_RATIOS[hinted];
+  }
+  const requested = inputRatio || options?.aspectRatio;
+  if (model === 'gen3a_turbo') {
+    if (requested && GEN3A_TURBO_RATIOS.includes(requested)) return requested;
+    const orientation =
+      (requested ? ORIENTATION_HINTS[requested] ?? ratioOrientation(requested) : undefined) ??
+      options?.aspect;
+    return orientation === 'tall' ? '768:1280' : '1280:768';
+  }
+  if (requested) {
+    // An explicit provider ratio (e.g. 1584:672) is already valid for the newer
+    // models and must pass through unchanged.
+    const orientation = ORIENTATION_HINTS[requested];
+    return orientation ? NEWER_MODEL_RATIOS[orientation] : requested;
+  }
+  return options?.aspect ? NEWER_MODEL_RATIOS[options.aspect] : NEWER_MODEL_RATIOS.wide;
+}
 
 interface RunwayTaskCreateResponse {
   id?: string;
@@ -101,14 +174,21 @@ export class RunwayAdapter implements MediaProviderAdapter {
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     // Source image arrives as the native `promptImage` field in `options.input` (the
     // studio's media picker) or the legacy `options.sourceUrl`. Other native params
-    // (duration, ratio, seed) ride `options.input` straight into the body.
+    // (ratio, seed) ride `options.input` straight into the body; `duration` is normalized
+    // below because its studio select value is a string.
     const input = (options?.input || {}) as Record<string, unknown>;
-    const { promptImage: inputImage, ...rest } = input;
+    const {
+      promptImage: inputImage,
+      ratio: inputRatio,
+      duration: inputDuration,
+      ...rest
+    } = input;
     const promptImage =
       (typeof inputImage === 'string' ? inputImage : undefined) || options?.sourceUrl;
     if (!promptImage) {
       throw new Error('Runway video generation requires a source image');
     }
+    const duration = normalizeVideoDuration(inputDuration ?? options?.durationSeconds);
     const model = options?.model || 'gen4_turbo';
     const res = await this._fetch(`${BASE}/image_to_video`, {
       method: 'POST',
@@ -117,9 +197,12 @@ export class RunwayAdapter implements MediaProviderAdapter {
         promptImage,
         promptText: prompt,
         model,
-        duration: options?.durationSeconds || 5,
-        ratio: '1280:720',
-        ...(options?.aspectRatio ? { ratio: options.aspectRatio } : {}),
+        duration,
+        ratio: resolveVideoRatio(
+          model,
+          options,
+          typeof inputRatio === 'string' ? inputRatio : undefined,
+        ),
         ...rest,
       }),
     });

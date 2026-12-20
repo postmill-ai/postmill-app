@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -36,6 +36,15 @@ export interface NotificationPreferences {
   categories: Record<NotificationCategory, ChannelToggles>;
   digestFrequency: 'instant' | 'daily' | 'weekly' | 'never';
 }
+
+// Only the fields the user changed. Sending a patch instead of a full snapshot
+// keeps concurrent saves from overwriting unrelated preferences, and lets the
+// backend merge each change onto the latest persisted row.
+type NotificationPreferencePatch = {
+  masters?: Partial<ChannelToggles>;
+  categories?: Partial<Record<NotificationCategory, Partial<ChannelToggles>>>;
+  digestFrequency?: NotificationPreferences['digestFrequency'];
+};
 
 const CATEGORY_ORDER: NotificationCategory[] = [
   'post_published',
@@ -89,7 +98,8 @@ const Toggle: React.FC<{
   checked: boolean;
   onChange: (checked: boolean) => void;
   label?: string;
-}> = ({ checked, onChange, label }) => {
+  labelledBy?: string;
+}> = ({ checked, onChange, label, labelledBy }) => {
   return (
     <label className="inline-flex items-center gap-[8px] cursor-pointer">
       <input
@@ -97,8 +107,9 @@ const Toggle: React.FC<{
         className="sr-only peer"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
+        aria-labelledby={labelledBy}
       />
-      <div className="relative w-[44px] h-[24px] bg-newTableBorder peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary" />
+      <div className="relative w-[44px] h-[24px] bg-newTableBorder rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
       {label && <span className="text-[13px] text-textColor">{label}</span>}
     </label>
   );
@@ -106,85 +117,155 @@ const Toggle: React.FC<{
 
 export const NotificationPreferencesPanel: React.FC = () => {
   const t = useT();
+  const ids = useId();
   const fetch = useFetch();
   const toaster = useToaster();
-  const { data, isLoading, error, mutate } = useNotificationPreferences();
+  const { data, error, mutate } = useNotificationPreferences();
   const [local, setLocal] = useState<NotificationPreferences | null>(null);
   const [saving, setSaving] = useState(false);
+  const localRef = useRef<NotificationPreferences | null>(null);
+  const serverRef = useRef<NotificationPreferences | null>(null);
+  const queueRef = useRef<NotificationPreferencePatch[]>([]);
+  const drainingRef = useRef(false);
+
+  const commitLocal = useCallback((next: NotificationPreferences) => {
+    localRef.current = next;
+    setLocal(next);
+  }, []);
 
   useEffect(() => {
-    if (data) {
-      setLocal(data);
-    }
-  }, [data]);
+    if (!data) return;
+    serverRef.current = data;
+    // While saves are in flight or queued, keep the optimistic state produced
+    // by the user's latest action; a cache refresh must not roll it back to an
+    // older persisted row.
+    if (drainingRef.current || queueRef.current.length > 0) return;
+    commitLocal(data);
+  }, [data, commitLocal]);
 
-  const savePreferences = useCallback(
-    async (next: NotificationPreferences) => {
-      setSaving(true);
-      try {
-        const res = await fetch('/notifications/preferences', {
-          method: 'POST',
-          body: JSON.stringify({
-            masters: next.masters,
-            categories: next.categories,
-            digestFrequency: next.digestFrequency,
-          }),
-        });
-        if (!res.ok) {
+  // Saves are serialized client-side and each one carries only the changed
+  // field. The final response is therefore built on top of every earlier patch,
+  // and an older response can never overwrite a newer user action.
+  const drainSaves = useCallback(async () => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
+    setSaving(true);
+    try {
+      while (queueRef.current.length > 0) {
+        const patch = queueRef.current[0];
+        let res: Response | null = null;
+        try {
+          res = await fetch('/notifications/preferences', {
+            method: 'POST',
+            body: JSON.stringify(patch),
+          });
+        } catch {
+          res = null;
+        }
+
+        if (!res?.ok) {
+          queueRef.current = [];
+          let fresh: NotificationPreferences | undefined;
+          try {
+            fresh = await mutate();
+          } catch {
+            fresh = undefined;
+          }
+          // Roll back the optimistic edits: the panel must not present
+          // unpersisted values as saved.
+          const rollback = fresh ?? serverRef.current;
+          if (rollback) commitLocal(rollback);
           toaster.show(t('save_failed', 'Failed to save'), 'warning');
           return;
         }
-        const saved = await res.json();
-        setLocal(saved);
-        mutate(saved, false);
-        toaster.show(t('settings_updated', 'Settings Updated'), 'success');
-      } finally {
-        setSaving(false);
+
+        const saved = (await res.json()) as NotificationPreferences;
+        serverRef.current = saved;
+        queueRef.current.shift();
+        if (queueRef.current.length === 0) {
+          commitLocal(saved);
+          mutate(saved, false);
+        }
       }
+      toaster.show(t('settings_updated', 'Settings Updated'), 'success');
+    } catch {
+      queueRef.current = [];
+      let fresh: NotificationPreferences | undefined;
+      try {
+        fresh = await mutate();
+      } catch {
+        fresh = undefined;
+      }
+      const rollback = fresh ?? serverRef.current;
+      if (rollback) commitLocal(rollback);
+      toaster.show(t('save_failed', 'Failed to save'), 'warning');
+    } finally {
+      drainingRef.current = false;
+      setSaving(false);
+      // A change made while a failed save was rolling back was queued after the
+      // queue was cleared; give it its own save pass instead of dropping it.
+      if (queueRef.current.length > 0) {
+        void drainSaves();
+      }
+    }
+  }, [fetch, mutate, toaster, t, commitLocal]);
+
+  const enqueuePatch = useCallback(
+    (patch: NotificationPreferencePatch) => {
+      queueRef.current.push(patch);
+      void drainSaves();
     },
-    [fetch, mutate, toaster, t]
+    [drainSaves]
   );
 
   const updateMaster = useCallback(
     (channel: NotificationChannel, value: boolean) => {
-      if (!local) return;
-      const next = {
-        ...local,
-        masters: { ...local.masters, [channel]: value },
-      };
-      setLocal(next);
-      savePreferences(next);
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({
+        ...current,
+        masters: { ...current.masters, [channel]: value },
+      });
+      const patch: Partial<ChannelToggles> = {};
+      patch[channel] = value;
+      enqueuePatch({ masters: patch });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const updateCategory = useCallback(
     (category: NotificationCategory, channel: NotificationChannel, value: boolean) => {
-      if (!local) return;
-      const next = {
-        ...local,
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({
+        ...current,
         categories: {
-          ...local.categories,
+          ...current.categories,
           [category]: {
-            ...(local.categories[category] ?? EMPTY_TOGGLES),
+            ...(current.categories[category] ?? EMPTY_TOGGLES),
             [channel]: value,
           },
         },
-      };
-      setLocal(next);
-      savePreferences(next);
+      });
+      const channelPatch: Partial<ChannelToggles> = {};
+      channelPatch[channel] = value;
+      const categoryPatch: Partial<
+        Record<NotificationCategory, Partial<ChannelToggles>>
+      > = {};
+      categoryPatch[category] = channelPatch;
+      enqueuePatch({ categories: categoryPatch });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const updateDigest = useCallback(
     (value: NotificationPreferences['digestFrequency']) => {
-      if (!local) return;
-      const next = { ...local, digestFrequency: value };
-      setLocal(next);
-      savePreferences(next);
+      const current = localRef.current;
+      if (!current) return;
+      commitLocal({ ...current, digestFrequency: value });
+      enqueuePatch({ digestFrequency: value });
     },
-    [local, savePreferences]
+    [commitLocal, enqueuePatch]
   );
 
   const allCategories = useMemo(() => {
@@ -201,31 +282,31 @@ export const NotificationPreferencesPanel: React.FC = () => {
     }));
   }, [local]);
 
-  if (isLoading || !local) {
+  if (!local) {
+    if (error) {
+      return (
+        <div className="flex flex-col gap-[16px]">
+          <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
+          <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] flex flex-col items-center gap-[12px]">
+            <span className="text-[14px] text-red-500">
+              {t('failed_to_load_preferences', 'Failed to load preferences')}
+            </span>
+            <button
+              className="text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] px-[16px] py-[8px] hover:bg-boxHover transition-colors"
+              onClick={() => mutate()}
+            >
+              {t('try_again', 'Try again')}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="flex flex-col gap-[16px]">
         <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] animate-pulse">
           {t('loading', 'Loading')}
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex flex-col gap-[16px]">
-        <div className="text-[20px]">{t('notifications', 'Notifications')}</div>
-        <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] flex flex-col items-center gap-[12px]">
-          <span className="text-[14px] text-red-500">
-            {t('failed_to_load_preferences', 'Failed to load preferences')}
-          </span>
-          <button
-            className="text-[13px] bg-newBgColorInner border border-newTableBorder rounded-[8px] px-[16px] py-[8px] hover:bg-boxHover transition-colors"
-            onClick={() => window.location.reload()}
-          >
-            {t('try_again', 'Try again')}
-          </button>
         </div>
       </div>
     );
@@ -245,7 +326,7 @@ export const NotificationPreferencesPanel: React.FC = () => {
 
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] flex flex-col gap-[24px]">
         <div>
-          <h4 className="text-[16px] font-semibold mb-[4px]">
+          <h4 id={`${ids}-channels-heading`} className="text-[16px] font-semibold mb-[4px]">
             {t('notification_channels', 'Channels')}
           </h4>
           <p className="text-[13px] text-newTableText mb-[12px]">
@@ -260,10 +341,16 @@ export const NotificationPreferencesPanel: React.FC = () => {
                 key={channel}
                 className="flex items-center justify-between border border-newTableBorder rounded-[8px] p-[12px]"
               >
-                <span className="text-[14px]">{t(CHANNEL_LABEL_KEYS[channel][0], CHANNEL_LABEL_KEYS[channel][1])}</span>
+                <span
+                  id={`${ids}-channel-${channel}-label`}
+                  className="text-[14px]"
+                >
+                  {t(CHANNEL_LABEL_KEYS[channel][0], CHANNEL_LABEL_KEYS[channel][1])}
+                </span>
                 <Toggle
                   checked={local.masters[channel]}
                   onChange={(value) => updateMaster(channel, value)}
+                  labelledBy={`${ids}-channels-heading ${ids}-channel-${channel}-label`}
                 />
               </div>
             ))}
@@ -284,7 +371,11 @@ export const NotificationPreferencesPanel: React.FC = () => {
             <div className="grid grid-cols-[1fr_repeat(3,auto)] gap-[12px] px-[16px] py-[10px] bg-newTableHeader text-[12px] text-newTableText uppercase tracking-wider">
               <span>{t('category', 'Category')}</span>
               {CHANNEL_ORDER.map((channel) => (
-                <span key={channel} className="text-center w-[60px]">
+                <span
+                  key={channel}
+                  id={`${ids}-column-${channel}`}
+                  className="text-center w-[60px]"
+                >
                   {t(CHANNEL_LABEL_KEYS[channel][0], CHANNEL_LABEL_KEYS[channel][1])}
                 </span>
               ))}
@@ -296,12 +387,18 @@ export const NotificationPreferencesPanel: React.FC = () => {
                   idx !== allCategories.length - 1 ? 'border-b border-newTableBorder' : ''
                 }`}
               >
-                <span className="text-[14px]">{t(row.label[0], row.label[1])}</span>
+                <span
+                  id={`${ids}-category-${row.category}-label`}
+                  className="text-[14px]"
+                >
+                  {t(row.label[0], row.label[1])}
+                </span>
                 {row.channels.map(({ channel, checked, disabled }) => (
                   <div key={channel} className="flex justify-center w-[60px]">
                     <Toggle
                       checked={checked}
                       onChange={(value) => updateCategory(row.category, channel, value)}
+                      labelledBy={`${ids}-category-${row.category}-label ${ids}-column-${channel}`}
                     />
                   </div>
                 ))}
@@ -311,10 +408,16 @@ export const NotificationPreferencesPanel: React.FC = () => {
         </div>
 
         <div className="border-t border-newTableBorder pt-[24px]">
-          <h4 className="text-[16px] font-semibold mb-[4px]">
+          <h4
+            id={`${ids}-digest-heading`}
+            className="text-[16px] font-semibold mb-[4px]"
+          >
             {t('digest_settings', 'Digest')}
           </h4>
-          <p className="text-[13px] text-newTableText mb-[12px]">
+          <p
+            id={`${ids}-digest-description`}
+            className="text-[13px] text-newTableText mb-[12px]"
+          >
             {t(
               'digest_settings_description',
               'Choose how often to receive summary emails for supported notification categories.'
@@ -326,7 +429,9 @@ export const NotificationPreferencesPanel: React.FC = () => {
               updateDigest(e.target.value as NotificationPreferences['digestFrequency'])
             }
             disabled={saving}
-            className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
+            aria-labelledby={`${ids}-digest-heading`}
+            aria-describedby={`${ids}-digest-description`}
+            className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary focus-visible:ring-offset-2 focus-visible:ring-offset-newBgColorInner"
           >
             <option value="instant">{t('instant', 'Instant')}</option>
             <option value="daily">{t('daily', 'Daily')}</option>

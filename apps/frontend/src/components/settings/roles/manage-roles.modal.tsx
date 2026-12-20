@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import {
   RoleItem,
   useRoles,
@@ -52,7 +53,7 @@ export const ManageRolesModal: React.FC = () => {
     (role: RoleItem) => {
       setEditor({
         mode: 'create',
-        name: t('role_name_copy', '{{name}} (Copy)', { name: role.name }),
+        name: t('role_name_copy', '{{name}} (Copy)', { name: role.name, interpolation: { escapeValue: false } }),
         description: role.description || '',
         permissionIds: role.permissions.map((rp) => rp.permission.id),
       });
@@ -66,7 +67,7 @@ export const ManageRolesModal: React.FC = () => {
         !(await deleteDialog(
           t(
             'delete_role_confirm',
-            'Are you sure you want to delete this role? Members assigned to it will need a new role.'
+            'Are you sure you want to delete this role? You can only delete a role that has no members assigned to it.'
           )
         ))
       ) {
@@ -76,7 +77,11 @@ export const ManageRolesModal: React.FC = () => {
         method: 'DELETE',
       });
       if (!res.ok) {
-        toaster.show(t('role_delete_failed', 'Failed to delete role'), 'warning');
+        const message = await readErrorMessage(
+          res,
+          t('role_delete_failed', 'Failed to delete role')
+        );
+        toaster.show(message, 'warning');
         return;
       }
       toaster.show(t('role_deleted', 'Role deleted'), 'success');

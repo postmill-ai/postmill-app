@@ -4,6 +4,12 @@ import React, { FC, useCallback, useEffect, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import type { VideoClip } from '../designer.store';
 import { useMediaVoices } from '../use-media-voices';
 import { readErrorMessage } from '../read-error-message';
@@ -68,6 +74,15 @@ export const VoiceoverClipSection: FC<VoiceoverClipSectionProps> = ({
         ...(provider ? { provider } : {}),
       });
       if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
         toaster.show(
           await readErrorMessage(res, t('voiceover_generation_failed', 'Voiceover generation failed')),
           'warning'
@@ -114,7 +129,7 @@ export const VoiceoverClipSection: FC<VoiceoverClipSectionProps> = ({
 
   return (
     <div className="pt-1 border-t border-studioBorder space-y-2">
-      <div className="text-[11px] text-textColor/50">{t('designer_voiceover_section', 'Voiceover')}</div>
+      <div className="text-[11px] text-newTableText">{t('designer_voiceover_section', 'Voiceover')}</div>
       <textarea
         value={script}
         onChange={(e) => setScript(e.target.value)}

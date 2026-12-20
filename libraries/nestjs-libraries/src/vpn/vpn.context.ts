@@ -10,10 +10,17 @@ type VpnCtx = { dispatcher?: Dispatcher };
 
 const als = new AsyncLocalStorage<VpnCtx>();
 
+// Enter `dispatcher` for the async subtree of `fn`. An undefined dispatcher does
+// NOT open an empty context: it inherits the caller's ambient dispatcher, so a
+// nested out-of-publish call (a token refresh inside a channel-scoped release
+// deletion, a tool call retried inside a dispatcher) keeps the proxy when its
+// own re-resolution finds nothing. With no ambient dispatcher this is direct
+// egress, as before.
 export function runWithVpnDispatcher<T>(
   dispatcher: Dispatcher | undefined,
   fn: () => Promise<T> | T,
 ): Promise<T> | T {
+  if (!dispatcher) return fn();
   return als.run({ dispatcher }, fn);
 }
 

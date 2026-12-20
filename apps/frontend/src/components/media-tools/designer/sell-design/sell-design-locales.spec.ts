@@ -1,0 +1,36 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages';
+
+const dialogSource = fs.readFileSync(path.join(__dirname, 'sell-design-dialog.tsx'), 'utf8');
+const failureKeys = [...new Set(
+  [...dialogSource.matchAll(/\bt\('(sell_(?:error|job_error)_[^']+)'/g)].map((match) => match[1]),
+)].sort();
+const localeRoot = path.resolve(
+  __dirname,
+  '../../../../../../../libraries/react-shared-libraries/src/translation/locales',
+);
+const readCatalog = (locale: string) => JSON.parse(
+  fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
+) as Record<string, string>;
+
+describe('Sell Design failure copy catalogs', () => {
+  const english = readCatalog('en');
+
+  it('extracts every failure copy key used by the dialog', () => {
+    expect(failureKeys).toContain('sell_error_handler_unavailable');
+    expect(failureKeys.length).toBeGreaterThanOrEqual(13);
+  });
+
+  it.each(SUPPORTED_LANGUAGES)('%s localizes every failure copy key', (locale) => {
+    const catalog = readCatalog(locale);
+    for (const key of failureKeys) {
+      expect(catalog[key], `${locale}:${key}`).toBeTypeOf('string');
+      expect(String(catalog[key]).trim().length, `${locale}:${key}`).toBeGreaterThan(0);
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale}:${key} is untranslated`).not.toBe(english[key]);
+      }
+    }
+  });
+});

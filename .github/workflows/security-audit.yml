@@ -29,34 +29,7 @@ jobs:
           node-version: '24.19.0'
 
       - name: Install native dependencies for node-canvas
-        run: |
-          # azure.archive.ubuntu.com (the runner default) has been stalling/crawling for
-          # days (2026-08-18/19). Try it once with bounded timeouts; on failure rewrite
-          # the apt sources to archive.ubuntu.com and try again. apt's 25s socket timeouts
-          # catch dead connections; the outer `timeout` bounds a crawling-but-alive mirror.
-          ok=0
-          for i in 1 2; do
-            if [ "$i" = "2" ]; then
-              echo "::warning::default mirror failed; switching apt sources to archive.ubuntu.com"
-              # GitHub runners route Ubuntu packages through a mirror list
-              # (mirror+file:/etc/apt/apt-mirrors.txt) that currently resolves to the
-              # stalling azure.archive.ubuntu.com. Rewrite the LIST FILE — that covers
-              # every mirror+file: source regardless of format — plus any direct URLs.
-              echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
-              sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
-                /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-            fi
-            if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
-              && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y \
-                libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++ libpixman-1-dev; then
-              ok=1; break
-            fi
-            echo "::warning::apt attempt $i failed or stalled"
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::apt-get failed on both mirrors"
-            exit 1
-          fi
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install dependencies
         run: pnpm install
@@ -70,9 +43,6 @@ jobs:
         #
         # Advisory allowlist (reviewed 2026-11-17): advisories with NO patched version
         # ("patched: <0.0.0"), each unreachable in practice:
-        #   GHSA-ch52-4w7c-c8xp  http-cache-semantics — dev-only: @swc/cli → bin-wrapper → got (build tooling, never ships)
-        #   GHSA-86w9-cpqp-85rv  node-forge   — @copilotkit/runtime → @langchain/google-gauth → gtoken → google-p12-pem;
-        #                                     the LangChain Google-auth path is never exercised (Google provider uses the AI SDK)
         #   GHSA-mrhx-c7xc-m3w5  zod          — the repo's own zod is 4.6.7 (patched ≥4.6.6); the flagged instances are the
         #                                     zod 3.25.x line pinned by @copilotkit/* and `ai` peer requirements, and no
         #                                     patched 3.x release exists (latest 3.25.76 is still flagged)
@@ -96,11 +66,6 @@ jobs:
         #                                     (verified 2026-10-28 across dist/); GraphQLPhoneNumber is never
         #                                     registered in the /chat schema, so the exponential-backtracking
         #                                     regex never runs. The CopilotKit bump follow-up removes this too.
-        #   GHSA-fc5q-39xc-vjpf  picomatch    — ReDoS through single-branch repeated extglobs, affecting <=4.0.7.
-        #                                     Verified 2026-11-17: the advisory has no patched release. The only lockfile
-        #                                     paths are dev/build tooling: root @swc/cli → tinyglobby, apps/backend
-        #                                     @nestjs/cli → @angular-devkit/core, and eslint-config-next → fast-glob →
-        #                                     micromatch. Production code neither imports picomatch nor passes user globs to it.
         # Drop entries the moment a patched release exists. Any NON-allowlisted
         # high/critical advisory fails the job.
         run: |
@@ -116,12 +81,9 @@ jobs:
             exit 0
           fi
           ALLOWED='[
-            "https://github.com/advisories/GHSA-ch52-4w7c-c8xp",
-            "https://github.com/advisories/GHSA-86w9-cpqp-85rv",
             "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
             "https://github.com/advisories/GHSA-xcx6-jx8p-x3h5",
-            "https://github.com/advisories/GHSA-x8rm-f576-gq67",
-            "https://github.com/advisories/GHSA-fc5q-39xc-vjpf"
+            "https://github.com/advisories/GHSA-x8rm-f576-gq67"
           ]'
           REMAINING=$(echo "$OUT" | jq -c --argjson allowed "$ALLOWED" \
             '[.advisories[] | select(.url as $u | $allowed | index($u) | not) | {module: .module_name, severity, url}]')
@@ -130,37 +92,20 @@ jobs:
             echo "::error::high/critical advisories present (see above)"
             exit 1
           fi
-          echo "::warning::Only allowlisted unfixable advisories remain (http-cache-semantics, node-forge, zod, msal-node, graphql-scalars, picomatch — see step comment). Revisit when patched releases ship."
+          echo "::warning::Only allowlisted unfixable advisories remain (zod, msal-node, graphql-scalars — see step comment). Revisit when patched releases ship."
           exit 0
 
+      # The adapters moved to libraries/providers/*/src; the old
+      # nestjs-libraries directories are now re-export shims. The guard scans
+      # both surfaces (and keeps the allowlist / regexes in one testable file).
       - name: Check for reintroduced channel env reads
-        run: |
-          if grep -rn 'getEnvOr(' libraries/nestjs-libraries/src/integrations/social/; then
-            echo "ERROR: getEnvOr() must not be used in social providers. Use getOrgCredential or clientInformation instead."
-            exit 1
-          fi
-          for VAR in X_API_KEY X_API_SECRET LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET REDDIT_CLIENT_ID REDDIT_CLIENT_SECRET FACEBOOK_APP_ID FACEBOOK_APP_SECRET INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET THREADS_APP_ID THREADS_APP_SECRET YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET TIKTOK_CLIENT_ID TIKTOK_CLIENT_SECRET PINTEREST_CLIENT_ID PINTEREST_CLIENT_SECRET DRIBBBLE_CLIENT_ID DRIBBBLE_CLIENT_SECRET DISCORD_CLIENT_ID DISCORD_CLIENT_SECRET DISCORD_BOT_TOKEN_ID SLACK_ID SLACK_SECRET MASTODON_CLIENT_ID MASTODON_CLIENT_SECRET MASTODON_URL MEWE_APP_ID MEWE_API_KEY MEWE_HOST KICK_CLIENT_ID KICK_SECRET TWITCH_CLIENT_ID TWITCH_CLIENT_SECRET VK_ID WHOP_CLIENT_ID TUMBLR_CLIENT_ID TUMBLR_CLIENT_SECRET TELEGRAM_TOKEN GOOGLE_GMB_CLIENT_ID GOOGLE_GMB_CLIENT_SECRET NEYNAR_CLIENT_ID NEYNAR_SECRET_KEY; do
-            if grep -rn "process\.env\.$VAR" libraries/nestjs-libraries/src/integrations/social/; then
-              echo "ERROR: process.env.$VAR must not be read in social providers. Use DB-backed config instead."
-              exit 1
-            fi
-          done
+        run: node tools/security/check-provider-credentials.mjs --check=social
 
       - name: Check for env var reads in short-linking adapters
-        run: |
-          if grep -rn 'process\.env' libraries/nestjs-libraries/src/short-linking/adapters/ 2>/dev/null; then
-            echo "ERROR: Short-link adapters must not read process.env for credentials"
-            exit 1
-          fi
-          echo "OK: No process.env reads in adapters"
+        run: node tools/security/check-provider-credentials.mjs --check=shortlink-env
 
       - name: Check for bare fetch() in short-linking adapters
-        run: |
-          if grep -rn '[^a-zA-Z]fetch(' libraries/nestjs-libraries/src/short-linking/adapters/ 2>/dev/null | grep -v 'safeFetch' | grep -v 'node_modules'; then
-            echo "ERROR: Short-link adapters must use safeFetch, not bare fetch()"
-            exit 1
-          fi
-          echo "OK: No bare fetch() in adapters"
+        run: node tools/security/check-provider-credentials.mjs --check=shortlink-fetch
 
       - name: Check for removed legacy email env vars
         run: |

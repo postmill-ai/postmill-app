@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, UseFilters } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
@@ -8,6 +8,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
 import { HeyGenService } from '@postmill-ai/nestjs-libraries/media/heygen/heygen.service';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 import {
   CreateAvatarVideoDto,
   TalkingPhotoVideoDto,
@@ -17,6 +18,9 @@ import {
 
 @ApiTags('HeyGen Studio')
 @Controller('/media/heygen')
+// A budget refusal on a paid HeyGen run maps to the standard 429
+// BudgetExceeded envelope (KAN-1635).
+@UseFilters(MediaBudgetFilter)
 export class HeyGenController {
   constructor(private readonly _heygen: HeyGenService) {}
 

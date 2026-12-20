@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   BaseMessage,
   HumanMessage,
@@ -19,6 +20,7 @@ import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budge
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { PROMPT_CONSTANTS } from '@postmill-ai/nestjs-libraries/ai/prompt-constants.const';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 
 const logger = new Logger('AgentGraphService');
 
@@ -48,6 +50,7 @@ const MAX_GENERATED_ITEMS = 10;
 interface WorkflowChannelsState {
   messages: BaseMessage[];
   orgId: string;
+  userId?: string;
   question: string;
   hook?: string;
   fresearch?: string;
@@ -58,7 +61,7 @@ interface WorkflowChannelsState {
   tone: 'personal' | 'company';
   content?: {
     content: string;
-    website?: string;
+    website?: string | null;
     prompt?: string;
     image?: string;
   }[];
@@ -82,16 +85,19 @@ const hook = z.object({
     ),
 });
 
-const contentZod = (
+export const contentZod = (
   isPicture: boolean,
   format: 'one_short' | 'one_long' | 'thread_short' | 'thread_long'
 ) => {
   const content = z.object({
     content: z.string().describe('Content for the new post'),
+    // OpenAI's strict json_schema requires every property to appear in
+    // `required`; nullable alone lets the model omit the key when there is no
+    // website. Do not add `.optional()` here (or to any other property in a
+    // schema passed to `withStructuredOutput`).
     website: z
       .string()
       .nullable()
-      .optional()
       .describe(
         "Website for the new post if exists, If one of the post present a brand, website link must be to the root domain of the brand or don't include it, website url should contain the brand name"
       ),
@@ -129,6 +135,7 @@ export class AgentGraphService {
     private _aiMediaService: AiMediaService,
     private _budget: BudgetService,
     private _guardrails: GuardrailService,
+    private _notificationService?: NotificationService,
   ) {}
 
   // Spend for the generator's LLM calls is recorded by the langchain model
@@ -149,6 +156,7 @@ export class AgentGraphService {
         tone: null,
         question: null,
         orgId: null,
+        userId: null,
         hook: null,
         content: null,
         date: null,
@@ -370,20 +378,54 @@ export class AgentGraphService {
     > | null = null;
     for (const p of items) {
       if (p.image) {
+        let upload: string | undefined;
+        // Durable identity for the File row this attempt may commit. If
+        // saveFile rejects after commit, reconcile the row before cleanup.
+        const saveAttemptKey = randomUUID();
         try {
           if (!adapter) {
             adapter = await this._storageService.getLocalAdapterForOrg(state.orgId, true);
           }
-          const upload = await adapter.uploadSimple(p.image);
+          upload = await adapter.uploadSimple(p.image);
+          // `uploadSimple` writes the downloaded bytes, so read them back to meter
+          // the row. Object-storage URLs cannot be stat()'d by FileService.
+          const bytes = await adapter.readFile(upload);
+          await this._storageService.assertWithinQuota(state.orgId, bytes.length);
           const name = upload.split('/').pop()!;
           const uploadWithId = await this._fileService.saveFile(
             state.orgId,
             name,
-            upload
+            upload,
+            undefined,
+            undefined,
+            bytes.length,
+            { saveAttemptKey }
           );
 
           all.push({ ...p, image: uploadWithId });
         } catch (err) {
+          if (upload && adapter) {
+            const reconciled = await this._reconcileSavedUpload(
+              state.orgId,
+              saveAttemptKey
+            );
+            // The row committed even though saveFile's response failed: keep
+            // both and treat the picture as saved.
+            if (reconciled.status === 'committed') {
+              all.push({ ...p, image: reconciled.file });
+              continue;
+            }
+            // Delete only when a successful lookup proved no row landed. A
+            // failed lookup is inconclusive, so preserve the object.
+            if (reconciled.status === 'absent') {
+              await adapter.removeFile(upload).catch(() => undefined);
+            }
+          }
+          // A storage-quota rejection must fail the run so the caller surfaces
+          // 402 instead of silently dropping the picture.
+          if (err instanceof HttpException && err.getStatus() === 402) {
+            throw err;
+          }
           this._logger.error(
             `Failed to upload picture: ${(err as Error)?.message}`
           );
@@ -394,7 +436,79 @@ export class AgentGraphService {
       }
     }
 
+    const saved = all
+      .map((p) => p?.image)
+      .filter(
+        (image): image is { id: string; name?: string; path: string } =>
+          !!image &&
+          typeof image === 'object' &&
+          typeof image.id === 'string' &&
+          typeof image.path === 'string'
+      );
+    if (saved.length && state.userId) {
+      await this._notifyPicturesSaved(state.orgId, state.userId, saved);
+    }
+
     return { content: all };
+  }
+
+  /**
+   * Determine whether a rejected saveFile call committed its File row. Only a
+   * successful lookup returning null proves the uploaded object is orphaned; a
+   * lookup failure is inconclusive and the caller must preserve the object.
+   */
+  private async _reconcileSavedUpload(orgId: string, saveAttemptKey: string) {
+    try {
+      const file = await this._fileService.findBySaveAttemptKey(
+        orgId,
+        saveAttemptKey
+      );
+      if (file) return { status: 'committed' as const, file };
+      return { status: 'absent' as const };
+    } catch (err) {
+      this._logger.warn(
+        `Failed to reconcile uploaded picture save attempt: ${(err as Error)?.message}`
+      );
+      return { status: 'inconclusive' as const };
+    }
+  }
+
+  /**
+   * The wizard can move on (or the tab can close) after the paid pictures are
+   * written to Files, and the composer handoff only covers the first post. Leave
+   * one durable in-app notice for the requesting user pointing at a saved file so
+   * the outputs are not discoverable only by browsing Files manually.
+   */
+  private async _notifyPicturesSaved(
+    orgId: string,
+    userId: string,
+    files: { id: string; name?: string; path: string }[]
+  ) {
+    const count = files.length;
+    const first = files[0];
+    try {
+      await this._notificationService?.notify({
+        orgId,
+        category: 'media',
+        title: count === 1 ? 'Generated picture ready' : 'Generated pictures ready',
+        message:
+          count === 1
+            ? `Your generated picture "${first.name || 'picture'}" was saved to Files.`
+            : `${count} generated pictures for your post were saved to Files.`,
+        link: `/files?highlight=${encodeURIComponent(first.id)}`,
+        metadata: {
+          fileIds: files.map((file) => file.id),
+          operation: 'generator',
+        },
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Generated picture notification failed: ${(err as Error).message}`
+      );
+    }
   }
 
   async isGeneratePicture(state: WorkflowChannelsState) {
@@ -409,7 +523,7 @@ export class AgentGraphService {
     return { date: await this._postsService.findFreeDateTime(state.orgId) };
   }
 
-  async start(orgId: string, body: GeneratorDto) {
+  async start(orgId: string, body: GeneratorDto, userId?: string) {
     // Resolve the run's primary provider once so the gate targets the right cap.
     // null (AI off) → the run fails at the first model call anyway.
     const cfg = await this._aiModelProvider.resolveConfigForScope('generator', orgId);
@@ -419,7 +533,7 @@ export class AgentGraphService {
     // wrapper (`_wrapLangchainModelWithBudget`), but this early check throws
     // cleanly before the controller's first res.write — surfacing as a 4xx, not
     // a truncated stream.
-    const check = await this._budget.checkBudget('agent', orgId, cfg?.providerId);
+    const check = await this._budget.checkBudget('agent', orgId, cfg?.providerId, { checkOnly: true });
     if (!check.allowed) {
       throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'agent', orgId);
     }
@@ -465,6 +579,7 @@ export class AgentGraphService {
         format: body.format,
         tone: body.tone,
         orgId,
+        userId,
       },
       {
         streamMode: 'values',

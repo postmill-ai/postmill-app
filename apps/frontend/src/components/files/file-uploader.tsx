@@ -1,32 +1,75 @@
 'use client';
 
-import React, { FC, useCallback, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import clsx from 'clsx';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import {
+  useUppyUploader,
+  type UploadFailure,
+} from '@postmill-ai/frontend/components/files/new.uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
 
-export const FileUploader: FC<{
+export type { UploadedFile };
+
+export interface FileUploaderHandle {
+  /** Open the hidden file picker, so another control can drive this uploader. */
+  open: () => void;
+}
+
+export const FileUploader = forwardRef<FileUploaderHandle, {
   folderId: string | null;
-  onUploadComplete: () => void;
+  /**
+   * Full path of `folderId`, used by the post-unmount notice to name where the
+   * finished rows were filed (e.g. "Brand assets / Logos").
+   */
+  folderName?: string | null;
+  folderHref?: string | null;
+  /**
+   * Called with the saved rows and any files the server refused, so the host
+   * can say where the batch landed — the upload can finish after the browser
+   * has moved to another folder — and can combine both outcomes in one notice.
+   */
+  onUploadComplete: (files: UploadedFile[], failures?: UploadFailure[]) => void;
   variant?: 'default' | 'header';
-}> = ({ folderId, onUploadComplete, variant = 'default' }) => {
+}>(function FileUploader({ folderId, folderName, folderHref, onUploadComplete, variant = 'default' }, ref) {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
+  const notifyUploadComplete = useUploadCompletionNotice();
 
   const uppy = useUppyUploader({
     folderId,
+    folderName,
+    folderHref,
+    cancelOnUnmount: false,
+    // FileManager.handleUploadComplete and onLateSavedMedia both record the
+    // durable /notifications/upload-complete notice for saved rows, including
+    // a partially failed Transloadit batch.
+    hostReportsUploadComplete: true,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
-    onUploadSuccess: async () => {
-      onUploadComplete();
+    onUploadSuccess: async (files) => {
+      onUploadComplete((files ?? []) as UploadedFile[]);
+    },
+    onUploadFinished: async (files, failures) => {
+      onUploadComplete((files ?? []) as UploadedFile[], failures);
+    },
+    // The Files host can be unmounted or looking at another folder by the
+    // time a batch settles. Its onUploadComplete callback is no longer a valid
+    // delivery target, so record the durable notification here instead.
+    onLateSavedMedia: (files) => {
+      void notifyUploadComplete(files as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),
   });
+
+  useImperativeHandle(ref, () => ({
+    open: () => uploaderRef.current?.click(),
+  }), []);
 
   const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -87,4 +130,4 @@ export const FileUploader: FC<{
       </div>
     </div>
   );
-};
+});

@@ -144,10 +144,9 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     () => web3List.find((item) => item.identifier === identifier)?.component,
     [identifier]
   );
-  // In-progress token connect: the issued state nonce plus the saved set id
-  // (needed to flip the set enabled after a successful connect). Renders
-  // Web3Connect when the provider has an interactive connect component.
-  const [tokenNonce, setTokenNonce] = useState<{ nonce: string; id: string } | null>(null);
+  // In-progress token connect: the issued state nonce. Renders Web3Connect
+  // when the provider has an interactive connect component.
+  const [tokenNonce, setTokenNonce] = useState<string | null>(null);
 
   // Connected channels for this provider (the composer list) — after a
   // successful Connect the modal must SAY so, not silently offer Connect again.
@@ -191,8 +190,8 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     return out;
   });
   const [editSetupNotes, setEditSetupNotes] = useState(config?.setupNotes || '');
-  // A set must not be enabled before it is set up — BYO sets need their keys,
-  // platform-app sets become enabled after a successful Connect.
+  // Platform-app OAuth sets become enabled after a successful Connect; token
+  // and direct Connect save the set enabled first because initiation requires it.
   const [enabled, setEnabled] = useState(config?.enabled || false);
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -251,9 +250,8 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
   // set's id on success, or null when validation/save failed (the toast is
   // already shown). Shared by "Save" and by the platform-app "Connect" button,
   // which needs the set's id to bind the OAuth flow to it. `opts.enable`
-  // overrides the enabled flag for the save — direct-channel Connect enables
-  // the set up front because the connect initiation itself is gated on an
-  // enabled set (and direct sets hold no credentials to wait for).
+  // overrides the enabled flag for Connect flows whose initiation is gated on
+  // an enabled set.
   const saveConfig = useCallback(async (opts?: { enable?: boolean }): Promise<{ id: string | null } | null> => {
     const effEnabled = opts?.enable ?? enabled;
     if (!name.trim()) {
@@ -329,7 +327,15 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         return { id };
       }
       const errBody = await res.json().catch(() => ({}));
-      toaster.show(errBody.message || t('channel_save_failed', 'Failed to save channel'), 'warning');
+      toaster.show(
+        errBody.code === 'telegram_bot_in_use_by_comms'
+          ? t(
+              'telegram_bot_in_use_by_comms',
+              'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.'
+            )
+          : errBody.message || t('channel_save_failed', 'Failed to save channel'),
+        'warning'
+      );
       return null;
     } catch {
       toaster.show(t('network_error_saving', 'Network error while saving'), 'warning');
@@ -354,7 +360,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
   // real reason invisible (observed live: the Telegram /connect word outlived
   // the 1h OAuth-state TTL and the callback 400'd "Invalid or expired state").
   const completeTokenConnect = useCallback(
-    async (code: string | number, state: string, id: string) => {
+    async (code: string | number, state: string) => {
       setConnecting(true);
       try {
         const res = await fetch(`/integrations/social-connect/${identifier}`, {
@@ -388,15 +394,6 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
           toaster.show(msg, 'warning');
           return;
         }
-        // Connected — the set is fully set up now, so enable it (a set must
-        // not be enabled before it is set up).
-        if (!enabled) {
-          await fetch(`/channels/config/${id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: true }),
-          }).catch(() => undefined);
-        }
         toaster.show(t('channel_connected', 'Channel Connected!'), 'success');
         onSaved();
         onClose();
@@ -409,15 +406,16 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         setConnecting(false);
       }
     },
-    [fetch, identifier, enabled, toaster, t, onSaved, onClose]
+    [fetch, identifier, toaster, t, onSaved, onClose]
   );
 
-  // Token-provider connect (Telegram/LINE bot tokens): save the set, mint the
-  // state nonce, then either hand it to the interactive connect component
+  // Token-provider connect (Telegram/LINE bot tokens): save the set enabled
+  // (initiation rejects disabled sets), mint the state nonce, then either hand
+  // it to the interactive connect component
   // (Telegram's /connect-word discovery) or complete the token-validation
   // connect inline (LINE validates the token server-side — no user step).
   const handleTokenConnect = useCallback(async () => {
-    const saved = await saveConfig();
+    const saved = await saveConfig({ enable: true });
     if (!saved) return;
     const id = saved.id;
     if (!id) {
@@ -438,11 +436,11 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
       if (Web3Connect) {
         // Render the interactive connect (e.g. Telegram: add the bot to the
         // channel, post /connect <word>) inside this modal.
-        setTokenNonce({ nonce: data.url, id });
+        setTokenNonce(data.url);
         return;
       }
       // LINE's authenticate ignores `code` — the bot token IS the credential.
-      await completeTokenConnect('connect', data.url, id);
+      await completeTokenConnect('connect', data.url);
     } finally {
       setConnecting(false);
     }
@@ -450,13 +448,13 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
 
   // Direct-channel connect (Bluesky & co.): validate the account-credential
   // fields, save the set ENABLED (direct sets hold no app credentials, and
-  // connect initiation is gated on an enabled set), mint the state, then
-  // complete inline — code is base64(JSON) of the field values, the same
-  // payload the old composer connect flow posted.
+  // connect initiation is gated on an enabled set), mint the state, submit the
+  // credentials in a POST body, then complete inline. The server stores the
+  // validated payload under the state; nothing secret enters a URL.
   const handleDirectConnect = useCallback(async () => {
     if (!directFields) return;
     for (const field of directFields) {
-      const value = (directValues[field.key] || '').trim();
+      const value = directValues[field.key] || '';
       const splitter = field.validation.split('/');
       const regex = new RegExp(splitter.slice(1, -1).join('/'), splitter.pop());
       if (!regex.test(value)) {
@@ -484,9 +482,23 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
       }
       const payload: Record<string, string> = {};
       for (const field of directFields) {
-        payload[field.key] = (directValues[field.key] || '').trim();
+        payload[field.key] = directValues[field.key] || '';
       }
-      await completeTokenConnect(btoa(JSON.stringify(payload)), data.url, id);
+      const prepared = await fetch(
+        `/integrations/social/${identifier}/credentials`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ state: data.url, credentials: payload }),
+        }
+      );
+      if (!prepared.ok) {
+        toaster.show(
+          t('could_not_connect_to_platform', 'Could not connect to the platform'),
+          'warning'
+        );
+        return;
+      }
+      await completeTokenConnect(data.url, data.url);
     } finally {
       setConnecting(false);
     }
@@ -725,6 +737,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         type="button"
         role="switch"
         aria-checked={enabled}
+        aria-label={t('enabled', 'Enabled')}
         onClick={() => {
           if (!enabled && !isDirect && !clientId.trim() && !isConfigured && !platformConfigured) {
             toaster.show(
@@ -894,6 +907,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
           type="button"
           role="switch"
           aria-checked={vpnEnabled}
+          aria-label={t('vpn_connection', 'VPN connection')}
           onClick={() => setVpnEnabled((v) => !v)}
           className="flex items-center gap-[8px]"
         >
@@ -974,9 +988,9 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
     return (
       <div className="flex flex-col gap-[16px] min-w-[460px] mobile:min-w-0">
         <Web3Connect
-          nonce={tokenNonce.nonce}
+          nonce={tokenNonce}
           onComplete={(code, newState) => {
-            void completeTokenConnect(code, newState, tokenNonce.id);
+            void completeTokenConnect(code, newState);
           }}
         />
         <div className="flex gap-[8px]">

@@ -54,6 +54,12 @@ export class XaiMediaAdapter implements MediaProviderAdapter {
   }
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // Generation takes no source image; editing is the separate /images/edits
+    // surface. Reject before the paid request rather than returning an
+    // unconditioned image.
+    if (options?.sourceUrl) {
+      throw new Error('xAI does not support image-to-image generation through this adapter');
+    }
     const model = options?.model || 'grok-2-image-1212';
     // Pass native params through (e.g. `n`); xAI ignores anything it doesn't support.
     const input: Record<string, unknown> = {};

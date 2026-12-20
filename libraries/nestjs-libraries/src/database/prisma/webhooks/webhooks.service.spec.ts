@@ -170,6 +170,173 @@ describe('WebhooksService', () => {
       expect(safeFetchMock).not.toHaveBeenCalled();
     });
 
+    it('redacts credentials embedded in the provider error field and failure log', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['post.failed'] }),
+      ]);
+      const warnSpy = vi
+        .spyOn((service as any)._logger, 'warn')
+        .mockImplementation(() => {});
+
+      await service.dispatchEvent(orgId, 'post.failed', {
+        postId: 'p1',
+        error:
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123&client_secret=SECRET456 timed out',
+        content: 'Use https://shop.example/?code=SAVE20 password: y',
+      });
+
+      const body = JSON.parse(safeFetchMock.mock.calls[0][1].body);
+      expect(body.error).not.toContain('SECRET');
+      expect(body.error).toContain('access_token=[REDACTED]');
+      expect(body.error).toContain('client_secret=[REDACTED]');
+      expect(body.content).toBe('Use https://shop.example/?code=SAVE20 password: y');
+
+      safeFetchMock.mockRejectedValue(
+        new Error('dispatch failed for https://x.test/hook?access_token=SECRET789')
+      );
+      await service.dispatchEvent(orgId, 'post.failed', { postId: 'p1' });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][0])).not.toContain('SECRET789');
+    });
+
+    it('deep-redacts errors while preserving the non-error payload shape unchanged', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['post.failed'] }),
+      ]);
+
+      await service.dispatchEvent(orgId, 'post.failed', {
+        postId: 'p1',
+        key: 'not-secret',
+        code: 'E123',
+        password: 'not-a-secret',
+        error: {
+          message:
+            'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
+          access_token: 'SECRET123',
+          nested: {
+            client_secret: 'SECRET456',
+            refreshToken: ['SECRET789'],
+            label: 'release notes',
+          },
+          credentials: { apiKey: 'APIKEY000', keep: true },
+        },
+      });
+
+      const body = JSON.parse(safeFetchMock.mock.calls[0][1].body);
+      expect(body).toEqual({
+        event: 'post.failed',
+        postId: 'p1',
+        key: 'not-secret',
+        code: 'E123',
+        password: 'not-a-secret',
+        error: {
+          message:
+            'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
+          access_token: '[REDACTED]',
+          nested: {
+            client_secret: '[REDACTED]',
+            refreshToken: '[REDACTED]',
+            label: 'release notes',
+          },
+          credentials: { apiKey: '[REDACTED]', keep: true },
+        },
+      });
+    });
+
+    it('preserves ordinary comment prose in comment.new and comment.reply webhooks', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['comment.new', 'comment.reply'] }),
+      ]);
+      const content =
+        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+
+      await service.dispatchEvent(orgId, 'comment.new', {
+        postId: 'p1',
+        commentId: 'c1',
+        content,
+        authorName: 'Ada',
+      });
+      await service.dispatchEvent(orgId, 'comment.reply', {
+        postId: 'p1',
+        commentId: 'c2',
+        content,
+        authorName: 'Grace',
+      });
+
+      expect(safeFetchMock).toHaveBeenCalledTimes(2);
+      for (const call of safeFetchMock.mock.calls) {
+        const body = JSON.parse(call[1].body);
+        expect(body.content).toBe(content);
+        expect(call[1].body).not.toContain('[REDACTED]');
+      }
+    });
+
+    it('delivers comment content containing ?code=X and password: y unchanged', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['comment.new', 'comment.reply'] }),
+      ]);
+      const content = 'Use https://shop.example/?code=X password: y';
+      const authorName = 'Signature: Bob';
+
+      await service.dispatchEvent(orgId, 'comment.new', {
+        postId: 'p1',
+        commentId: 'c1',
+        content,
+        authorName,
+        token: 'user-value',
+        secret: 'user-value',
+        signature: 'Bob',
+        cookie: 'user-value',
+        password: 'y',
+      });
+      await service.dispatchEvent(orgId, 'comment.reply', {
+        postId: 'p1',
+        commentId: 'c2',
+        content,
+        authorName: 'Grace',
+      });
+
+      expect(safeFetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(safeFetchMock.mock.calls[0][1].body)).toEqual({
+        event: 'comment.new',
+        postId: 'p1',
+        commentId: 'c1',
+        content,
+        authorName,
+        token: 'user-value',
+        secret: 'user-value',
+        signature: 'Bob',
+        cookie: 'user-value',
+        password: 'y',
+      });
+      expect(JSON.parse(safeFetchMock.mock.calls[1][1].body)).toEqual({
+        event: 'comment.reply',
+        postId: 'p1',
+        commentId: 'c2',
+        content,
+        authorName: 'Grace',
+      });
+      for (const call of safeFetchMock.mock.calls) {
+        expect(call[1].body).not.toContain('[REDACTED]');
+      }
+    });
+
+    it('keeps already-redacted payload text idempotent', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['post.failed'] }),
+      ]);
+      const already =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out';
+
+      await service.dispatchEvent(orgId, 'post.failed', {
+        postId: 'p1',
+        error: already,
+      });
+
+      const body = JSON.parse(safeFetchMock.mock.calls[0][1].body);
+      expect(body.error).toBe(already);
+    });
+
     it('swallows a failing delivery without rejecting', async () => {
       (webhooksRepository.getWebhooks as any).mockResolvedValue([
         buildWebhook({ events: [] }),

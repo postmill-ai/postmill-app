@@ -14,9 +14,16 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   },
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: {
+    duplicate: vi.fn(),
+  },
+}));
+
 import { AiSettingsManager } from './ai-settings.manager';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 const baseSettings = {
   id: 'singleton',
@@ -167,6 +174,25 @@ describe('AiSettingsManager', () => {
 
       await manager.refreshCache();
       expect(mockGetSystemSettings.mock.calls.length).toBeGreaterThan(initialCallCount);
+    });
+  });
+
+  describe('invalidation subscriber', () => {
+    it('disconnects the duplicated connection when subscribe is rejected', async () => {
+      const subscriber = {
+        on: vi.fn(),
+        subscribe: vi
+          .fn()
+          .mockRejectedValue(
+            new Error('NOPERM this user has no permissions to run the subscribe command'),
+          ),
+        disconnect: vi.fn(),
+      };
+      (ioRedis.duplicate as any).mockReturnValue(subscriber);
+
+      await manager.onModuleInit();
+
+      await vi.waitFor(() => expect(subscriber.disconnect).toHaveBeenCalledTimes(1));
     });
   });
 });

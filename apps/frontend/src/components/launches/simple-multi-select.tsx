@@ -18,7 +18,15 @@ export const SimpleMultiSelect: FC<{
   onToggle: (value: string) => void;
   emptyLabel: string;
   searchable?: boolean;
-}> = ({ options, selectedIds, onToggle, emptyLabel, searchable }) => {
+  menuAbsolute?: boolean;
+}> = ({
+  options,
+  selectedIds,
+  onToggle,
+  emptyLabel,
+  searchable,
+  menuAbsolute = false,
+}) => {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -87,7 +95,12 @@ export const SimpleMultiSelect: FC<{
       {open && (
         <div
           role="listbox"
-          className="mt-[8px] w-full max-h-[300px] bg-newBgColor border border-newBorder rounded-[12px] shadow-lg flex flex-col"
+          className={clsx(
+            'w-full max-h-[300px] bg-newBgColor border border-newBorder rounded-[12px] shadow-lg flex flex-col',
+            menuAbsolute
+              ? 'absolute top-full inset-s-0 mt-[8px] z-50'
+              : 'mt-[8px]'
+          )}
         >
           {searchable && (
             <div className="p-[12px] border-b border-newBorder">
@@ -117,7 +130,7 @@ export const SimpleMultiSelect: FC<{
                     aria-selected={selected}
                     onClick={() => onToggle(option.value)}
                     className={clsx(
-                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-left transition-colors',
+                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-start transition-colors',
                       selected
                         ? 'bg-[#2B5CD3]/15 text-textColor'
                         : 'hover:bg-boxHover text-textColor'

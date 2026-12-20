@@ -1,7 +1,9 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { FederationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.repository';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { sign } from 'jsonwebtoken';
 import crypto from 'crypto';
@@ -40,6 +42,13 @@ interface IdentityKeys {
   privateKeyPem: string;
 }
 
+// The instance identity is a singleton row per DEPLOYMENT, not per process. Every
+// replica inserts with this fixed key, so concurrent first use collides on the
+// unique index (InstanceIdentity.singletonKey) instead of persisting divergent
+// keys; the loser then adopts the winner's row. The column default has the same
+// value — see migration 20261212091500_instance_identity_singleton.
+const FEDERATION_IDENTITY_SINGLETON_KEY = 'instance';
+
 @Injectable()
 export class FederationService {
   private _identityCache?: IdentityKeys;
@@ -47,7 +56,8 @@ export class FederationService {
   constructor(
     private _federationRepository: FederationRepository,
     private _encryptionService: EncryptionService,
-    private _designService: DesignService
+    private _designService: DesignService,
+    private _rolesService: RolesService
   ) {}
 
   private lookupHash(value: string) {
@@ -96,6 +106,19 @@ export class FederationService {
     return fromEnv.length ? fromEnv : DEFAULT_TRUSTED_REDIRECT_URIS;
   }
 
+  private cacheIdentity(identity: {
+    kid: string;
+    publicJwk: unknown;
+    privateKeyEnc: string;
+  }): IdentityKeys {
+    this._identityCache = {
+      kid: identity.kid,
+      publicJwk: identity.publicJwk as IdentityKeys['publicJwk'],
+      privateKeyPem: this._encryptionService.decrypt(identity.privateKeyEnc),
+    };
+    return this._identityCache;
+  }
+
   private async getOrCreateIdentity(): Promise<IdentityKeys> {
     if (this._identityCache) {
       return this._identityCache;
@@ -103,12 +126,7 @@ export class FederationService {
 
     const existing = await this._federationRepository.getIdentity();
     if (existing) {
-      this._identityCache = {
-        kid: existing.kid,
-        publicJwk: existing.publicJwk as IdentityKeys['publicJwk'],
-        privateKeyPem: this._encryptionService.decrypt(existing.privateKeyEnc),
-      };
-      return this._identityCache;
+      return this.cacheIdentity(existing);
     }
 
     // First boot: generate the instance's RS256 identity with zero operator
@@ -129,25 +147,25 @@ export class FederationService {
       .slice(0, 16);
 
     try {
+      // The singleton key (not the random row id) is what makes concurrent first
+      // use safe: whichever replica loses the insert hits the unique index and
+      // adopts the winner below instead of caching its own key. Relying on the
+      // independently generated `kid` never worked — distinct keys never collide.
       await this._federationRepository.createIdentity({
         kid,
+        singletonKey: FEDERATION_IDENTITY_SINGLETON_KEY,
         publicJwk,
         privateKeyEnc: this._encryptionService.encrypt(privateKeyPem),
       });
     } catch (err) {
-      // The only legitimate failure is losing the unique race with a
-      // concurrent boot. Re-read once: if a row now exists, use it. Anything
-      // else (DB down, encryption key missing) must surface, not recurse.
+      // The only legitimate failure is losing the unique race with a concurrent
+      // boot. Re-read once: if a row now exists, use it. Anything else (DB down,
+      // encryption key missing) must surface, not recurse.
       const winner = await this._federationRepository.getIdentity();
       if (!winner) {
         throw err;
       }
-      this._identityCache = {
-        kid: winner.kid,
-        publicJwk: winner.publicJwk as IdentityKeys['publicJwk'],
-        privateKeyPem: this._encryptionService.decrypt(winner.privateKeyEnc),
-      };
-      return this._identityCache;
+      return this.cacheIdentity(winner);
     }
 
     this._identityCache = { kid, publicJwk, privateKeyPem };
@@ -222,6 +240,46 @@ export class FederationService {
     return [...new Set(granted)];
   }
 
+  /**
+   * `templates:install` is a capability that creates designs and bundled media
+   * in the granting organization, so it is subordinate to the granting
+   * member's CURRENT `media:create`/`media:manage` permission — the same
+   * resolution path as `OrgRbacGuard` and the AI Designer gateway. Checked at
+   * consent and again on every install, so a role downgrade, a disabled
+   * membership, or removal from the org closes existing grants immediately.
+   * Platform super-admins bypass org-scoped RBAC (`User.isSuperAdmin`), same
+   * as `OrgRbacGuard` and `AiDesignerGateway._authorize`.
+   */
+  private async assertTemplateInstallPermission(
+    organizationId: string,
+    userId: string,
+    isSuperAdmin: boolean
+  ) {
+    if (isSuperAdmin) {
+      return;
+    }
+    const effective = await this._rolesService.getEffectivePermissions(
+      organizationId,
+      userId
+    );
+    if (
+      !effective ||
+      (!effective.permissions.includes('media:create') &&
+        !effective.permissions.includes('media:manage'))
+    ) {
+      throw new HttpException(
+        {
+          error: 'access_denied',
+          error_description:
+            'Installing templates creates media in this organization and requires the media:create permission',
+          message:
+            'Your role does not allow creating media in this organization',
+        },
+        HttpStatus.FORBIDDEN
+      );
+    }
+  }
+
   async createAuthorizationCode(
     userId: string,
     organizationId: string,
@@ -231,6 +289,7 @@ export class FederationService {
       codeChallengeMethod?: string;
       nonce?: string;
       scope?: string;
+      isSuperAdmin?: boolean;
     }
   ) {
     this.validateAuthorizeRequest(options.redirectUri);
@@ -247,7 +306,15 @@ export class FederationService {
       );
     }
 
-    const scope = this.sanitizeScope(options.scope).join(' ');
+    const scopes = this.sanitizeScope(options.scope);
+    if (scopes.includes('templates:install')) {
+      await this.assertTemplateInstallPermission(
+        organizationId,
+        userId,
+        options.isSuperAdmin === true
+      );
+    }
+    const scope = scopes.join(' ');
     const code = makeId(32);
     const codeExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -283,7 +350,7 @@ export class FederationService {
       user: {
         id: string;
         email: string;
-        activated: boolean;
+        emailVerified: boolean;
         organizations: { organizationId: string; roleRef?: { key: string } | null }[];
         profile?: {
           name?: string | null;
@@ -312,7 +379,13 @@ export class FederationService {
 
     if (scopes.includes('email')) {
       claims.email = grant.user.email;
-      claims.email_verified = grant.user.activated;
+      // Verification is an explicit, stored proof — never `activated`, which
+      // is true for OAuth sign-ups, auto-activated LOCAL accounts when email
+      // delivery is off, and accounts whose address the user typed after a
+      // provider withheld one. Placeholder addresses can never be verified.
+      claims.email_verified =
+        grant.user.emailVerified === true &&
+        !isPlaceholderLoginEmail(grant.user.email);
     }
 
     if (scopes.includes('org')) {
@@ -326,15 +399,42 @@ export class FederationService {
     return claims;
   }
 
+  /**
+   * Mirrors `FederationRepository.hasEnabledMembership`: an activated user with
+   * an enabled membership in the grant's own organization. Re-checked here at
+   * the token-signing boundary so a disabled/removed member can never receive
+   * an id_token, regardless of how the grant was loaded.
+   */
+  private hasEnabledMembership(grant: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      grant.user.activated &&
+      grant.user.organizations.some(
+        (membership) =>
+          membership.organizationId === grant.organizationId &&
+          !membership.disabled
+      )
+    );
+  }
+
   async exchangeCode(
     code: string,
     redirectUri: string,
     codeVerifier?: string
   ) {
-    const grant = await this._federationRepository.findByCode(
-      this.lookupHash(code)
-    );
-    if (!grant) {
+    const hashedCode = this.lookupHash(code);
+    const grant = await this._federationRepository.findByCode(hashedCode);
+    // Fail closed on the granting member's status: a code issued before the
+    // user was deactivated or their membership disabled/removed must not be
+    // exchanged — the id_token below is a sign-in for the store. The
+    // repository already filters these out; the explicit check keeps the
+    // invariant at the signing boundary and signs nothing.
+    if (!grant || !this.hasEnabledMembership(grant)) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
@@ -387,10 +487,23 @@ export class FederationService {
     const accessToken = 'posf_' + makeId(40);
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000); // 1 hour
 
-    await this._federationRepository.markCodeExchanged(grant.id, {
-      accessToken: this.lookupHash(accessToken),
-      tokenExpiresAt,
-    });
+    const { count } = await this._federationRepository.markCodeExchanged(
+      grant.id,
+      hashedCode,
+      {
+        accessToken: this.lookupHash(accessToken),
+        tokenExpiresAt,
+      }
+    );
+
+    // Another request consumed the code after our read: lose the race without
+    // returning an access token or overwriting the winner's grant.
+    if (count !== 1) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     const scopes = this.sanitizeScope(grant.scope || undefined);
     const { kid, privateKeyPem } = await this.getOrCreateIdentity();
@@ -422,7 +535,7 @@ export class FederationService {
     const grant = await this._federationRepository.findByAccessToken(
       this.lookupHash(accessToken)
     );
-    if (!grant) {
+    if (!grant || !this.hasEnabledMembership(grant)) {
       return null;
     }
     return this.buildClaims(grant, this.sanitizeScope(grant.scope || undefined));
@@ -433,10 +546,15 @@ export class FederationService {
    * template file into the granting org as a new design.
    *
    * The grant's persisted scope string is the authorization record —
-   * findByAccessToken already fails closed on expiry/revocation, and the
-   * capability check below runs on every call, so an identity-only grant
-   * (or one predating the scope) can never install. 401 unknown/expired
-   * token, 403 insufficient_scope when the user never consented to it.
+   * findByAccessToken already fails closed on expiry/revocation and granting-member
+   * status, and the capability check below runs on every call, so an identity-only grant
+   * (or one predating the scope) can never install. 401 rejected token,
+   * 403 insufficient_scope when the user never consented to it.
+   *
+   * Consent alone is not sufficient: the granting member's CURRENT role must
+   * still carry `media:create`/`media:manage`, so a downgrade after consent
+   * (or a disabled/removed membership) revokes the capability for existing
+   * tokens as well. 403 access_denied in that case, before any asset lands.
    */
   async installTemplate(
     accessToken: string,
@@ -445,7 +563,7 @@ export class FederationService {
     const grant = await this._federationRepository.findByAccessToken(
       this.lookupHash(accessToken)
     );
-    if (!grant) {
+    if (!grant || !this.hasEnabledMembership(grant)) {
       throw new HttpException({ error: 'invalid_token' }, HttpStatus.UNAUTHORIZED);
     }
 
@@ -463,6 +581,12 @@ export class FederationService {
         HttpStatus.FORBIDDEN
       );
     }
+
+    await this.assertTemplateInstallPermission(
+      grant.organizationId,
+      grant.userId,
+      grant.user?.isSuperAdmin === true
+    );
 
     const design = await this._designService.importDesign(
       grant.organizationId,

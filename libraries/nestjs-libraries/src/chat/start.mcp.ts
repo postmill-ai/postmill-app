@@ -7,21 +7,50 @@ import { MCPServer } from '@mastra/mcp';
 import { randomUUID, createHash } from 'crypto';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { checkAssistantAccess } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
-import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
+import {
+  buildMediaMcpServerConfig,
+  findFreeMediaMcpPort,
+  proxyMediaMcpRequest,
+} from './media-mcp';
+import {
+  MEDIA_MCP_AUDIT_CONFIG,
+  MEDIA_MCP_RATE_LIMIT,
+  MEDIA_MCP_RBAC_CONFIG,
+  MEDIA_MCP_REQUIRED_PERMISSION,
+  authorizeMediaMcpRequest,
+} from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
+import {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+} from './mcp-scopes';
+
+export {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+};
 // Two-layer auth:
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
 //
-// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v2.0.0):
+// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v3.0.0):
 // Future enhancement — run as a separate Fastify proxy in front of MCP for
 // API-key/JWT/OAuth2 auth with built-in rate limiting and scope enforcement.
 // Currently deferred because it's ESM+Fastify and this app is Express/NestJS.
@@ -34,6 +63,34 @@ declare module 'express' {
 }
 
 const logger = new Logger('startMcp');
+
+// The pinned media server owns a loopback listener; keep a handle so it can be
+// stopped explicitly (tests, graceful shutdown) instead of outliving the app.
+let mediaMcpRuntime: {
+  stop: () => Promise<void>;
+  forceClose?: () => void;
+} | null = null;
+
+export async function stopMediaMcpServer(timeoutMs = 5_000): Promise<void> {
+  const runtime = mediaMcpRuntime;
+  mediaMcpRuntime = null;
+  if (!runtime) return;
+  // The pinned stop() waits for open HTTP connections; a client that has not
+  // closed its Streamable HTTP keep-alive would block shutdown. Drop them first
+  // and never let cleanup hang the process.
+  try {
+    runtime.forceClose?.();
+  } catch {
+    // ignore — stop() still runs
+  }
+  await Promise.race([
+    runtime.stop().catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+}
 
 const fixAcceptHeader = (req: Request) => {
   const value = 'application/json, text/event-stream';
@@ -57,32 +114,13 @@ function noteRedisFallback(err: unknown) {
   );
 }
 
-async function checkMcpAccess(
-  subscriptionService: SubscriptionService,
-  organizationId: string
-): Promise<{ allowed: boolean; reason?: string }> {
-  if (!billingEnabled()) {
-    return { allowed: true };
-  }
-  const subscription =
-    await subscriptionService.getSubscriptionByOrganizationId(organizationId);
-  // Reached only when Stripe IS configured (self-host returned above), so a
-  // subscription-less hosted org must fail closed to STARTER (mcp:false) — mirrors
-  // permissions.service.ts and users.controller.ts. Do NOT fall back to SELF_HOST_PLAN
-  // here or every subscription-less hosted org would get free AGENCY-tier MCP access.
-  const tier = subscription?.subscriptionTier || 'STARTER';
-  const plan = pricing[tier];
-  if (!plan) {
-    return { allowed: false, reason: 'Unknown subscription tier' };
-  }
-  if (!plan.mcp) {
-    return {
-      allowed: false,
-      reason: 'AI-assistant access is not included in this plan. Please upgrade.',
-    };
-  }
-  return { allowed: true };
-}
+// Backward-compatible re-exports for existing MCP callers/specs; the shared
+// entitlement check now lives in subscriptions/assistant-access.ts. Not part of
+// the HTTP surface.
+export {
+  checkAssistantAccess,
+  checkAssistantAccess as checkMcpAccess,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 
 // ── Rate limiter (Redis-backed with in-memory fallback) ──
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -138,9 +176,18 @@ async function checkRateLimit(key: string): Promise<boolean> {
 export const mcpRateLimitKey = (prefix: string, req: Request): string =>
   `${prefix}:${resolveClientIp(req.headers['x-forwarded-for'], req.ip ?? 'unknown')}`;
 
-// ── In-memory idempotency cache (24h TTL) — fallback when IdempotencyFactory is unavailable ──
+// ── In-memory idempotency cache (24h TTL) — fallback when Redis is unavailable ──
 const idempotencyCache = new Map<string, { expiresAt: number }>();
-const IDEMPOTENCY_TTL_MS = 86_400_000;
+
+// MCP answers a repeated x-idempotency-key with 409 instead of replaying the
+// first response. The MCP transport writes its response with writeHead/end,
+// which a res.json/res.send replay middleware can't capture, so a replay would
+// be an empty 200. The claim is held for 15 minutes while the request runs
+// (a crash frees it), kept for 24h once the request succeeds, and released
+// when the request fails so a retry with the same key runs again.
+const IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
+const IDEMPOTENCY_TTL_SECONDS = 86_400;
+const IDEMPOTENCY_TTL_MS = IDEMPOTENCY_TTL_SECONDS * 1000;
 
 function checkIdempotencyFallback(key: string): boolean {
   const now = Date.now();
@@ -150,6 +197,65 @@ function checkIdempotencyFallback(key: string): boolean {
   idempotencyCache.set(key, { expiresAt: now + IDEMPOTENCY_TTL_MS });
   return true;
 }
+
+type McpCaller = {
+  org: { id: string };
+  // Non-secret identifier for the authenticated credential row (API-key or OAuth
+  // authorization id). Never the raw token/key.
+  callerId: string;
+};
+
+// MCP idempotency keys are scoped on non-secret identities only: the
+// entrypoint, organization, credential row id and the client's
+// x-idempotency-key. The key is assembled, never digested, so no bearer token
+// is hashed or embedded and there is no password-hash path at all.
+async function runMcpIdempotency(
+  req: Request,
+  res: Response,
+  entrypoint: string,
+  caller: McpCaller,
+): Promise<boolean> {
+  const header = req.headers['x-idempotency-key'];
+  const idempotencyKey = Array.isArray(header) ? header[0] : header;
+  if (!idempotencyKey) return true;
+
+  const scopedKey = `mcp:idempotency:${JSON.stringify([
+    entrypoint,
+    caller.org.id,
+    caller.callerId,
+    idempotencyKey,
+  ])}`;
+
+  let release: () => unknown;
+  let complete: () => unknown;
+  let claimed: boolean;
+  try {
+    claimed =
+      (await ioRedis.set(scopedKey, 'pending', 'EX', IDEMPOTENCY_PENDING_TTL_SECONDS, 'NX')) !==
+      null;
+    release = () => ioRedis.del(scopedKey);
+    complete = () => ioRedis.set(scopedKey, 'done', 'EX', IDEMPOTENCY_TTL_SECONDS);
+  } catch (err) {
+    noteRedisFallback(err);
+    claimed = checkIdempotencyFallback(scopedKey);
+    release = () => idempotencyCache.delete(scopedKey);
+    complete = () => undefined;
+  }
+
+  if (!claimed) {
+    res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
+    return false;
+  }
+
+  res.once('finish', () => {
+    Promise.resolve()
+      .then(() => (res.statusCode >= 400 ? release() : complete()))
+      // A failed write leaves the pending claim, which expires after 15 minutes.
+      .catch(() => undefined);
+  });
+  return true;
+}
+
 
 // ── CORS helper ──
 // Restricts Access-Control-Allow-Origin to the configured frontend URL.
@@ -181,34 +287,29 @@ function setCorsHeaders(res: Response, req?: Request) {
   res.setHeader('Access-Control-Expose-Headers', '*');
 }
 
-interface McpSettings {
+export interface McpSettings {
   enabled?: boolean;
   allowedScopes?: string[];
   mediaEnabled?: boolean;
 }
+
+// MCP settings are governance-controlled at runtime: `startMcp` mounts the
+// routes once, but enablement and the allowedScopes ceiling must be read on
+// every request (via AiSettingsManager, which is invalidated on save). Accept a
+// static snapshot for pure unit tests and a resolver for the live surface.
+type McpSettingsSource =
+  | McpSettings
+  | null
+  | (() => McpSettings | null | Promise<McpSettings | null>);
 
 interface ResolvedMcpAuth {
   auth: any;
   scopes: string[];
   userId?: string;
   role?: string;
-}
-
-const DEFAULT_MCP_SCOPES = ['mcp:read'];
-const ORG_API_KEY_MCP_SCOPES = ['mcp:read', 'mcp:posts:write'];
-const KNOWN_MCP_SCOPES = ['mcp:read', 'mcp:posts:write', 'mcp:admin'];
-
-// Map a persisted OAuth `scope` string (space/comma separated) to the MCP scope
-// set, intersecting with the known scopes and flooring at DEFAULT_MCP_SCOPES so
-// legacy rows (empty/absent scope) keep working. Without this, granted write
-// scopes were ignored and every pos_ token was read-only.
-export function mapPersistedScopes(scope: string | null | undefined): string[] {
-  const granted = (scope ?? '')
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((s) => KNOWN_MCP_SCOPES.includes(s));
-  return Array.from(new Set([...DEFAULT_MCP_SCOPES, ...granted]));
+  // Non-secret id of the authenticated credential row (API key or OAuth
+  // authorization). Used to scope idempotency keys without hashing secrets.
+  callerId: string;
 }
 
 // `mcpsettings.allowedScopes` is an allow-list CEILING, not a requirement: a
@@ -223,10 +324,16 @@ function allowedMcpScopes(mcpSettings: McpSettings | null): string[] | null {
   return Array.from(new Set([...DEFAULT_MCP_SCOPES, ...configured]));
 }
 
+async function resolveMcpSettings(
+  source: McpSettingsSource,
+): Promise<McpSettings | null> {
+  return typeof source === 'function' ? source() : source;
+}
+
 // ── Typed scope enforcement via AuthStrategy ──
 export function createMcpScopeStrategy(
   resolveAuthFn: (token: string) => Promise<ResolvedMcpAuth | null>,
-  mcpSettings: McpSettings | null,
+  mcpSettings: McpSettingsSource,
 ): AuthStrategy {
   return {
     async authenticate(context: AuthContext): Promise<AuthResult> {
@@ -235,12 +342,12 @@ export function createMcpScopeStrategy(
       if (!raw) {
         return { authenticated: false, reason: 'Missing Authorization header' };
       }
-      const token = raw.replace(/^Bearer\s+/i, '');
+      const token = stripBearerScheme(raw);
       const resolved = await resolveAuthFn(token);
       if (!resolved) {
         return { authenticated: false, reason: 'Invalid API Key or OAuth token' };
       }
-      const ceiling = allowedMcpScopes(mcpSettings);
+      const ceiling = allowedMcpScopes(await resolveMcpSettings(mcpSettings));
       const scopes = resolved.scopes.filter(
         (scope) =>
           typeof scope === 'string' && scope.trim() && (!ceiling || ceiling.includes(scope)),
@@ -284,32 +391,28 @@ export const startMcp = async (app: INestApplication) => {
   const apiKeysService = app.get(ApiKeysService, { strict: false });
   const aiSettingsManager = app.get(AiSettingsManager, { strict: false });
 
-  // IdempotencyFactory is not registered in every Nest context. app.get() throws
-  // UnknownElementException (even with strict:false) when a provider is absent, so
-  // resolve it defensively and fall back to the in-memory idempotency cache below —
-  // the design already guards every `if (idempotencyMiddleware)` usage for this case.
-  let idempotencyFactory: IdempotencyFactory | null = null;
-  try {
-    idempotencyFactory = app.get(IdempotencyFactory, { strict: false });
-  } catch {
-    idempotencyFactory = null;
-  }
-  const idempotencyMiddleware = idempotencyFactory?.getMiddleware() ?? null;
   const subscriptionService = app.get(SubscriptionService, { strict: false });
 
-  let mcpSettings: McpSettings | null = null;
-  try {
-    const settings = await aiSettingsManager.getSettings();
-    if (settings?.mcpSettings) {
-      mcpSettings = settings.mcpSettings;
+  // Read governance settings through the manager on every request. The manager's
+  // cache is refreshed by the governance save path (and invalidated across
+  // replicas), so a save takes effect without a process restart. This keeps the
+  // route mount itself boot-time (as before) while enablement and the scope
+  // ceiling stay live.
+  const getMcpSettings = async (): Promise<McpSettings | null> => {
+    try {
+      const settings = await aiSettingsManager.getSettings();
+      return (settings?.mcpSettings as McpSettings | null | undefined) ?? null;
+    } catch {
+      // MCP settings unavailable — fall back to defaults (enabled, no allowedScopes
+      // ceiling, so tokens keep the scopes they were granted; mcp:read still required)
+      return { enabled: true, mediaEnabled: false };
     }
-  } catch {
-    // MCP settings unavailable — fall back to defaults (enabled, no allowedScopes
-    // ceiling, so tokens keep the scopes they were granted; mcp:read still required)
-    mcpSettings = { enabled: true, mediaEnabled: false };
-  }
+  };
 
-  const mcpEnabled = mcpSettings?.enabled !== false;
+  const isMcpEnabled = async (): Promise<boolean> =>
+    (await getMcpSettings())?.enabled !== false;
+
+  const initialMcpSettings = await getMcpSettings();
 
   // Server-side backend URL. NEXT_PUBLIC_BACKEND_URL is a frontend (build-time)
   // var; prefer a dedicated server var and fail loudly at boot if neither is set
@@ -325,10 +428,28 @@ export const startMcp = async (app: INestApplication) => {
     if (token.startsWith('pos_')) {
       const authorization = await oauthService.getOrgByOAuthToken(token);
       if (!authorization) return null;
+      // The repository loads the granting user's org memberships + roleRef, so
+      // an OAuth token maps to the user's ACTUAL role in the organization —
+      // media MCP RBAC needs that role (KAN-1165). No membership (e.g. a legacy
+      // row without the relation) falls back to the least-privileged role.
+      const user = (authorization as any).user;
+      const userOrg = user?.organizations?.find(
+        (o: any) => o.organizationId === authorization.organization.id,
+      );
+      // Apply the same CURRENT-role ceiling as API keys: a consented scope can
+      // never grant write tools above the granting member's role, and a role
+      // change/demotion applies on the next request without re-consent.
+      const scopes = clampMcpScopesToRole(
+        mapPersistedScopes((authorization as any).scope),
+        userOrg?.roleRef,
+        user?.isSuperAdmin === true,
+      );
       return {
         auth: authorization.organization,
-        userId: (authorization as any).user?.id,
-        scopes: mapPersistedScopes((authorization as any).scope),
+        userId: user?.id,
+        role: userOrg?.roleRef?.key ?? 'member',
+        scopes,
+        callerId: authorization.id,
       };
     }
     // Not password storage: deterministic digest of a high-entropy CSPRNG API
@@ -336,28 +457,27 @@ export const startMcp = async (app: INestApplication) => {
     const hash = createHash('sha256').update(token).digest('hex');
     const apiKey = await apiKeysService.findActiveByHash(hash);
     if (!apiKey) return null;
+    // Fail closed when the granting user's membership in the key's org is
+    // removed or disabled — no synthetic role fallback.
+    const role = resolveApiKeyRole(apiKey);
+    if (!role) return null;
     const userOrg = apiKey.user.organizations?.find(
       (o) => o.organizationId === apiKey.organizationId,
     );
-    const role =
-      userOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
-    const scopes =
-      role === 'owner' || role === 'admin'
-        ? ORG_API_KEY_MCP_SCOPES
-        : DEFAULT_MCP_SCOPES;
+    const scopes = orgApiKeyMcpScopes(userOrg?.roleRef, apiKey.user.isSuperAdmin);
     return {
       auth: apiKey.organization,
       userId: apiKey.user.id,
       role,
       scopes,
+      callerId: apiKey.id,
     };
   };
 
   const resolveAuth = async (token: string) => {
     const ctx = await resolveAuthContext(token);
     if (!ctx) return null;
-    return { org: ctx.auth, userId: ctx.userId, role: ctx.role };
+    return { org: ctx.auth, userId: ctx.userId, role: ctx.role, callerId: ctx.callerId };
   };
 
   // ── Boot-time tool snapshot (hot provider/model changes are OK; tool-set changes need restart) ──
@@ -395,7 +515,7 @@ export const startMcp = async (app: INestApplication) => {
   const server = new MCPServer(serverConfig);
 
   // ── Scope strategy (typed via @reaatech/a2a-reference-auth) ──
-  const scopeStrategy = createMcpScopeStrategy(resolveAuthContext, mcpSettings);
+  const scopeStrategy = createMcpScopeStrategy(resolveAuthContext, getMcpSettings);
 
   const oauthMiddleware = createOAuthMiddleware({
     oauth: {
@@ -456,7 +576,7 @@ export const startMcp = async (app: INestApplication) => {
       authorization_endpoint: `${process.env.FRONTEND_URL}/oauth/authorize`,
       token_endpoint: `${process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL || backendUrl}/oauth/token`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
       // 3.3: no tool enforces mcp:admin, so advertising it overstates the grant.
       // mapPersistedScopes still accepts it (via KNOWN_MCP_SCOPES) for back-compat
@@ -472,7 +592,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
@@ -481,22 +601,6 @@ export const startMcp = async (app: INestApplication) => {
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
-    }
-
-    const mcpOauthIdempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (mcpOauthIdempotencyKey) {
-      if (idempotencyMiddleware) {
-        let idempRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) { idempRejected = true; reject(err); } else { resolve(); }
-          });
-        });
-        if (idempRejected) return;
-      } else if (!checkIdempotencyFallback(mcpOauthIdempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
     }
 
     const url = new URL('/mcp-oauth', backendUrl);
@@ -528,7 +632,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -538,10 +642,17 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
+    if (!(await runMcpIdempotency(req, res, 'mcp-oauth', auth))) {
+      return;
+    }
+
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential: the OTel
+        // span processor stamps requestId onto every span (`request.id`), which
+        // would export the bearer token to the telemetry backend.
+        requestId: randomUUID(),
         auth: auth.org,
         userId: auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -579,31 +690,9 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
-    }
-
-    // Idempotency check (Redis-backed via IdempotencyFactory, fallback to in-memory)
-    const idempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (idempotencyKey) {
-      if (idempotencyMiddleware) {
-        let middlewareRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) {
-              middlewareRejected = true;
-              reject(err);
-            } else {
-              resolve();
-            }
-          });
-        });
-        if (middlewareRejected) return;
-      } else if (!checkIdempotencyFallback(idempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
     }
 
     const rateLimitKey = mcpRateLimitKey('mcp', req);
@@ -612,7 +701,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const token = req.headers.authorization?.replace('Bearer ', '');
+    const token = stripBearerScheme(req.headers.authorization);
     if (!token) {
       res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
       return;
@@ -639,7 +728,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -649,12 +738,18 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
+    if (!(await runMcpIdempotency(req, res, 'mcp', req.auth))) {
+      return;
+    }
+
     const url = new URL('/mcp', backendUrl);
 
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential (see the
+        // /mcp-oauth comment above).
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -685,31 +780,17 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
 
-    const rateLimitKey = `mcp-id:${req.params.id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `mcp-id:${createHash('sha256').update(req.params.id as string).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
-    }
-
-    const mcpIdIdempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (mcpIdIdempotencyKey) {
-      if (idempotencyMiddleware) {
-        let idempRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) { idempRejected = true; reject(err); } else { resolve(); }
-          });
-        });
-        if (idempRejected) return;
-      } else if (!checkIdempotencyFallback(mcpIdIdempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
     }
 
     const id = req.params.id as string;
@@ -719,13 +800,12 @@ export const startMcp = async (app: INestApplication) => {
       res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
       return;
     }
-    const userOrg = apiKey.user.organizations?.find(
-      (o) => o.organizationId === apiKey.organizationId,
-    );
-    const role =
-      userOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
-    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role };
+    const role = resolveApiKeyRole(apiKey);
+    if (!role) {
+      res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
+      return;
+    }
+    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role, callerId: apiKey.id };
 
     // NOTE: The raw API key from the URL param is passed as `Bearer ${id}` to
     // scopeStrategy.authenticate(). This works correctly for long API keys, but
@@ -743,13 +823,17 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
         error: 'PaymentRequired',
         message: mcpAccess.reason,
       });
+      return;
+    }
+
+    if (!(await runMcpIdempotency(req, res, 'mcp-id', req.auth))) {
       return;
     }
 
@@ -761,7 +845,8 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -792,38 +877,18 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    if (!mcpEnabled) {
+    if (!(await isMcpEnabled())) {
       res.status(403).json({ error: 'mcp_disabled', error_description: 'MCP server is disabled' });
       return;
     }
 
     const id = req.params.id as string;
-    const rateLimitKey = `sse:${id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `sse:${createHash('sha256').update(id).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
-    }
-
-    // Idempotency check (Redis-backed via IdempotencyFactory, fallback to in-memory)
-    const idempotencyKey = (req.headers['x-idempotency-key'] as string) || '';
-    if (idempotencyKey) {
-      if (idempotencyMiddleware) {
-        let middlewareRejected = false;
-        await new Promise<void>((resolve, reject) => {
-          idempotencyMiddleware(req, res, (err?: any) => {
-            if (err) {
-              middlewareRejected = true;
-              reject(err);
-            } else {
-              resolve();
-            }
-          });
-        });
-        if (middlewareRejected) return;
-      } else if (!checkIdempotencyFallback(idempotencyKey)) {
-        res.status(409).json({ error: 'idempotency_conflict', error_description: 'Duplicate request' });
-        return;
-      }
     }
 
     const hash = createHash('sha256').update(id).digest('hex');
@@ -832,13 +897,12 @@ export const startMcp = async (app: INestApplication) => {
       res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
       return;
     }
-    const sseUserOrg = apiKey.user.organizations?.find(
-      (o) => o.organizationId === apiKey.organizationId,
-    );
-    const sseRole =
-      sseUserOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
-    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role: sseRole };
+    const sseRole = resolveApiKeyRole(apiKey);
+    if (!sseRole) {
+      res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
+      return;
+    }
+    req.auth = { org: apiKey.organization, userId: apiKey.user.id, role: sseRole, callerId: apiKey.id };
 
     const authResult = await scopeStrategy.authenticate({
       headers: { authorization: `Bearer ${id}` },
@@ -852,7 +916,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -862,11 +926,16 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
+    if (!(await runMcpIdempotency(req, res, 'mcp-sse', req.auth))) {
+      return;
+    }
+
     const url = new URL(req.originalUrl, backendUrl);
 
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -884,14 +953,17 @@ export const startMcp = async (app: INestApplication) => {
   });
 
   // ── Media MCP server (§2.4/§8) — second MCP surface for media operations ──
-  const mediaEnabled = mcpSettings?.mediaEnabled === true;
+  // Mounting is boot-time (the package is loaded once), but the mediaEnabled
+  // toggle is re-read per request below: disabling media stops an already-
+  // mounted /media-mcp immediately; enabling it when it was off at boot still
+  // needs a restart because the route was never mounted.
+  const mediaEnabled = initialMcpSettings?.mediaEnabled === true;
 
   if (mediaEnabled) {
     try {
       const {
         MCPServer: MediaMCPServer,
-        ProviderRegistry: MediaProviderRegistry,
-        loadConfig,
+        validateConfig: validateMediaServerConfig,
       } = await import('@reaatech/media-pipeline-mcp-server' as any).catch(() => null as any);
       const {
         createRBACMiddleware,
@@ -899,124 +971,171 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      if (MediaMCPServer && MediaProviderRegistry) {
-        const mediaRegistry = new MediaProviderRegistry();
-        const mediaServerConfig = loadConfig?.({
-          port: 0,
-          host: '0.0.0.0',
-          features: {
-            idempotency: true,
-            budgetCaps: true,
-            multiTenant: true,
-            provenance: false,
-            streaming: true,
-            safetyGate: true,
-            routing: false,
-            variants: false,
-            batch: false,
-            subtitles: false,
-            contentCache: false,
-            resumablePipelines: false,
-            dryRun: false,
-            webhooks: false,
-            runContext: false,
-            mcpResources: false,
-            sttStream: false,
-          },
-          multiTenant: {
-            enabled: true,
-            resolver: 'header',
-            defaultBudgetCaps: { dailyUsd: 10, monthlyUsd: 100 },
-            allowAdminOverride: true,
-          },
-          budget: {
-            dailyUsd: 10,
-            monthlyUsd: 100,
-          },
-        }) || {};
-
+      // The pinned @reaatech/media-pipeline-mcp-server (0.4.x) has no
+      // startHTTP(req, res); it owns an HTTP listener via start()/stop().
+      // Detect the supported API on the prototype before validateConfig()/the
+      // constructor run (the constructor allocates storage and starts a
+      // cleanup timer), then start it on a loopback-only ephemeral port and
+      // reverse-proxy /media-mcp to it below.
+      if (
+        !MediaMCPServer ||
+        typeof MediaMCPServer.prototype?.start !== 'function' ||
+        typeof validateMediaServerConfig !== 'function'
+      ) {
+        logger.warn(
+          '[startMcp] Pinned media MCP server does not expose start()/validateConfig() — /media-mcp not mounted',
+        );
+      } else if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
+        const mediaPort = await findFreeMediaMcpPort();
+        const mediaServerConfig = buildMediaMcpServerConfig({
+          port: mediaPort,
+          validateConfig: validateMediaServerConfig,
+        });
         const mediaServer = new MediaMCPServer(mediaServerConfig);
+        try {
+          await mediaServer.start();
+        } catch (err) {
+          await Promise.resolve((mediaServer as any).stop?.()).catch(() => undefined);
+          throw err;
+        }
+        mediaMcpRuntime = {
+          stop: async () => (mediaServer as any).stop(),
+          forceClose: () => (mediaServer as any).httpServer?.closeAllConnections?.(),
+        };
 
-        // Wire up security middleware
-        if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
-          if (!process.env.JWT_SECRET) {
-            throw new Error('JWT_SECRET is required before mounting /media-mcp');
+        // Postmill authenticates the opaque API key / OAuth token above; the
+        // pinned RBAC middleware is used for authorization only (it cannot
+        // verify an opaque token as a JWT). Options match the pinned
+        // @reaatech/media-pipeline-mcp-security@0.4.x contract — see
+        // media-mcp-security.ts (KAN-1165).
+        const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
+        const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
+        const auditLogger = createAuditLogger(MEDIA_MCP_AUDIT_CONFIG);
+
+        app.use('/media-mcp', async (req: Request, res: Response) => {
+          setCorsHeaders(res, req);
+          if (req.method === 'OPTIONS') {
+            res.sendStatus(200);
+            return;
           }
 
-          const rbac = createRBACMiddleware({
-            secret: process.env.JWT_SECRET,
-            roles: { admin: ['pipeline:run', 'pipeline:define', 'artifact:read', 'cost:read'] },
-          });
-          const rateLimiter = createRateLimiter({
-            windowMs: 60_000,
-            maxRequests: 30,
-          });
-          const auditLogger = createAuditLogger({
-            exporters: [{ type: 'file', config: { path: process.env.MEDIA_MCP_AUDIT_LOG_PATH || '/tmp/media-mcp-audit.log' } }],
-          });
-
-          app.use('/media-mcp', async (req: Request, res: Response) => {
-            setCorsHeaders(res, req);
-            if (req.method === 'OPTIONS') {
-              res.sendStatus(200);
-              return;
-            }
-
-            // Auth check via API key (same as /mcp/:id)
-            const authHeader = req.headers.authorization;
-            if (authHeader) {
-              const token = authHeader.replace(/^Bearer\s+/i, '');
-              const resolved = await resolveAuth(token);
-              if (!resolved) {
-                res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
-                return;
-              }
-              (req as any).auth = resolved;
-
-              const authContext = await rbac.authenticate(req.headers);
-              if (!authContext.authenticated) {
-                res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
-                return;
-              }
-
-              const rateResult = await rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
-              if (!rateResult.allowed) {
-                res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
-                return;
-              }
-
-              const mcpAccess = await checkMcpAccess(subscriptionService, resolved.org.id);
-              if (!mcpAccess.allowed) {
-                res.status(402).json({
-                  statusCode: 402,
-                  error: 'PaymentRequired',
-                  message: mcpAccess.reason,
-                });
-                return;
-              }
-            } else {
-              res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
-              return;
-            }
-
-            await mediaServer.startHTTP({
-              url: new URL('/media-mcp', backendUrl),
-              httpPath: '/media-mcp',
-              options: { sessionIdGenerator: () => randomUUID(), enableJsonResponse: true },
-              req: req as any,
-              res: res as any,
+          // The master switch applies to every mounted entrypoint, including
+          // this one: disabling MCP stops /media-mcp even if mediaEnabled is
+          // still true.
+          const currentMediaSettings = await getMcpSettings();
+          if (currentMediaSettings?.enabled === false) {
+            res.status(403).json({
+              error: 'mcp_disabled',
+              error_description: 'MCP server is disabled',
             });
-          });
+            return;
+          }
 
-          logger.log('[startMcp] Media MCP server mounted at /media-mcp');
-        } else {
-          logger.warn(
-            '[startMcp] Media MCP server packages installed but security middleware unavailable — /media-mcp not mounted',
-          );
-        }
+          // mediaEnabled is live: a governance save disables or re-enables
+          // this surface without waiting for a restart (once it was mounted).
+          if (currentMediaSettings?.mediaEnabled !== true) {
+            res.status(403).json({
+              error: 'media_mcp_disabled',
+              error_description: 'Media MCP server is disabled',
+            });
+            return;
+          }
+
+          const clientIp = resolveClientIp(req.headers['x-forwarded-for'], req.ip ?? 'unknown');
+          let mediaTenantId = '';
+
+          // Auth check via API key (same as /mcp/:id)
+          const authHeader = req.headers.authorization;
+          if (authHeader) {
+            const token = stripBearerScheme(authHeader);
+
+            // Apply the same scope ceiling and floor as every other MCP
+            // entrypoint. Media pipelines spend money, so require the write
+            // scope too: a read-only OAuth consent or a token whose scopes
+            // the super-admin ceiling stripped must not reach the RBAC gate.
+            const authResult = await scopeStrategy.authenticate({
+              headers: { authorization: `Bearer ${token}` },
+            });
+            if (!authResult.authenticated) {
+              // The strategy resolves the token itself. An unknown token has
+              // no principal; a resolved token lacking mcp:read carries one.
+              if (authResult.principal) {
+                auditLogger.logAuthorizationFailure(authResult.principal, 'media-mcp', 'mcp:read');
+              } else {
+                auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+              }
+              res.status(403).json({
+                error: 'insufficient_scope',
+                error_description: authResult.reason,
+              });
+              return;
+            }
+            if (!requireScopes(authResult, ['mcp:read', 'mcp:posts:write'])) {
+              auditLogger.logAuthorizationFailure(authResult.principal!, 'media-mcp', 'mcp:posts:write');
+              res.status(403).json({
+                error: 'insufficient_scope',
+                error_description: 'Requires mcp:read, mcp:posts:write',
+              });
+              return;
+            }
+
+            const resolved = await resolveAuth(token);
+            if (!resolved) {
+              auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+              res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
+              return;
+            }
+            (req as any).auth = resolved;
+
+            const principalId = resolved.userId ?? resolved.org.id;
+            const authorization = authorizeMediaMcpRequest(rbac, {
+              userId: principalId,
+              organizationId: resolved.org.id,
+              role: resolved.role,
+            });
+            if (!authorization.authorized) {
+              auditLogger.logAuthorizationFailure(principalId, 'media-mcp', MEDIA_MCP_REQUIRED_PERMISSION);
+              res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
+              return;
+            }
+            auditLogger.logAuthentication(principalId, `${principalId}@postmill.local`, true, clientIp);
+
+            const rateResult = rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
+            if (!rateResult.allowed) {
+              auditLogger.logRateLimitExceeded(resolved.org.id, 'media-mcp');
+              res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
+              return;
+            }
+
+            const mcpAccess = await checkAssistantAccess(subscriptionService, resolved.org.id);
+            if (!mcpAccess.allowed) {
+              res.status(402).json({
+                statusCode: 402,
+                error: 'PaymentRequired',
+                message: mcpAccess.reason,
+              });
+              return;
+            }
+            mediaTenantId = resolved.org.id;
+          } else {
+            auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+            res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
+            return;
+          }
+
+          await proxyMediaMcpRequest({
+            port: mediaPort,
+            req,
+            res,
+            tenantId: mediaTenantId,
+            clientIp,
+          });
+        });
+
+        logger.log(`[startMcp] Media MCP server mounted at /media-mcp (loopback 127.0.0.1:${mediaPort})`);
       } else {
         logger.warn(
-          '[startMcp] @reaatech/media-pipeline-mcp-server not available — /media-mcp not mounted',
+          '[startMcp] Media MCP server packages installed but security middleware unavailable — /media-mcp not mounted',
         );
       }
     } catch (err) {
@@ -1029,10 +1148,10 @@ export const startMcp = async (app: INestApplication) => {
   // ── A2A bridge (§8) — DEFERRED, intentionally not mounted ──
   // The previous `/a2a` mount was dead code: it was written against an
   // `@reaatech/a2a-reference-mcp-bridge` API that does not exist in the installed
-  // 0.1.2. Verified against dist/index.d.ts: `McpToolAdapter` takes
+  // 0.2.0. Verified against dist/index.d.ts: `McpToolAdapter` takes
   // `{ mcpTransport, agentCardBase }` (it builds its surface from the transport,
   // so the passed agent facade + `{serverName, auth}` arg were inert),
-  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `run()`/`close()`
+  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `initialize()`/`run()`/`close()`
   // but NO `handleRequest` — so every `/a2a` request threw
   // `a2aServer.handleRequest is not a function` → a generic 500. No external A2A
   // client could ever have worked against it. Rather than ship a broken route,

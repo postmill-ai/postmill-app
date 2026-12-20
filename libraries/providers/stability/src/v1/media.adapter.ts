@@ -59,6 +59,8 @@ export class StabilityAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // Image-to-video output follows the source frame.
+    videoOrientation: false,
   };
 
   private _auth(options?: MediaCredentialOptions): string {
