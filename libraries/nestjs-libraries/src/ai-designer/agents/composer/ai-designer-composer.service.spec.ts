@@ -8194,7 +8194,9 @@ describe('AiDesignerComposerService subject knockouts', () => {
         src: '/uploads/cut.png',
         fileId: 'cut-file',
         fitMode: 'contain',
-        originalSrc: 'https://example.com/i.png',
+        // KAN-2803: the cut-out is the filter source, with its file id.
+        originalSrc: '/uploads/cut.png',
+        originalFileId: 'cut-file',
       });
     }
   });
