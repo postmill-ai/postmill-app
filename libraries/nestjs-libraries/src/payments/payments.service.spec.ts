@@ -1576,6 +1576,67 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     warn.mockRestore();
   });
 
+  it('alerts the billing operator and writes an audit row for a cancelled duplicate checkout (KAN-2799)', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const {
+      service,
+      capability,
+      subscriptionService,
+      notificationService,
+      audit,
+    } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_A',
+      identifier: 'A',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_B', identifier: 'B', status: 'active' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const duplicate = activated(
+      { type: 'subscription.updated' },
+      { providerSubscriptionRef: 'sub_B', identifier: 'B', tier: 'PRO' }
+    );
+    expect(await service.applyEvent('stripe', duplicate)).toEqual({ ok: false });
+
+    // The verify-at-vendor check still runs before the vendor cancellation.
+    expect(capability.fetchSubscriptionState.mock.invocationCallOrder[0]).toBeLessThan(
+      capability.cancelSubscription.mock.invocationCallOrder[0]
+    );
+    expect(capability.cancelSubscription).toHaveBeenCalledWith('cus_1', 'sub_B');
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        action: 'billing.subscription.duplicate_cancelled',
+        metadata: expect.objectContaining({
+          provider: 'stripe',
+          customerRef: 'cus_1',
+          eventType: 'subscription.updated',
+          duplicateSubscriptionRef: 'sub_B',
+          storedSubscriptionRef: 'sub_A',
+          chargeId: null,
+          chargeRefunded: false,
+        }),
+      })
+    );
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/duplicate subscription cancelled/i),
+      expect.stringMatching(/sub_B[\s\S]*sub_A[\s\S]*charge/i)
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /Billing operator alert \(duplicate_cancelled\)[\s\S]*sub_B[\s\S]*sub_A[\s\S]*not refunded/i
+      )
+    );
+    warn.mockRestore();
+  });
+
   it('resolves a hinted PayPal activation for a duplicate checkout and cancels the second live subscription (KAN-2712)', async () => {
     const { service, capability, subscriptionService } = build(
       fakeCapability({ name: 'paypal' }),

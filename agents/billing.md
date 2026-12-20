@@ -355,7 +355,10 @@ super-admin branch to the billing path.
   ref was null), leaving a later resubscription untouched. Every refund/dispute
   event logs a warning, writes a `billing.charge.refunded` /
   `billing.charge.disputed` audit row when the org resolves, and emails
-  `ADMIN_NOTIFICATIONS_EMAIL` when set. If vendor cancellation throws, the alert is sent and the
+  `ADMIN_NOTIFICATIONS_EMAIL` when set. Cancelling a duplicate subscription from a second
+  completed checkout goes through the same operator alert (`billing.subscription.duplicate_cancelled`
+  audit row with the duplicate and stored subscription refs) because the duplicate's first charge
+  was already taken and needs operator review/refund. If vendor cancellation throws, the alert is sent and the
   error is rethrown so the webhook stays retryable. The operator refund HTTP path follows the
   same immediate-revocation policy by default and records that decision before returning (see
   the operator-only billing actions above).
