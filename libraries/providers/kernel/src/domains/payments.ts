@@ -144,6 +144,15 @@ export type NormalizedPaymentEvent =
       providerSubscriptionRef?: string;
       /** App purchase id (`Subscription.identifier`); fallback matcher for legacy rows without a ref. */
       identifier?: string;
+      /**
+       * Set only on a mid-period cancellation the vendor applied immediately at
+       * the subscription level (PayPal `BILLING.SUBSCRIPTION.CANCELLED`) where
+       * paid time may still remain. The orchestrator honors it only when the
+       * live row for this same ref already carries a future `cancelAt`: the
+       * event is recorded and the expiry sweep tears the row down at `cancelAt`.
+       * Refund/void/revoke/delete events must NOT set this — they tear down now.
+       */
+      preservePaidTime?: boolean;
     })
   | (NormalizedEventBase & {
       type: 'payment.succeeded';
