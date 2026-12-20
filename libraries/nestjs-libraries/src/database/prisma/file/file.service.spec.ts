@@ -2603,6 +2603,75 @@ describe('FileService — media information thumbnail validation', () => {
     expect(model.file.update).not.toHaveBeenCalled();
   });
 
+  it('rejects a changed thumbnail outside the organization storage prefixes', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn.example.com/org-1/a.png',
+      thumbnail: 'https://old.example.com/uploads/org-1/legacy-thumb.png',
+      metadata: null,
+      storageProviderId: null,
+    });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.saveMediaInformation('org-1', {
+        id: 'file-1',
+        alt: 'Updated alt text',
+        thumbnail: 'https://cdn.example.com/org-2/other.png',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unchanged out-of-prefix thumbnail as stored when saving alt text', async () => {
+    const { fileRepo, model } = makeRepo();
+    const storedThumbnail =
+      'https://old.example.com/uploads/org-1/legacy-thumb.png?sig=old';
+    const row = {
+      id: 'file-1',
+      path: 'https://cdn.example.com/org-1/a.png',
+      thumbnail: storedThumbnail,
+      metadata: null,
+      storageProviderId: null,
+      storageIdentityKeys: [],
+    };
+    model.file.findUnique.mockResolvedValue(row);
+    model.file.findFirst.mockResolvedValue(row);
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.saveMediaInformation('org-1', {
+        id: 'file-1',
+        alt: 'Updated alt text',
+        thumbnail: storedThumbnail,
+      }),
+    ).resolves.toEqual({ id: 'file-1' });
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data.alt).toBe('Updated alt text');
+    // Prisma omits undefined fields, leaving the stored thumbnail untouched.
+    expect(data.thumbnail).toBeUndefined();
+    expect(data.storageIdentityKeys).toContain(STORAGE_IDENTITY_KEYS_SCHEMA_KEY);
+    expect(
+      data.storageIdentityKeys.some((key: string) =>
+        key.includes('old.example.com'),
+      ),
+    ).toBe(false);
+    expect(data.storageIdentityKeys).not.toContain('unresolved');
+  });
+
   it('canonicalizes a tenant thumbnail path before writing identities', async () => {
     const { fileRepo, model } = makeRepo();
     const path = 'https://cdn.example.com/org-1/a.png';
