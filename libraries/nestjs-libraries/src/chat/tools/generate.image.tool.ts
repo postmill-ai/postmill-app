@@ -19,6 +19,38 @@ import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-s
 const MAX_IMAGE_BYTES = 512 * 1024 * 1024;
 const MAX_IMAGE_ERROR = 'Generated image exceeds the 512 MB limit';
 
+/**
+ * Decode an inline `data:image/...` generation result locally. `safeFetch` is
+ * an SSRF guard for https URLs and deliberately rejects data URLs, so inline
+ * provider bytes (e.g. OpenAI gpt-image b64_json) must never reach it.
+ */
+const decodeDataImage = (url: string): { buffer: Buffer; ct: string } => {
+  const commaIdx = url.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Image download failed (invalid data URL)');
+  }
+  const header = url.slice(5, commaIdx);
+  const ct = (header.split(';')[0] || 'image/png').trim().toLowerCase();
+  if (!ct.startsWith('image/')) {
+    throw new Error('Image download failed (invalid data URL)');
+  }
+  const payload = url.slice(commaIdx + 1);
+  const isBase64 = header
+    .split(';')
+    .slice(1)
+    .some((part) => part.toLowerCase() === 'base64');
+  if (isBase64 && payload.length > 4 * Math.ceil(MAX_IMAGE_BYTES / 3)) {
+    throw new Error(MAX_IMAGE_ERROR);
+  }
+  const buffer = isBase64
+    ? Buffer.from(payload, 'base64')
+    : Buffer.from(decodeURIComponent(payload), 'utf-8');
+  if (buffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error(MAX_IMAGE_ERROR);
+  }
+  return { buffer, ct };
+};
+
 @Injectable()
 export class GenerateImageTool implements AgentToolInterface {
   private readonly _logger = new Logger(GenerateImageTool.name);
@@ -76,21 +108,27 @@ export class GenerateImageTool implements AgentToolInterface {
           | undefined;
         let stage: 'download' | 'save' = 'download';
         try {
-          const res = await safeFetch(imageUrl);
-          if (!res.ok) throw new Error(`Image download failed (${res.status})`);
-          // The content-length header is advisory (absent on chunked responses,
-          // spoofable), so stream through the running-byte-cap reader — abort as
-          // soon as the cap is passed instead of buffering a multi-GB body.
-          const declared = Number(res.headers.get('content-length'));
-          if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
-            throw new Error(MAX_IMAGE_ERROR);
+          let buffer: Buffer;
+          let ct: string;
+          if (imageUrl.toLowerCase().startsWith('data:image/')) {
+            ({ buffer, ct } = decodeDataImage(imageUrl));
+          } else {
+            const res = await safeFetch(imageUrl);
+            if (!res.ok) throw new Error(`Image download failed (${res.status})`);
+            // The content-length header is advisory (absent on chunked responses,
+            // spoofable), so stream through the running-byte-cap reader — abort as
+            // soon as the cap is passed instead of buffering a multi-GB body.
+            const declared = Number(res.headers.get('content-length'));
+            if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
+              throw new Error(MAX_IMAGE_ERROR);
+            }
+            buffer = await readResponseCapped(
+              res,
+              MAX_IMAGE_BYTES,
+              MAX_IMAGE_ERROR,
+            );
+            ct = res.headers.get('content-type')?.split(';')[0] || 'image/png';
           }
-          const buffer = await readResponseCapped(
-            res,
-            MAX_IMAGE_BYTES,
-            MAX_IMAGE_ERROR,
-          );
-          const ct = res.headers.get('content-type')?.split(';')[0] || 'image/png';
           const ext = ct === 'image/jpeg' ? 'jpg' : ct === 'image/webp' ? 'webp' : 'png';
 
           stage = 'save';
