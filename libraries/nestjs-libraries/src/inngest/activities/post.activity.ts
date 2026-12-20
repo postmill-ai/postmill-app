@@ -49,6 +49,8 @@ export const NO_ACTIVE_PLAN_MESSAGE =
   'This workspace has no active plan. Choose a plan in Settings > Subscription, then retry the post.';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
+// `parentPostId` is retained so the publish handler can recognise a thread
+// child from the slimmed payload (KAN-2774).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
 // `customInstanceDetails`) from the side-loaded `integration` so plaintext
 // secrets never land in Inngest run state. The publish/refresh steps re-read the
@@ -61,7 +63,6 @@ function slimPost(post: any) {
     tags,
     description,
     title,
-    parentPostId,
     deletedAt,
     updatedAt,
     comments,

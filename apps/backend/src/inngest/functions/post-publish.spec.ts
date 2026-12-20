@@ -320,6 +320,319 @@ describe('runPostPublish handler', () => {
     expect(order).toEqual(['attempt', 'post']);
   });
 
+  it('KAN-2774 — skips postSocial when the attempt stamp loses the claimed row', async () => {
+    const activity = makeActivity({
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      'post-1',
+      'org-1'
+    );
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — a repeat occurrence still publishes when the attempt stamp matches the PUBLISHED row', async () => {
+    const post = rootPost({
+      state: 'PUBLISHED',
+      intervalInDays: 1,
+      repeatGeneration: 4,
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        repeatGeneration: 4,
+        occurrenceDate: '2026-07-08T00:00:00.000Z',
+      }),
+    });
+
+    expect(activity.claimForRepeat).toHaveBeenCalledTimes(1);
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'PLATFORM123',
+      'http://x/1',
+      'org-1',
+      undefined,
+      undefined
+    );
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — waits for a retried child comment delay before claiming it', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 240,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        order.push('claim');
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'child-release', releaseURL: 'http://x/c' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      sleep: vi.fn(async (id: string) => {
+        if (id === 'wait-comment-delay') {
+          order.push('delay');
+        }
+      }),
+    };
+
+    await handler({ step, event: runEvent({ postId: child.id }) });
+
+    expect(order).toEqual(['delay', 'claim', 'attempt', 'comment']);
+    expect(step.sleep).toHaveBeenCalledWith('wait-comment-delay', 240 * 60000);
+    expect(activity.claimForPublish).toHaveBeenCalledWith(
+      child.id,
+      'org-1',
+      undefined
+    );
+  });
+
+  it('KAN-2774 — waits for resume before claiming a retried thread child', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      isOrganizationPaused: vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false),
+      claimForPublish: vi.fn(async () => {
+        order.push('claim');
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'child-release', releaseURL: 'http://x/c' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      waitForEvent: vi.fn(async (id: string) => {
+        if (id === 'wait-for-resume-comment-1') {
+          order.push('resume');
+        }
+      }),
+    };
+
+    await handler({ step, event: runEvent({ postId: child.id }) });
+
+    expect(order).toEqual(['resume', 'claim', 'attempt', 'comment']);
+    expect(step.waitForEvent).toHaveBeenCalledWith(
+      'wait-for-resume-comment-1',
+      expect.objectContaining({ event: 'post/resume' })
+    );
+  });
+
+  it('KAN-2774 — skips postComment when the retried child attempt stamp loses the claim', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.claimForPublish).toHaveBeenCalledTimes(1);
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      child.id,
+      'org-1'
+    );
+    expect(activity.postComment).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — a retried recurring occurrence reposts already-PUBLISHED thread children after a zero-row claim and stamp', async () => {
+    const root: any = rootPost({
+      state: 'QUEUE',
+      intervalInDays: 1,
+      releaseId: 'OLDROOT',
+      releaseURL: 'http://x/old-root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'PUBLISHED',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      releaseId: 'OLDCHILD',
+      releaseURL: 'http://x/old-child',
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        order.push(`claim:${id}`);
+        if (id === root.id && root.state === 'QUEUE') {
+          root.state = 'PUBLISHING';
+          return 1;
+        }
+        // The thread child is already PUBLISHED from the earlier occurrence,
+        // so the QUEUE->PUBLISHING claim updates zero rows.
+        return 0;
+      }),
+      markPublishAttempt: vi.fn(async (id: string) => {
+        order.push(`attempt:${id}`);
+        // markPublishAttempt only matches PUBLISHING rows; the already-
+        // PUBLISHED child therefore stamps zero rows.
+        return id === root.id ? 1 : 0;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push('post:post-1');
+        return [{ postId: 'NEWROOT', releaseURL: 'http://x/new-root' }];
+      }),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => {
+        order.push(`comment:${post.id}`);
+        return [
+          {
+            id: post.id,
+            postId: 'NEWCHILD',
+            releaseURL: 'http://x/new-child',
+          },
+        ];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(order).toEqual([
+      'claim:post-1',
+      'attempt:post-1',
+      'post:post-1',
+      'claim:post-2',
+      'attempt:post-2',
+      'comment:post-2',
+    ]);
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'NEWROOT',
+      'http://x/new-root',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-2',
+      'NEWCHILD',
+      'http://x/new-child',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
   it('KAN-2756 — stamps the publish attempt for a retried child inside post-comment before the provider call', async () => {
     const root = rootPost({
       state: 'PUBLISHED',

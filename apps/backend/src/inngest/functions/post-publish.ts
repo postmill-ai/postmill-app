@@ -334,9 +334,9 @@ const runPostPublish = (postActivity: PostActivity) =>
     // Repeat occurrences claim their generation up front (their state stays
     // PUBLISHED). Normal/retried publishes claim inside the item loop right
     // before the provider attempt: a retried thread child can wait up to a day
-    // on its configured comment delay, and claiming it before that wait would
-    // leave a live run looking like an abandoned child to the stale sweep
-    // (KAN-2776).
+    // on its configured comment delay or organization-pause resume, and
+    // claiming it before that wait would leave a live run looking like an
+    // abandoned child to the stale sweep (KAN-2776, KAN-2774).
     if (repeat) {
       const claimed = await step.run('claim-publish', () =>
         postActivity.claimForRepeat(
@@ -478,6 +478,12 @@ const runPostPublish = (postActivity: PostActivity) =>
         attemptedPostId = existingRetryState.pendingPostId;
         attemptedLastCommentId = existingRetryState.pendingLastCommentId;
       }
+      // True only when this run actually won the QUEUE->PUBLISHING claim for
+      // postsList[i]. A row that was already PUBLISHED (a retried recurring
+      // occurrence reposting an earlier occurrence's thread children) or a
+      // repeat occurrence (which stays PUBLISHED) is intentionally not claimed
+      // here, so its zero-row attempt stamp is not a lost claim.
+      let claimedThisRun = false;
 
       if (i > 0) {
         if (postsList[i].delay) {
@@ -504,6 +510,7 @@ const runPostPublish = (postActivity: PostActivity) =>
         if (!childClaimed) {
           return;
         }
+        claimedThisRun = true;
       } else if (i === 0 && !repeat) {
         const claimed = await step.run('claim-publish', () =>
           postActivity.claimForPublish(postsList[i].id, organizationId, runId)
@@ -511,6 +518,7 @@ const runPostPublish = (postActivity: PostActivity) =>
         if (!claimed) {
           return;
         }
+        claimedThisRun = true;
       } else if (i > 0 && !repeat) {
         // KAN-2773: every other follow-up child (including the trailing
         // children after a resumed thread retry) must claim itself right
@@ -518,7 +526,8 @@ const runPostPublish = (postActivity: PostActivity) =>
         // PUBLISHING for stale recovery instead of an unreachable QUEUE. A
         // memoized step keeps the claim idempotent across Inngest retries.
         // Repeat occurrences keep their existing root-only claim/repost
-        // behaviour.
+        // behaviour. A child that is already PUBLISHED (retried recurring
+        // occurrence) legitimately yields a zero-row claim and is reposted.
         const childClaimed = await step.run(`claim-comment-child-${i}`, () =>
           postActivity.claimForPublish(
             postsList[i].id,
@@ -529,6 +538,7 @@ const runPostPublish = (postActivity: PostActivity) =>
         if (!childClaimed && postsList[i].state !== 'PUBLISHED') {
           break postItems;
         }
+        claimedThisRun = !!childClaimed;
       }
 
       // Publish only. Once this succeeds the provider has accepted the post, so
@@ -544,18 +554,28 @@ const runPostPublish = (postActivity: PostActivity) =>
             // A run that dies before this point never reached the provider and
             // is safe for stale recovery to re-queue.
             const result = await step.run('post-social', async () => {
-              await postActivity.markPublishAttempt(
+              const stamped = await postActivity.markPublishAttempt(
                 postsList[i].id,
                 organizationId
               );
+              // Only a row this run actually claimed QUEUE->PUBLISHING can
+              // lose that claim. Repeat occurrences and already-PUBLISHED
+              // thread children on a retried recurring occurrence legitimately
+              // match zero rows, so they are never gated on the stamp.
+              if (claimedThisRun && !stamped) {
+                // Stale recovery requeued the row before this live run reached
+                // the provider. Do not publish against a lost claim.
+                return [];
+              }
               return postActivity.postSocial(
                 post.integration as Integration,
                 [postsList[i]],
                 currentOccurrenceIso
               );
             });
-            // Empty result = the post was deleted after the claim; end the run
-            // quietly (no update-post, no ERROR state, no failure notification).
+            // Empty result = the post was deleted after the claim (or the claim
+            // was lost before the provider call); end the run quietly (no
+            // update-post, no ERROR state, no failure notification).
             if (!result?.length) {
               return;
             }
@@ -577,10 +597,19 @@ const runPostPublish = (postActivity: PostActivity) =>
                 // point never reached the provider and is safe to re-queue;
                 // one that dies after is flagged ERROR by stale recovery for
                 // review, not reset to a QUEUE the finder never re-dispatches.
-                await postActivity.markPublishAttempt(
+                const stamped = await postActivity.markPublishAttempt(
                   postsList[i].id,
                   organizationId
                 );
+                // KAN-2774: if this run won the row's claim and stale recovery
+                // has since moved it out of PUBLISHING before the provider
+                // call, skip the provider rather than publishing against a lost
+                // claim. Repeat occurrences and already-PUBLISHED thread
+                // children of a retried recurring occurrence were not claimed
+                // by this run, so their zero-row stamp is expected.
+                if (claimedThisRun && !stamped) {
+                  return { ok: true as const, responses: [] as any[] };
+                }
                 try {
                   return {
                     ok: true as const,

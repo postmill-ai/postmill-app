@@ -389,6 +389,8 @@ describe('slimPost via getPostsList (2.5)', () => {
     // non-secret fields preserved
     expect(post.integration.id).toBe('int-1');
     expect(post.integration.providerIdentifier).toBe('x');
+    // KAN-2774 — retried thread-child detection needs the parent link.
+    expect(post.parentPostId).toBeNull();
     // KAN-163 — repeat publishing reads created post time, so this one
     // timestamp survives the slim; the mutable updatedAt still does not.
     expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
