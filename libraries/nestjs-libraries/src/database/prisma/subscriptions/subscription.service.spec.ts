@@ -802,21 +802,46 @@ describe('SubscriptionService', () => {
       expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
       expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
       expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+      expect(organizationService.reEnableNonOwnerUsers).not.toHaveBeenCalled();
       expect(subscriptionRepository.deleteSubscriptionByCustomerId).toHaveBeenCalledWith(
         'cus_1',
         'stripe'
       );
     });
+  });
 
-    it('skips pruning but still activates a paid checkout over a manual row', async () => {
-      const { service, integrationService, subscriptionRepository } = buildService({
-        subscriptionRepository: {
-          getSubscription: vi.fn().mockResolvedValue({
-            isLifetime: false,
-            provider: 'manual',
-          }),
-        },
-      });
+  describe('provider-transition plan replacements', () => {
+    const activeIntegrations = [
+      { id: 'c1', disabled: false },
+      { id: 'c2', disabled: false },
+      { id: 'c3', disabled: false },
+      { id: 'c4', disabled: false },
+    ];
+
+    const existingRow = (provider: string, tier: BillingTier) => ({
+      isLifetime: false,
+      provider,
+      subscriptionTier: tier,
+      totalChannels: pricing[tier].channel,
+      extraStorageGb: 0,
+      extraVideoExports: 0,
+      extraChannels: 0,
+      extraTeamMembers: 0,
+      extraPosts: 0,
+      extraBrandKits: 0,
+      extraWebhooks: 0,
+      extraCompetitors: 0,
+      limitOverrides: null,
+    });
+
+    it('prunes to the new plan when a paid checkout replaces a manual row', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'STARTER')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
 
       await service.createOrUpdateSubscription(
         false,
@@ -831,8 +856,130 @@ describe('SubscriptionService', () => {
         'stripe'
       );
 
-      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
-      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalled();
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('prunes a stripe row when a manual grant lowers the tier', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('stripe', 'TEAM')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.addSubscription(orgId, userId, 'STARTER');
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        activeIntegrations.length - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        expect.any(String),
+        `manual:${orgId}`,
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'manual'
+      );
+    });
+
+    it('prunes a manual row when a paid checkout lowers the tier', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'TEAM')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        activeIntegrations.length - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('re-enables pruned members when a paid upgrade replaces a manual row', async () => {
+      const { service, integrationService, organizationService } = buildService({
+        subscriptionRepository: {
+          getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'STARTER')),
+        },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
     });
   });
 
