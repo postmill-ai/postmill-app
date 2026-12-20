@@ -1059,6 +1059,21 @@ export class OrgImportService {
       // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
       // the archived BYO backend the exported row pointed at.
       row.storageProviderId = null;
+      // The archive carries only File.path bytes, not a separately stored
+      // generated poster; drop the source URL so the imported row does not
+      // keep a dangling cross-organization storage reference.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'generatedPosterUrl' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.generatedPosterUrl;
+        row.metadata = metadata;
+      }
     }
 
     for (const field of ORG_PORTABILITY_SECRET_FIELDS[model] || []) {
