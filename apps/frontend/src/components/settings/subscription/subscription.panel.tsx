@@ -26,6 +26,11 @@ import { BillingContact } from '@postmill-ai/frontend/components/billing/billing
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
+  SUBSCRIPTION_CONFIRMATION_RETRY_MS,
+  SUBSCRIPTION_CONFIRMATION_TIMEOUT_MS,
+  SUBSCRIPTION_KEY,
+  SUBSCRIPTION_WEBHOOK_SETTLE_MS,
+  USAGE_KEY,
   refreshSubscriptionData,
   useSubscription,
   useSubscriptionUsage,
@@ -33,6 +38,7 @@ import {
   type UsageData,
   type UsageLimits,
 } from '@postmill-ai/frontend/components/settings/subscription/use-subscription';
+import type { Subscription } from '@prisma/client';
 
 // Browser-safe mirrors of the server-side ADDON_* env vars. Every var must be
 // its own static `process.env.NEXT_PUBLIC_...` reference so Next can inline it —
@@ -299,6 +305,79 @@ export const SubscriptionPanel: React.FC = () => {
   const router = useRouter();
   const { mutate } = useSWRConfig();
   const feedbackDeepLinkHandled = useRef(false);
+  const subscriptionRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subscriptionConfirmationToken = useRef(0);
+
+  const stopSubscriptionConfirmation = useCallback(() => {
+    subscriptionConfirmationToken.current += 1;
+    if (subscriptionRefreshTimer.current) {
+      clearTimeout(subscriptionRefreshTimer.current);
+      subscriptionRefreshTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopSubscriptionConfirmation(), [stopSubscriptionConfirmation]);
+
+  const applyOptimisticSubscriptionTier = useCallback(
+    async (tier: SubscriptionTier) => {
+      await mutate(
+        SUBSCRIPTION_KEY,
+        (previous: Subscription | undefined) =>
+          previous
+            ? { ...previous, subscriptionTier: tier, pendingTier: null }
+            : previous,
+        { revalidate: false }
+      );
+    },
+    [mutate]
+  );
+
+  const confirmSubscriptionTier = useCallback(
+    (tier: SubscriptionTier, token: number) => {
+      const deadline = Date.now() + SUBSCRIPTION_CONFIRMATION_TIMEOUT_MS;
+
+      const attempt = async () => {
+        if (token !== subscriptionConfirmationToken.current) return;
+        try {
+          const res = await fetch('/billing/');
+          if (token !== subscriptionConfirmationToken.current) return;
+          if (res.ok) {
+            const text = await res.text();
+            if (token !== subscriptionConfirmationToken.current) return;
+            const row = text.trim()
+              ? (JSON.parse(text) as Subscription)
+              : null;
+            if (token !== subscriptionConfirmationToken.current) return;
+            if (row?.subscriptionTier === tier) {
+              await mutate(SUBSCRIPTION_KEY, row, { revalidate: false });
+              if (token !== subscriptionConfirmationToken.current) return;
+              void mutate(USAGE_KEY);
+              return;
+            }
+          }
+        } catch {
+          // A transient read failure keeps the optimistic row and retries.
+        }
+        if (token !== subscriptionConfirmationToken.current) return;
+        // The provider webhook has not landed yet; put the requested plan back
+        // instead of letting the pre-webhook read replace it.
+        await applyOptimisticSubscriptionTier(tier);
+        if (token !== subscriptionConfirmationToken.current) return;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return;
+        subscriptionRefreshTimer.current = setTimeout(() => {
+          subscriptionRefreshTimer.current = null;
+          void attempt();
+        }, Math.min(SUBSCRIPTION_CONFIRMATION_RETRY_MS, remaining));
+      };
+
+      subscriptionRefreshTimer.current = setTimeout(() => {
+        subscriptionRefreshTimer.current = null;
+        void attempt();
+      }, Math.min(SUBSCRIPTION_WEBHOOK_SETTLE_MS, Math.max(0, deadline - Date.now())));
+    },
+    [fetch, mutate, applyOptimisticSubscriptionTier]
+  );
 
   const { data: subscription, isLoading: subLoading, error: subError } = useSubscription();
   const { data: usage, isLoading: usageLoading, error: usageError } = useSubscriptionUsage();
@@ -336,6 +415,8 @@ export const SubscriptionPanel: React.FC = () => {
 
   const handleChangePlan = useCallback(async () => {
     if (!selectedTier || selectedTier === currentTier) return;
+    stopSubscriptionConfirmation();
+    const token = subscriptionConfirmationToken.current;
     setChangeLoading(true);
     try {
       const res = await fetch('/billing/change-plan', {
@@ -343,6 +424,7 @@ export const SubscriptionPanel: React.FC = () => {
         body: JSON.stringify({ tier: selectedTier }),
       });
       const body = await res.json();
+      if (token !== subscriptionConfirmationToken.current) return;
       if (!res.ok) {
         toaster.show(
           billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
@@ -369,16 +451,31 @@ export const SubscriptionPanel: React.FC = () => {
         refreshSubscriptionData();
         return;
       }
+      const requestedTier = selectedTier;
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
-      refreshSubscriptionData();
-      void updateUserSelfTier(mutate, selectedTier).catch(() => undefined);
+      await applyOptimisticSubscriptionTier(requestedTier);
+      if (token !== subscriptionConfirmationToken.current) return;
+      void updateUserSelfTier(mutate, requestedTier).catch(() => undefined);
+      confirmSubscriptionTier(requestedTier, token);
     } catch (err) {
       toaster.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
     } finally {
-      setChangeLoading(false);
+      if (token === subscriptionConfirmationToken.current) {
+        setChangeLoading(false);
+      }
     }
-  }, [fetch, selectedTier, currentTier, toaster, t, mutate]);
+  }, [
+    fetch,
+    selectedTier,
+    currentTier,
+    toaster,
+    t,
+    mutate,
+    stopSubscriptionConfirmation,
+    applyOptimisticSubscriptionTier,
+    confirmSubscriptionTier,
+  ]);
 
   const handleCancel = useCallback(async () => {
     const resuming = !!subscription?.cancelAt;
@@ -455,6 +552,7 @@ export const SubscriptionPanel: React.FC = () => {
   }, [searchParams, openCancellationFeedback, fetch, toaster, t, router, permissions.isResolved, canManageBilling]);
 
   const handleUndoPending = useCallback(async () => {
+    stopSubscriptionConfirmation();
     setChangeLoading(true);
     try {
       const res = await fetch('/billing/change-plan', {
@@ -492,7 +590,7 @@ export const SubscriptionPanel: React.FC = () => {
     } finally {
       setChangeLoading(false);
     }
-  }, [fetch, currentTier, toaster, t, mutate]);
+  }, [fetch, currentTier, toaster, t, mutate, stopSubscriptionConfirmation]);
 
   const updateAddon = useCallback(
     async (type: AddonType, packs: number) => {
