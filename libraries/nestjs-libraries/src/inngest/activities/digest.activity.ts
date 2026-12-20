@@ -54,7 +54,18 @@ export class DigestActivity {
     return targets;
   }
 
-  async sendOneDigest(target: DigestTarget): Promise<{ sent: boolean }> {
+  /**
+   * Claims and sends every pending digest batch for one target. In production
+   * `claimToken` is the stable `digest/send-one` event id, so an Inngest step
+   * retry resumes its own in-progress claim instead of treating the dead
+   * step's lease as another caller's and returning an empty batch. Loops until
+   * no claimable batch remains so rows queued after the staged batch are sent
+   * in the same run.
+   */
+  async sendOneDigest(
+    target: DigestTarget,
+    claimToken?: string
+  ): Promise<{ sent: boolean }> {
     const { userId, email, organizationId, frequency } = target;
 
     // Enqueue-time eligibility is not authoritative: a queued digest can be
@@ -83,81 +94,91 @@ export class DigestActivity {
       return { sent: false };
     }
 
-    const pending = await this._digestService.claimPendingForUser(userId, organizationId);
-    if (pending.length === 0) {
-      return { sent: false };
-    }
+    let sent = false;
+    for (;;) {
+      const pending = await this._digestService.claimPendingForUser(
+        userId,
+        organizationId,
+        claimToken
+      );
+      if (pending.length === 0) {
+        break;
+      }
 
-    const deliveryId = pending[0].deliveryId;
-    const claimToken = pending[0].deliveryClaimToken;
-    if (!deliveryId) {
-      throw new Error('Claimed digest batch is missing its delivery id');
-    }
-    if (!claimToken) {
-      throw new Error('Claimed digest batch is missing its claim token');
-    }
+      const deliveryId = pending[0].deliveryId;
+      const batchClaimToken = pending[0].deliveryClaimToken;
+      if (!deliveryId) {
+        throw new Error('Claimed digest batch is missing its delivery id');
+      }
+      if (!batchClaimToken) {
+        throw new Error('Claimed digest batch is missing its claim token');
+      }
 
-    // Per-category toggles are re-checked after the claim too. Withheld items
-    // are deleted with the claimed batch so they cannot resurface if the
-    // toggle is re-enabled later.
-    const deliverable = pending.filter((item) =>
-      this._categoryEmailEnabled(preferences, item.category)
-    );
+      // Per-category toggles are re-checked after the claim too. Withheld items
+      // are deleted with the claimed batch so they cannot resurface if the
+      // toggle is re-enabled later.
+      const deliverable = pending.filter((item) =>
+        this._categoryEmailEnabled(preferences, item.category)
+      );
 
-    // Delivery is synchronous inside this Inngest step. A provider error or a
-    // skipped send releases the claim while keeping the batch rows, so a retry
-    // or the next sweep can take over the same delivery id; a retry after a
-    // successful send only finishes cleanup. The delivery key is also the
-    // provider idempotency key.
-    const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
-    let enqueued = false;
+      // Delivery is synchronous inside this Inngest step. A provider error or a
+      // skipped send releases the claim while keeping the batch rows, so a retry
+      // or the next sweep can take over the same delivery id; a retry after a
+      // successful send only finishes cleanup. The delivery key is also the
+      // provider idempotency key.
+      const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
+      let enqueued = false;
 
-    if (!alreadyEnqueued && deliverable.length > 0) {
-      const body = formatDigestBody(deliverable);
-      const subject = {
-        instant: '[Postmill] Notifications digest',
-        daily: '[Postmill] Daily digest',
-        weekly: '[Postmill] Weekly digest',
-      }[frequency];
+      if (!alreadyEnqueued && deliverable.length > 0) {
+        const body = formatDigestBody(deliverable);
+        const subject = {
+          instant: '[Postmill] Notifications digest',
+          daily: '[Postmill] Daily digest',
+          weekly: '[Postmill] Weekly digest',
+        }[frequency];
 
-      let result;
+        let result;
+        try {
+          result = await this._digestService.withDeliveryClaimLease(
+            deliveryId,
+            batchClaimToken,
+            () =>
+              this._emailService.sendEmailSync(
+                email,
+                subject,
+                body,
+                undefined,
+                undefined,
+                `digest_delivery_${deliveryId}`
+              )
+          );
+        } catch (err) {
+          await this._releaseClaimQuietly(deliveryId, batchClaimToken);
+          throw err;
+        }
+        if (result?.status !== 'sent') {
+          this._logger.warn(
+            `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
+          );
+          await this._releaseClaimQuietly(deliveryId, batchClaimToken);
+          break;
+        }
+
+        await this._digestService.markDeliveryEnqueued(deliveryId, batchClaimToken);
+        enqueued = true;
+      }
+
       try {
-        result = await this._digestService.withDeliveryClaimLease(
-          deliveryId,
-          claimToken,
-          () =>
-            this._emailService.sendEmailSync(
-              email,
-              subject,
-              body,
-              undefined,
-              undefined,
-              `digest_delivery_${deliveryId}`
-            )
-        );
+        await this._digestService.deleteByDeliveryId(deliveryId, batchClaimToken);
       } catch (err) {
-        await this._releaseClaimQuietly(deliveryId, claimToken);
+        await this._releaseClaimQuietly(deliveryId, batchClaimToken);
         throw err;
       }
-      if (result?.status !== 'sent') {
-        this._logger.warn(
-          `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
-        );
-        await this._releaseClaimQuietly(deliveryId, claimToken);
-        return { sent: false };
+      if (enqueued || alreadyEnqueued) {
+        sent = true;
       }
-
-      await this._digestService.markDeliveryEnqueued(deliveryId, claimToken);
-      enqueued = true;
     }
-
-    try {
-      await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
-    } catch (err) {
-      await this._releaseClaimQuietly(deliveryId, claimToken);
-      throw err;
-    }
-    return { sent: enqueued || alreadyEnqueued };
+    return { sent };
   }
 
   private async _releaseClaimQuietly(

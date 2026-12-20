@@ -285,11 +285,14 @@ store and black-holes every later send (reschedules silently never fire). Real p
     user/org's queue rows by moving them under one `deliveryId` into
     `NotificationDigestDelivery` with a single-owner claim token and lease
     (`deliveryClaimToken`, `deliveryLeaseUntil`), records `deliveryEnqueuedAt` only
-    after the provider reports `sent`, then deletes the batch. Staging claimed rows out
-    of `NotificationDigestQueue` keeps them invisible to v1.7.0 workers during a rolling
-    upgrade. The lease is heartbeated while the provider send is in flight so a slow
-    send keeps ownership. A competing caller gets no rows; failed/skipped sends release
-    the claim, and an expired lease allows exactly one takeover of the same `deliveryId`.
+    after the provider reports `sent`, then deletes the batch. The claim token is the
+    stable `digest/send-one` event id, so an Inngest step retry resumes its own active
+    claim; a competing caller with a different token gets no rows. `sendOneDigest` loops
+    the claim until empty, so rows queued after the staged batch go out in the same run.
+    Staging claimed rows out of `NotificationDigestQueue` keeps them invisible to v1.7.0
+    workers during a rolling upgrade. The lease is heartbeated while the provider send is
+    in flight so a slow send keeps ownership. Failed/skipped sends release the claim, and
+    an expired lease allows exactly one takeover of the same `deliveryId`.
   - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
   - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
     The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
