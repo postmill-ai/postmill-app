@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AgentDigestActivity } from './agent-digest.activity';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
@@ -8,6 +8,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { TelemetryService } from '@postmill-ai/nestjs-libraries/ai/governance/telemetry.service';
 import { Organization } from '@prisma/client';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 
 describe('AgentDigestActivity', () => {
   let activity: AgentDigestActivity;
@@ -34,6 +35,10 @@ describe('AgentDigestActivity', () => {
     notify: vi.fn().mockResolvedValue(undefined),
   } as unknown as NotificationService;
 
+  const subscriptionService = {
+    getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+  } as unknown as SubscriptionService;
+
   const organizationService = {
     getOrgById: vi.fn().mockResolvedValue({
       id: 'org-1',
@@ -51,6 +56,7 @@ describe('AgentDigestActivity', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
     activity = new AgentDigestActivity(
       preferenceService,
       budgetService,
@@ -59,7 +65,12 @@ describe('AgentDigestActivity', () => {
       organizationService,
       aiModelProvider,
       telemetryService,
+      subscriptionService,
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   describe('generate', () => {
@@ -72,6 +83,50 @@ describe('AgentDigestActivity', () => {
       expect(result.reason).toBe('no_opt_in');
       expect(budgetService.checkBudget).not.toHaveBeenCalled();
       expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['free tier', { subscriptionTier: 'STARTER' }],
+      ['missing subscription row', null],
+      ['lapsed grace window', { subscriptionTier: 'PRO', gracePeriodEnd: new Date(Date.now() - 1) }],
+      ['soft-deleted subscription', { subscriptionTier: 'PRO', deletedAt: new Date(Date.now() - 60_000) }],
+      ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }],
+    ])('skips a hosted %s org before budget or generation', async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      vi.mocked(subscriptionService.getSubscriptionByOrganizationId).mockResolvedValueOnce(
+        subscription as any
+      );
+
+      const result = await activity.generate('org-1');
+
+      expect(result.skipped).toBe(true);
+      expect(result.reason).toBe('assistant_not_included');
+      expect(budgetService.checkBudget).not.toHaveBeenCalled();
+      expect(mockGenerate).not.toHaveBeenCalled();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('runs for a hosted plan that includes the assistant', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      vi.mocked(subscriptionService.getSubscriptionByOrganizationId).mockResolvedValueOnce({
+        subscriptionTier: 'PRO',
+      } as any);
+
+      const result = await activity.generate('org-1');
+
+      expect(result.skipped).toBeUndefined();
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs with billing off (self-host) and no subscription row', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
+      vi.mocked(subscriptionService.getSubscriptionByOrganizationId).mockResolvedValueOnce(null);
+
+      const result = await activity.generate('org-1');
+
+      expect(result.skipped).toBeUndefined();
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.getSubscriptionByOrganizationId).not.toHaveBeenCalled();
     });
 
     it('skips when the org is over budget', async () => {
@@ -201,6 +256,23 @@ describe('AgentDigestActivity', () => {
           "Your agent has drafted a next-week plan based on last week's performance.",
         link: '/agents/thread-7',
       });
+    });
+
+    it('delivers notifications regardless of the plan entitlement', async () => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+      vi.mocked(subscriptionService.getSubscriptionByOrganizationId).mockResolvedValueOnce({
+        subscriptionTier: 'STARTER',
+      } as any);
+
+      const result = await activity.notify('org-1', {
+        threadId: 'thread-7',
+        notified: false,
+        title: 'Weekly agent brief ready',
+        message: 'msg',
+      });
+
+      expect(result.notified).toBe(true);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
     });
 
     it('stays non-fatal but reports the failure honestly when notify throws', async () => {

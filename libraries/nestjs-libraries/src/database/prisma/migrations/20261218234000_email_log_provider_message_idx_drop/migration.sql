@@ -1,5 +1,5 @@
 -- DropIndex
--- The unique index created in 20261218150000 covers the same
+-- The unique constraint added in 20261218150000 covers the same
 -- (provider, providerMessageId) prefix lookups as this old non-unique index.
 -- NOTE (ops): `DROP INDEX CONCURRENTLY` avoids an ACCESS EXCLUSIVE lock on the
 -- index. It is kept as a single-statement migration because Prisma wraps

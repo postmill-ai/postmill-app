@@ -17,8 +17,11 @@ import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { groupBy } from 'lodash';
 import {
   BadBody,
+  isRefreshTokenError,
   RefreshToken,
+  SOCIAL_POST_STATUS_OUTCOME_UNKNOWN,
   SocialAbstract,
+  SocialCommentAmbiguousError,
   SocialCommentPartialError,
   SocialPostPartialError,
   SocialRateLimitError,
@@ -39,6 +42,12 @@ import {
 import { metadata as providerMetadata } from './metadata';
 // @ts-ignore
 if (!global.WebSocket) global.WebSocket = WebSocket;
+
+// Reddit's created_utc is integer seconds and its clock can differ slightly
+// from ours. Only an item created at/after the submit attempt (minus this
+// margin) can be attributed to that attempt; anything older may be a prior
+// post with the same title and subreddit.
+const SUBMIT_LOOKUP_CLOCK_SKEW_SECONDS = 60;
 
 export class RedditProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(RedditProvider.name);
@@ -233,12 +242,16 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         `Reddit is rate-limiting requests: ${message}`
       );
     }
+    // A provider-reported rejection is a definite pre-write refusal even
+    // though it arrived in an HTTP 200 body. Use a 4xx status so the reply
+    // idempotency layer releases its claim and a same-key retry can reach
+    // Reddit again.
     return new BadBody(
       this.identifier,
       JSON.stringify(payload ?? {}),
       '{}',
       `Reddit rejected the post: ${message}`,
-      200
+      400
     );
   }
 
@@ -265,7 +278,8 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
    * error, or an early close must not hang the Inngest step (a retry would
    * submit the post again) nor throw an unhandled `error` event (which can stop
    * the backend): those outcomes resolve with the empty fallback and log a
-   * warning.
+   * warning. `post()` then tries a best-effort read of the account's submitted
+   * listing to recover the live post id before reporting an unknown outcome.
    *
    * A `{"type":"failed"}` message is not silence: it is Reddit rejecting the
    * media during processing (PRAW raises `MediaPostFailed` for the same shape).
@@ -316,7 +330,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       const fallback = (reason: string) => {
         if (settled) return;
         this.logger.warn(
-          `Reddit submit websocket ${reason}; continuing with an unknown post URL`
+          `Reddit submit websocket ${reason}; checking the submitted listing for the live post`
         );
         finish({ id: '', name: '', url: '' });
       };
@@ -361,6 +375,118 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         fallback('closed before sending a redirect');
       });
     });
+  }
+
+  /**
+   * The submit websocket can stay silent/close even though Reddit accepted and
+   * published the post. Recover the live id by reading the authenticated
+   * account's newest submitted item matching the post title and subreddit that
+   * was created by this submit attempt (no older than the submit start minus a
+   * small clock-skew margin). This runs after the write, so every failure is
+   * swallowed as an unknown outcome — never thrown retriably (which would
+   * re-submit the post) and never logged with raw transport details that may
+   * carry credentials.
+   */
+  private async resolveSubmittedPost(
+    accessToken: string,
+    title: string,
+    subreddit: string,
+    submitStartedAtSeconds: number
+  ): Promise<{ id: string; name: string; url: string } | undefined> {
+    try {
+      const me = await (
+        await this.fetch('https://oauth.reddit.com/api/v1/me', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        })
+      ).json();
+      const username = me?.name;
+      if (typeof username !== 'string' || !username) {
+        this.logger.warn(
+          'Reddit submit fallback lookup found no signed-in username'
+        );
+        return undefined;
+      }
+
+      const listing = await (
+        await this.fetch(
+          `https://oauth.reddit.com/user/${encodeURIComponent(
+            username
+          )}/submitted?sort=new&limit=25&raw_json=1`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        )
+      ).json();
+
+      const expectedSubreddit = String(subreddit || '')
+        .replace(/^\/?r\//i, '')
+        .toLowerCase();
+      const earliestCreatedUtc =
+        submitStartedAtSeconds - SUBMIT_LOOKUP_CLOCK_SKEW_SECONDS;
+      const matches = (Array.isArray(listing?.data?.children)
+        ? listing.data.children
+        : []
+      )
+        .filter((child: any) => {
+          if (child?.kind !== 't3') return false;
+          if (
+            String(child?.data?.title || '').trim() !==
+            String(title || '').trim()
+          ) {
+            return false;
+          }
+          if (
+            String(child?.data?.subreddit || '')
+              .replace(/^\/?r\//i, '')
+              .toLowerCase() !== expectedSubreddit
+          ) {
+            return false;
+          }
+          const createdUtc = Number(child?.data?.created_utc);
+          return (
+            Number.isFinite(createdUtc) && createdUtc >= earliestCreatedUtc
+          );
+        })
+        .map((child: any) => child.data)
+        .sort(
+          (a: any, b: any) =>
+            Number(b?.created_utc ?? 0) - Number(a?.created_utc ?? 0)
+        );
+
+      const newest = matches[0];
+      if (!newest) {
+        return undefined;
+      }
+
+      const rawName = typeof newest.name === 'string' ? newest.name : '';
+      const id = String(newest.id || rawName.replace(/^t3_/, ''))
+        .replace(/^t3_/, '')
+        .trim();
+      if (!id) {
+        return undefined;
+      }
+
+      const permalink =
+        typeof newest.permalink === 'string' ? newest.permalink : '';
+      const url = permalink
+        ? permalink.startsWith('http')
+          ? permalink
+          : `https://www.reddit.com${
+              permalink.startsWith('/') ? '' : '/'
+            }${permalink}`
+        : `https://www.reddit.com/comments/${id}`;
+
+      return { id, name: `t3_${id}`, url };
+    } catch (err) {
+      this.logger.warn(
+        'Reddit submit fallback lookup failed; reporting an unknown publish outcome'
+      );
+      return undefined;
+    }
   }
 
   private async uploadFileToReddit(accessToken: string, path: string) {
@@ -491,6 +617,9 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           sr: firstPostSettings.value.subreddit.replace('/r/', '').toLowerCase(),
         };
 
+        // Capture the attempt start immediately before the write so the
+        // submitted-listing fallback can ignore older same-title posts.
+        const submitStartedAtSeconds = Date.now() / 1000;
         const all = await (
           await this.fetch('https://oauth.reddit.com/api/submit', {
             method: 'POST',
@@ -523,11 +652,27 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           );
         }
 
-        const { id: redditId, url } = await this.waitForSubmitRedirect(
+        const redirect = await this.waitForSubmitRedirect(
           submitted.websocket_url
         );
+        if (redirect.id) {
+          return { redditId: redirect.id, url: redirect.url };
+        }
 
-        return { redditId, url };
+        // The websocket fallback means the submission may already be live.
+        // Recover the id from the account's submitted listing before giving up;
+        // if it still cannot be found, report an unknown outcome instead of a
+        // definite failure so the pipeline never invites a duplicate retry.
+        const resolved = await this.resolveSubmittedPost(
+          accessToken,
+          postData.title,
+          postData.sr,
+          submitStartedAtSeconds
+        );
+        return {
+          redditId: resolved?.id ?? '',
+          url: resolved?.url ?? '',
+        };
       };
 
       // Only the first subreddit may surface a retriable throttle: once a post
@@ -541,7 +686,15 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         postId: redditId,
         releaseURL: url,
         id: post.id,
-        status: 'published',
+        status: redditId
+          ? 'published'
+          : SOCIAL_POST_STATUS_OUTCOME_UNKNOWN,
+        ...(redditId
+          ? {}
+          : {
+              error:
+                'Publish outcome unknown: Reddit accepted the submission but did not return a post id. Verify the post on Reddit before rescheduling.',
+            }),
       });
 
       if (post.settings.subreddit.length > 1) {
@@ -549,12 +702,32 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       }
     }
 
-    return Object.values(groupBy(valueArray, (p) => p.id)).map((p) => ({
-      id: p[0].id,
-      postId: p.map((p) => p.postId).join(','),
-      releaseURL: p.map((p) => p.releaseURL).join(','),
-      status: 'published',
-    }));
+    return Object.values(groupBy(valueArray, (p) => p.id)).map((p) => {
+      const outcomeUnknown = p.some(
+        (response) => response.status === SOCIAL_POST_STATUS_OUTCOME_UNKNOWN
+      );
+      return {
+        id: p[0].id,
+        postId: p
+          .map((response) => response.postId)
+          .filter(Boolean)
+          .join(','),
+        releaseURL: p
+          .map((response) => response.releaseURL)
+          .filter(Boolean)
+          .join(','),
+        status: outcomeUnknown
+          ? SOCIAL_POST_STATUS_OUTCOME_UNKNOWN
+          : 'published',
+        ...(outcomeUnknown
+          ? {
+              error:
+                p.find((response) => response.error)?.error ||
+                'Publish outcome unknown: Reddit accepted the submission but did not return a post id. Verify the post on Reddit before rescheduling.',
+            }
+          : {}),
+      };
+    });
   }
 
   async comment(
@@ -1278,12 +1451,15 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     message: string,
     _integration: Integration
   ) {
-    try {
-      const thingId = parentCommentId.startsWith('t1_')
-        ? parentCommentId
-        : `t1_${parentCommentId}`;
+    const thingId = parentCommentId.startsWith('t1_')
+      ? parentCommentId
+      : `t1_${parentCommentId}`;
+    const ambiguousMessage =
+      'Reddit did not confirm whether the reply was posted. Check the comment on Reddit before trying again.';
 
-      const response = await (
+    let response: any;
+    try {
+      response = await (
         await this.fetch('https://oauth.reddit.com/api/comment', {
           method: 'POST',
           headers: {
@@ -1296,45 +1472,70 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
             api_type: 'json',
           }),
         })
-      ).json() as any;
-
-      const commentData = response?.json?.data?.things?.[0]?.data;
-
-      return {
-        platformCommentId: commentData?.id || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: commentData?.author_fullname || commentData?.author || '',
-          name: commentData?.author || '',
-          username: commentData?.author,
-          profileUrl: commentData?.author
-            ? `https://www.reddit.com/user/${commentData.author}/`
-            : undefined,
-        },
-        content: message,
-        createdAt: commentData?.created_utc
-          ? new Date(commentData.created_utc * 1000).toISOString()
-          : new Date().toISOString(),
-        likeCount: 0,
-        replyCount: 0,
-        likedByMe: false,
-      };
+      ).json();
     } catch (err) {
       this.logger.error(
         `Reddit replyToComment error: ${(err as Error)?.message || 'unknown'}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx can arrive after Reddit accepted the reply.
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        // A definite 4xx rejection or a pre-dispatch failure did not create
+        // the reply, so keep the provider's own failure intact.
+        throw err;
+      }
+      // A lost response or malformed body may have happened after Reddit
+      // accepted the reply.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
     }
+
+    // Reddit reports comment failures inside a 200 response body. Nothing has
+    // been written yet, so a rate-limit rejection stays retriable while every
+    // other rejection fails with the platform's message.
+    const commentError = this.submitError(response);
+    if (commentError) {
+      throw commentError;
+    }
+
+    const commentData = response?.json?.data?.things?.[0]?.data;
+    if (!commentData?.id) {
+      // The POST may have created the reply but did not return its id.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: commentData.id,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: commentData.author_fullname || commentData.author || '',
+        name: commentData.author || '',
+        username: commentData.author,
+        profileUrl: commentData.author
+          ? `https://www.reddit.com/user/${commentData.author}/`
+          : undefined,
+      },
+      content: message,
+      createdAt: commentData.created_utc
+        ? new Date(commentData.created_utc * 1000).toISOString()
+        : new Date().toISOString(),
+      likeCount: 0,
+      replyCount: 0,
+      likedByMe: false,
+    };
   }
 
   // Reddit exposes no per-account channel analytics, so there is no analytics();

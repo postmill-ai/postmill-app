@@ -371,14 +371,15 @@ export interface DesignerActions {
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
   // (slider/drag), which push a single history entry on release instead.
-  // `target` writes to that exact output/page instead of the active one. Late
+  // `target` writes to that exact output/page instead of the active one; late
   // async metadata uses it to land where an element was inserted even after
-  // the user switched formats, and skips linked propagation unless
-  // `propagateLinked` is set for a page-1 pixel commit.
+  // the user switched formats. Page-1 writes still propagate to linked copies
+  // (matching updateElement) unless editFormatOnly is set; later pages stay
+  // local.
   updateElementsSilent: (
     ids: string[],
     updates: Partial<DesignerElement>,
-    target?: { outputIndex: number; pageIndex: number; propagateLinked?: boolean }
+    target?: { outputIndex: number; pageIndex: number }
   ) => boolean;
   previewElements: (patches: Record<string, Partial<DesignerElement>>) => void;
   clearElementPreview: () => void;
@@ -1111,36 +1112,30 @@ export const createDesignerStore = (
           const lockedIds = effectivelyLockedIds(children);
           const idSet = new Set(ids.filter((id) => !lockedIds.has(id)));
           if (!idSet.size) return false;
-          if (target.propagateLinked && target.pageIndex === 0) {
-            const presentIds = new Set(
-              children.filter((el) => idSet.has(el.id)).map((el) => el.id)
-            );
-            if (!presentIds.size) return false;
-            state.clearElementPreview();
+          const presentIds = new Set(children.map((el) => el.id));
+          const targetIds = new Set([...idSet].filter((id) => presentIds.has(id)));
+          if (!targetIds.size) return false;
+          state.clearElementPreview();
+          if (target.pageIndex === 0) {
             const { outputs, affected } = applyLinked(
               state.doc,
               target.outputIndex,
-              presentIds,
+              targetIds,
               mediaUpdates,
               state.editFormatOnly
             );
             const now = Date.now();
-            const linkedUpdateFlash = { ...state.linkedUpdateFlash };
-            affected.forEach((index) => (linkedUpdateFlash[index] = now));
+            const nextFlash: Record<number, number> = { ...state.linkedUpdateFlash };
+            affected.forEach((i) => (nextFlash[i] = now));
             return mutate({
               doc: { ...state.doc, outputs },
               isDirty: true,
-              linkedUpdateFlash,
+              linkedUpdateFlash: nextFlash,
             });
           }
-          let changed = false;
-          const nextChildren = children.map((el) => {
-            if (!idSet.has(el.id)) return el;
-            changed = true;
-            return applyElementPatch(el, mediaUpdates);
-          });
-          if (!changed) return false;
-          state.clearElementPreview();
+          const nextChildren = children.map((el) =>
+            targetIds.has(el.id) ? applyElementPatch(el, mediaUpdates) : el
+          );
           return mutate({
             doc: {
               ...state.doc,

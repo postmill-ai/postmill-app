@@ -12,6 +12,10 @@ import {
 import { trace } from '@opentelemetry/api';
 import { singleFlight } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import {
+  postAnalyticsFailureKey,
+  postAnalyticsFailureTtlSeconds,
+} from './post-analytics.cache';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
@@ -21,7 +25,10 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
 import { createHash } from 'crypto';
-import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import {
+  ioRedis,
+  RedisService,
+} from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import {
   AnalyticsOverviewResponse,
   ByChannelItem,
@@ -1035,42 +1042,61 @@ export class AnalyticsOverviewService {
     let snapshots = await this.analyticsRepository.getPostDetailSnapshots(org.id, postId, fromDate, toDate);
 
     if (snapshots.length === 0) {
+      const failureKey = postAnalyticsFailureKey(org.id, postId, daysBack);
+      let recentFailure: string | null | undefined;
       try {
-        const postAnalytics = await this.postsService.checkPostAnalytics(
-          org.id,
-          postId,
-          daysBack
-        );
-        if (
-          postAnalytics &&
-          !('missing' in postAnalytics) &&
-          Array.isArray(postAnalytics) &&
-          postAnalytics.length > 0
-        ) {
-          const providerData = { [post.integrationId]: postAnalytics };
-          const integrationMap = {
-            [post.integrationId]: post.integration.providerIdentifier,
-          };
-          const liveRows = this.liveFallback.convertLiveToSnapshots(
-            providerData,
+        recentFailure = await ioRedis.get(failureKey);
+      } catch {
+        recentFailure = undefined;
+      }
+      if (!recentFailure) {
+        try {
+          const postAnalytics = await this.postsService.checkPostAnalytics(
             org.id,
-            integrationMap,
-            fromDate,
-            toDate,
-            true,
+            postId,
+            daysBack
           );
-          if (liveRows.length > 0) {
-            snapshots = liveRows.map((r) => ({
-              ...r,
-              id: '',
-              postId,
-              createdAt: new Date(),
-              integration: {} as any,
-            }));
+          if (
+            postAnalytics &&
+            !('missing' in postAnalytics) &&
+            Array.isArray(postAnalytics) &&
+            postAnalytics.length > 0
+          ) {
+            const providerData = { [post.integrationId]: postAnalytics };
+            const integrationMap = {
+              [post.integrationId]: post.integration.providerIdentifier,
+            };
+            const liveRows = this.liveFallback.convertLiveToSnapshots(
+              providerData,
+              org.id,
+              integrationMap,
+              fromDate,
+              toDate,
+              true,
+            );
+            if (liveRows.length > 0) {
+              snapshots = liveRows.map((r) => ({
+                ...r,
+                id: '',
+                postId,
+                createdAt: new Date(),
+                integration: {} as any,
+              }));
+            }
           }
+        } catch (err) {
+          try {
+            await ioRedis.set(
+              failureKey,
+              '1',
+              'EX',
+              postAnalyticsFailureTtlSeconds()
+            );
+          } catch {
+            // Best-effort backoff marker.
+          }
+          this._logger.error(`getPostDetail live-fallback failed for post ${postId}: ${(err as Error)?.message}`);
         }
-      } catch (err) {
-        this._logger.error(`getPostDetail live-fallback failed for post ${postId}: ${(err as Error)?.message}`);
       }
     }
 

@@ -1051,8 +1051,20 @@ export const Editor: FC<{
 
       setLoading(true);
 
+      let addedFile = false;
       for (const file of acceptedFiles) {
-        uppy.addFile(file);
+        try {
+          uppy.addFile(file);
+          addedFile = true;
+        } catch {
+          // Uppy throws when onBeforeFileAdded rejects a file (for example a
+          // duplicate still in the queue). That file starts no upload run, so
+          // when nothing from this drop was added no onEnd will clear the
+          // loading guard and every later drop would be refused.
+        }
+      }
+      if (!addedFile) {
+        setLoading(false);
       }
     },
     [uppy, toaster, t, mediaDisabled, notifyMediaUnavailable]
@@ -1102,8 +1114,18 @@ export const Editor: FC<{
         setLoading(true);
       }
 
+      let addedFile = false;
       for (const file of files) {
-        uppy.addFile(file);
+        try {
+          uppy.addFile(file);
+          addedFile = true;
+        } catch {
+          // Same guard as a drop: a rejected paste starts no upload run, so
+          // clear loading when nothing from this paste was added.
+        }
+      }
+      if (files.length > 0 && !addedFile) {
+        setLoading(false);
       }
     },
     [uppy, num, comments, toaster, t, mediaDisabled, notifyMediaUnavailable]

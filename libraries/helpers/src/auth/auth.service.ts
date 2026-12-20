@@ -60,6 +60,7 @@ function decryptGcm(stored: unknown): string {
 export const AUTH_TOKEN_PURPOSE = {
   PASSWORD_RESET: 'password_reset',
   ACTIVATION: 'activation',
+  EMAIL_VERIFICATION: 'email_verification',
 } as const;
 
 export type AuthTokenPurpose =

@@ -61,6 +61,7 @@ describe('SubscriptionService', () => {
     const organizationService = {
       getOrgById: vi.fn().mockResolvedValue({ id: orgId }),
       disableExcessNonOwnerUsers: vi.fn().mockResolvedValue(undefined),
+      reEnableNonOwnerUsers: vi.fn().mockResolvedValue({ count: 0 }),
       ...((overrides.organizationService as any) || {}),
     };
 
@@ -161,7 +162,40 @@ describe('SubscriptionService', () => {
         orgId,
         pricing.STARTER.team_members
       );
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
       expect(subscriptionRepository.getSubscriptionByOrganizationId).not.toHaveBeenCalled();
+    });
+
+    it('prunes to 1 seat on downgrade and re-enables up to the TEAM limit on upgrade', async () => {
+      const { service, organizationService } = buildService();
+
+      await service.modifySubscriptionByOrg(orgId, 1, 'STARTER');
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).toHaveBeenCalledWith(orgId, 1);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        1
+      );
+
+      organizationService.disableExcessNonOwnerUsers.mockClear();
+      organizationService.reEnableNonOwnerUsers.mockClear();
+
+      await service.modifySubscriptionByOrg(
+        orgId,
+        pricing.TEAM.channel,
+        'TEAM'
+      );
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).toHaveBeenCalledWith(orgId, pricing.TEAM.team_members);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
     });
 
     it('does not disable integrations when already within channel limit', async () => {
@@ -567,6 +601,121 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('pruneToPlanLimits', () => {
+    it('prunes channels and seats to the effective limits after an add-on decrease', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        totalChannels: pricing.PRO.channel,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 5,
+        extraTeamMembers: 5,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: null,
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(subscriptionRepository.getSubscription).toHaveBeenCalledTimes(1);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - (pricing.PRO.channel + 5)
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.PRO.team_members + 5
+      );
+    });
+
+    it('is a no-op when the organization has no subscription row', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue(null);
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(false);
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+    });
+
+    it('prunes a lapsed-grace row to STARTER with no add-ons or overrides', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'AGENCY',
+        totalChannels: pricing.AGENCY.channel,
+        gracePeriodEnd: new Date(Date.now() - 60_000),
+        cancelAt: null,
+        deletedAt: null,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 50,
+        extraTeamMembers: 10,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: { channel: 200, team_members: 50 },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+    });
+
+    it('prunes a row past the cancelAt slack to STARTER with no add-ons or overrides', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'AGENCY',
+        totalChannels: pricing.AGENCY.channel,
+        gracePeriodEnd: null,
+        cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        deletedAt: null,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 50,
+        extraTeamMembers: 10,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: { channel: 200, team_members: 50 },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+    });
+  });
+
   describe('downgrade pruning with active add-on packs (effective limits)', () => {
     it('prunes channels to plan + surviving add-on packs, not the bare plan', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =
@@ -635,13 +784,214 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('provider-scoped cancellation', () => {
+    it('leaves a manual row and the org limits untouched when stripe cancels', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: orgId }),
+            getSubscriptionByCustomerId: vi.fn().mockResolvedValue({
+              isLifetime: false,
+              provider: 'manual',
+            }),
+          },
+        });
+
+      await service.deleteSubscription('cus_1', 'stripe');
+
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+      expect(organizationService.reEnableNonOwnerUsers).not.toHaveBeenCalled();
+      expect(subscriptionRepository.deleteSubscriptionByCustomerId).toHaveBeenCalledWith(
+        'cus_1',
+        'stripe'
+      );
+    });
+  });
+
+  describe('provider-transition plan replacements', () => {
+    const activeIntegrations = [
+      { id: 'c1', disabled: false },
+      { id: 'c2', disabled: false },
+      { id: 'c3', disabled: false },
+      { id: 'c4', disabled: false },
+    ];
+
+    const existingRow = (provider: string, tier: BillingTier) => ({
+      isLifetime: false,
+      provider,
+      subscriptionTier: tier,
+      totalChannels: pricing[tier].channel,
+      extraStorageGb: 0,
+      extraVideoExports: 0,
+      extraChannels: 0,
+      extraTeamMembers: 0,
+      extraPosts: 0,
+      extraBrandKits: 0,
+      extraWebhooks: 0,
+      extraCompetitors: 0,
+      limitOverrides: null,
+    });
+
+    it('prunes to the new plan when a paid checkout replaces a manual row', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'STARTER')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('prunes a stripe row when a manual grant lowers the tier', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('stripe', 'TEAM')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.addSubscription(orgId, userId, 'STARTER');
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        activeIntegrations.length - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        expect.any(String),
+        `manual:${orgId}`,
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'manual'
+      );
+    });
+
+    it('prunes a manual row when a paid checkout lowers the tier', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'TEAM')),
+          },
+        });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        activeIntegrations.length - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.STARTER.channel,
+        'STARTER',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('re-enables pruned members when a paid upgrade replaces a manual row', async () => {
+      const { service, integrationService, organizationService } = buildService({
+        subscriptionRepository: {
+          getSubscription: vi.fn().mockResolvedValue(existingRow('manual', 'STARTER')),
+        },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(activeIntegrations);
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(organizationService.reEnableNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.TEAM.team_members
+      );
+    });
+  });
+
   describe('terminal cancellation pruning', () => {
     it('ignores soon-deleted add-ons and overrides when pruning to Starter', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =
         buildService({
           subscriptionRepository: {
             getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: orgId }),
-            getSubscriptionByCustomerId: vi.fn().mockResolvedValue({ isLifetime: false }),
+            getSubscriptionByCustomerId: vi
+              .fn()
+              .mockResolvedValue({ isLifetime: false, provider: 'stripe' }),
             getSubscription: vi.fn().mockResolvedValue({
               totalChannels: 30,
               extraStorageGb: 0,

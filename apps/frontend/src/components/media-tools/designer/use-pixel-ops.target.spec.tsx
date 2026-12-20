@@ -81,7 +81,7 @@ describe('applyToLayer late commits', () => {
     const store = createDesignerStore(400, 400);
     store.getState().addPage();
     addRasterLayer(store);
-    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
 
     const commit = deferred<{ src: string; fileId: string }>();
     commitBufferMock.mockReturnValueOnce(commit.promise);
@@ -115,7 +115,7 @@ describe('applyToLayer late commits', () => {
   it('saves a fill/stroke/filter result on the format it was started on after an output switch', async () => {
     const store = createDesignerStore(400, 400);
     addRasterLayer(store);
-    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
 
     const commit = deferred<{ src: string; fileId: string }>();
     commitBufferMock.mockReturnValueOnce(commit.promise);
@@ -164,7 +164,7 @@ describe('applyToLayer late commits', () => {
     const linkedId = (store.getState().doc.outputs[1] as DesignerOutput).children[0].id;
     expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].originId)
       .toBe((store.getState().doc.outputs[0] as DesignerOutput).children[0].originId);
-    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
 
     const commit = deferred<{ src: string; fileId: string }>();
     commitBufferMock.mockReturnValueOnce(commit.promise);
@@ -211,7 +211,7 @@ describe('applyToLayer late commits', () => {
     store.getState().setCurrentOutput(0);
     store.getState().setCurrentPage(1);
     store.getState().setSelectedIds(['page-2-layer']);
-    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
 
     const commit = deferred<{ src: string; fileId: string }>();
     commitBufferMock.mockReturnValueOnce(commit.promise);
@@ -248,7 +248,7 @@ describe('applyToLayer late commits', () => {
   it('refuses a frozen target without history and shows a warning', async () => {
     const store = createDesignerStore(400, 400);
     addRasterLayer(store);
-    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn().mockResolvedValue({ ok: true }) }));
 
     const commit = deferred<{ src: string; fileId: string }>();
     commitBufferMock.mockReturnValueOnce(commit.promise);

@@ -23,6 +23,13 @@ export interface StorageProvenancePlatform {
 interface PrefixBinding {
   prefix: string;
   providerId: string | null;
+  /**
+   * Present only for the org's LOCAL config prefixes under an S3 platform base.
+   * resolve() continues to treat /uploads paths as platform storage; these
+   * bindings exist solely so matchesProvider() recognizes the distinct
+   * local-disk backend when the current provenance already points at it.
+   */
+  matchOnly?: boolean;
 }
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
@@ -35,6 +42,20 @@ const isS3FamilyConfig = (type: StorageProviderType) =>
   type !== StorageProviderType.LOCAL &&
   type !== StorageProviderType.CLOUDFLARE_R2 &&
   type !== StorageProviderType.MEDIALOCKER;
+
+export interface StorageProvenanceResolver {
+  (organizationId: string, path: string): string | null | undefined;
+  /**
+   * True when `path` still starts with one of `providerId`'s own persisted
+   * prefixes. Used to leave a row alone when a nested/longer prefix resolves it
+   * to a different owner but the current provider could also have written it.
+   */
+  matchesProvider(
+    organizationId: string,
+    path: string,
+    providerId: string | null,
+  ): boolean;
+}
 
 /**
  * Build a `(organizationId, path) => providerId | null | undefined` resolver for
@@ -50,7 +71,7 @@ export function createStorageProvenanceResolver(
   configs: StorageProvenanceConfig[],
   platform: StorageProvenancePlatform,
   frontendUrl: string,
-): (organizationId: string, path: string) => string | null | undefined {
+): StorageProvenanceResolver {
   const frontend = trimSlash(frontendUrl);
   // Local adapter paths are `${FRONTEND_URL}/uploads/...`; bare `/uploads/...`
   // is the same adapter when FRONTEND_URL is unset (self-host).
@@ -78,7 +99,24 @@ export function createStorageProvenanceResolver(
     const bindings = [...platformBindings];
 
     for (const config of configs) {
-      if (config.organizationId !== organizationId || config.type === StorageProviderType.LOCAL) {
+      if (config.organizationId !== organizationId) {
+        continue;
+      }
+      if (config.type === StorageProviderType.LOCAL) {
+        // With an S3 platform base the org's LOCAL config is a distinct
+        // local-disk backend, so paths on its own /uploads prefixes must match
+        // it in matchesProvider(). resolve() still maps those legacy paths to
+        // the platform base. With a local-disk platform base, LOCAL is that
+        // base and normalizes to NULL provenance, so no LOCAL binding is added.
+        if (platform.provider === 's3') {
+          for (const prefix of localPrefixes) {
+            bindings.push({
+              prefix,
+              providerId: config.id,
+              matchOnly: true,
+            });
+          }
+        }
         continue;
       }
       if (config.publicUrl) {
@@ -137,12 +175,24 @@ export function createStorageProvenanceResolver(
     byOrg.set(organizationId, bindings);
   }
 
-  return (organizationId, path) => {
+  const resolve = ((organizationId: string, path: string) => {
     if (!path) return undefined;
     const bindings = byOrg.get(organizationId) ?? platformBindings;
     for (const binding of bindings) {
+      if (binding.matchOnly) continue;
       if (path.startsWith(binding.prefix)) return binding.providerId;
     }
     return undefined;
+  }) as StorageProvenanceResolver;
+
+  resolve.matchesProvider = (organizationId, path, providerId) => {
+    if (!path) return false;
+    const bindings = byOrg.get(organizationId) ?? platformBindings;
+    return bindings.some(
+      (binding) =>
+        binding.providerId === providerId && path.startsWith(binding.prefix),
+    );
   };
+
+  return resolve;
 }

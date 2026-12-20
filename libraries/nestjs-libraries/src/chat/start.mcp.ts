@@ -9,8 +9,7 @@ import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oaut
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
+import { checkAssistantAccess } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
@@ -29,8 +28,24 @@ import {
   authorizeMediaMcpRequest,
 } from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
+import {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+} from './mcp-scopes';
+
+export {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+};
 // Two-layer auth:
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
@@ -99,38 +114,13 @@ function noteRedisFallback(err: unknown) {
   );
 }
 
-// Exported for the subscription-liveness unit tests (same precedent as
-// mcpRateLimitKey below); not part of the HTTP surface.
-export async function checkMcpAccess(
-  subscriptionService: SubscriptionService,
-  organizationId: string
-): Promise<{ allowed: boolean; reason?: string }> {
-  if (!billingEnabled()) {
-    return { allowed: true };
-  }
-  const subscription =
-    await subscriptionService.getSubscriptionByOrganizationId(organizationId);
-  // A soft-deleted, grace-lapsed or past-cancelAt row is no longer an
-  // entitlement (KAN-1353): downgrade it to STARTER exactly like the dashboard
-  // gates and PublicAuthMiddleware instead of reading its raw paid tier.
-  const effective = isSubscriptionLive(subscription) ? subscription : null;
-  // Reached only when Stripe IS configured (self-host returned above), so a
-  // subscription-less hosted org must fail closed to STARTER (mcp:false) — mirrors
-  // permissions.service.ts and users.controller.ts. Do NOT fall back to SELF_HOST_PLAN
-  // here or every subscription-less hosted org would get free AGENCY-tier MCP access.
-  const tier = effective?.subscriptionTier || 'STARTER';
-  const plan = pricing[tier];
-  if (!plan) {
-    return { allowed: false, reason: 'Unknown subscription tier' };
-  }
-  if (!plan.mcp) {
-    return {
-      allowed: false,
-      reason: 'AI-assistant access is not included in this plan. Please upgrade.',
-    };
-  }
-  return { allowed: true };
-}
+// Backward-compatible re-exports for existing MCP callers/specs; the shared
+// entitlement check now lives in subscriptions/assistant-access.ts. Not part of
+// the HTTP surface.
+export {
+  checkAssistantAccess,
+  checkAssistantAccess as checkMcpAccess,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 
 // ── Rate limiter (Redis-backed with in-memory fallback) ──
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -322,33 +312,6 @@ interface ResolvedMcpAuth {
   callerId: string;
 }
 
-const DEFAULT_MCP_SCOPES = ['mcp:read'];
-const ORG_API_KEY_MCP_SCOPES = ['mcp:read', 'mcp:posts:write'];
-
-export function orgApiKeyMcpScopes(
-  role: { key?: string; isSystem?: boolean } | null | undefined,
-  isSuperAdmin: boolean,
-): string[] {
-  const privileged = (!role && isSuperAdmin) ||
-    (role?.isSystem === true && (role.key === 'owner' || role.key === 'admin'));
-  return privileged ? ORG_API_KEY_MCP_SCOPES : DEFAULT_MCP_SCOPES;
-}
-
-const KNOWN_MCP_SCOPES = ['mcp:read', 'mcp:posts:write', 'mcp:admin'];
-
-// Map a persisted OAuth `scope` string (space/comma separated) to the MCP scope
-// set, intersecting with the known scopes and flooring at DEFAULT_MCP_SCOPES so
-// legacy rows (empty/absent scope) keep working. Without this, granted write
-// scopes were ignored and every pos_ token was read-only.
-export function mapPersistedScopes(scope: string | null | undefined): string[] {
-  const granted = (scope ?? '')
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((s) => KNOWN_MCP_SCOPES.includes(s));
-  return Array.from(new Set([...DEFAULT_MCP_SCOPES, ...granted]));
-}
-
 // `mcpsettings.allowedScopes` is an allow-list CEILING, not a requirement: a
 // token's scopes outside it are stripped before any per-tool scope check
 // (tool.helpers reads `access.scopes`). `mcp:read` is always within the ceiling
@@ -469,14 +432,23 @@ export const startMcp = async (app: INestApplication) => {
       // an OAuth token maps to the user's ACTUAL role in the organization —
       // media MCP RBAC needs that role (KAN-1165). No membership (e.g. a legacy
       // row without the relation) falls back to the least-privileged role.
-      const userOrg = (authorization as any).user?.organizations?.find(
+      const user = (authorization as any).user;
+      const userOrg = user?.organizations?.find(
         (o: any) => o.organizationId === authorization.organization.id,
+      );
+      // Apply the same CURRENT-role ceiling as API keys: a consented scope can
+      // never grant write tools above the granting member's role, and a role
+      // change/demotion applies on the next request without re-consent.
+      const scopes = clampMcpScopesToRole(
+        mapPersistedScopes((authorization as any).scope),
+        userOrg?.roleRef,
+        user?.isSuperAdmin === true,
       );
       return {
         auth: authorization.organization,
-        userId: (authorization as any).user?.id,
+        userId: user?.id,
         role: userOrg?.roleRef?.key ?? 'member',
-        scopes: mapPersistedScopes((authorization as any).scope),
+        scopes,
         callerId: authorization.id,
       };
     }
@@ -660,7 +632,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -756,7 +728,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -851,7 +823,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -944,7 +916,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -1135,7 +1107,7 @@ export const startMcp = async (app: INestApplication) => {
               return;
             }
 
-            const mcpAccess = await checkMcpAccess(subscriptionService, resolved.org.id);
+            const mcpAccess = await checkAssistantAccess(subscriptionService, resolved.org.id);
             if (!mcpAccess.allowed) {
               res.status(402).json({
                 statusCode: 402,

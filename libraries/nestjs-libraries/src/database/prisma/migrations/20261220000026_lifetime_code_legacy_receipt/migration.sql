@@ -6,7 +6,7 @@
 -- setting orgId to NULL while the organization row goes away.
 ALTER TABLE "UsedCodes" ALTER COLUMN "orgId" DROP NOT NULL;
 
--- v1.7.0 replicas that redeemed a code after 20261211170000_redeemed_lifetime_code
+-- v1.7.0 replicas that redeemed a code after 20261220000004_redeemed_lifetime_code
 -- wrote only UsedCodes, leaving no permanent tombstone. Backfill every existing
 -- receipt into RedeemedLifetimeCode so cleaning up detached rows can never free
 -- a legacy-written code.

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   getPostThreadMock: vi.fn(),
   postArgs: [] as any[],
   loginArgs: [] as any[],
+  loginMock: vi.fn(),
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
@@ -51,14 +52,7 @@ vi.mock('@atproto/api', () => ({
     }
     async login(args: any) {
       h.loginArgs.push(args);
-      return {
-        data: {
-          accessJwt: 'access-jwt',
-          refreshJwt: 'refresh-jwt',
-          handle: 'me.bsky.social',
-          did: 'did:plc:abc',
-        },
-      };
+      return h.loginMock(args);
     }
     async getProfile() {
       return {
@@ -133,23 +127,47 @@ vi.mock('@atproto/api', () => ({
 }));
 
 class TestBadBody extends Error {
+  override name = 'BadBodyError';
   constructor(
     public provider: string,
     public body: string,
     public raw: unknown,
-    public reason: string
+    public reason: string,
+    public status?: number
   ) {
     super(reason);
   }
 }
 
-import { safeFetch, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+class TestRefreshToken extends Error {
+  override name = 'RefreshTokenError';
+  constructor(public provider = 'bluesky') {
+    super('refresh token expired');
+  }
+}
+
+import {
+  safeFetch,
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { BlueskyProvider } from './social.adapter';
 
 beforeEach(() => {
   vi.clearAllMocks();
   h.postArgs.length = 0;
   h.loginArgs.length = 0;
+  h.loginMock.mockReset();
+  h.loginMock.mockResolvedValue({
+    data: {
+      accessJwt: 'access-jwt',
+      refreshJwt: 'refresh-jwt',
+      handle: 'me.bsky.social',
+      did: 'did:plc:abc',
+    },
+  });
   h.agentOpts.length = 0;
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
@@ -173,7 +191,7 @@ function installPorts(
     ssrfSafeDispatcher: undefined,
     isSafePublicHttpsUrl,
     undiciFetch,
-    RefreshTokenError: class extends Error {},
+    RefreshTokenError: TestRefreshToken,
     BadBodyError: TestBadBody,
     timer: (async (): Promise<any> => undefined) as any,
     sharp: (() => ({
@@ -1121,5 +1139,327 @@ describe('BlueskyProvider.fetchComments', () => {
       'at://did:plc:abc/app.bsky.feed.post/reply-8'
     );
     expect(result.complete).toBe(true);
+  });
+});
+
+describe('BlueskyProvider.replyToComment outcomes', () => {
+  const integration = {
+    customInstanceDetails: 'encrypted',
+    internalId: 'did:plc:abc',
+  } as any;
+
+  const reply = (provider: BlueskyProvider) =>
+    provider.replyToComment(
+      'me.bsky.social',
+      'unused-token',
+      'at://did:plc:abc/app.bsky.feed.post/root',
+      'at://did:plc:abc/app.bsky.feed.post/parent',
+      'hello',
+      integration
+    );
+
+  const makeAgent = (
+    overrides: Record<string, any> = {}
+  ) => ({
+    session: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+    getPostThread: vi.fn().mockResolvedValue({
+      data: {
+        thread: {
+          post: {
+            cid: 'parent-cid',
+            record: {
+              reply: {
+                root: {
+                  uri: 'at://did:plc:abc/app.bsky.feed.post/root',
+                  cid: 'root-cid',
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+    post: vi.fn().mockResolvedValue({
+      uri: 'at://did:plc:abc/app.bsky.feed.post/reply-1',
+      cid: 'reply-cid',
+    }),
+    getProfile: vi.fn().mockResolvedValue({
+      data: { displayName: 'User', avatar: 'https://cdn.example.com/avatar.png' },
+    }),
+    ...overrides,
+  });
+
+  const providerWithAgent = (agent: any) => {
+    const provider = new BlueskyProvider();
+    (provider as any).getAgent = vi.fn(async () => agent);
+    return provider;
+  };
+
+  it('returns the created reply id and author profile', async () => {
+    const provider = providerWithAgent(makeAgent());
+
+    const result = await reply(provider);
+
+    expect(result).toMatchObject({
+      platformCommentId: 'at://did:plc:abc/app.bsky.feed.post/reply-1',
+      parentPlatformCommentId:
+        'at://did:plc:abc/app.bsky.feed.post/parent',
+      author: {
+        id: 'did:plc:abc',
+        name: 'User',
+        username: 'me.bsky.social',
+        picture: 'https://cdn.example.com/avatar.png',
+      },
+      content: 'hello',
+    });
+  });
+
+  it('classifies missing stored credentials as a definite reconnect BadBody error', async () => {
+    const provider = new BlueskyProvider();
+
+    const error = await provider
+      .replyToComment(
+        'me.bsky.social',
+        'unused-token',
+        'at://did:plc:abc/app.bsky.feed.post/root',
+        'at://did:plc:abc/app.bsky.feed.post/parent',
+        'hello',
+        { customInstanceDetails: '', internalId: 'did:plc:abc' } as any
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBody);
+    expect((error as TestBadBody).status).toBe(400);
+    expect((error as Error).message).toContain('no stored credentials');
+    expect((error as Error).message).toContain('reconnect the channel');
+  });
+
+  it.each([
+    [
+      'malformed decrypted JSON',
+      () => 'not-json',
+    ],
+    [
+      'undecryptable credentials',
+      () => {
+        throw new Error('not v2:-encrypted');
+      },
+    ],
+    [
+      'missing required credential fields',
+      () =>
+        JSON.stringify({
+          service: 'https://bsky.social',
+          identifier: 'me.bsky.social',
+        }),
+    ],
+  ])(
+    'classifies %s as a definite reconnect BadBody error',
+    async (_label, decrypted) => {
+      vi.spyOn(AuthService, 'fixedDecryption').mockImplementationOnce(
+        decrypted as any
+      );
+      const provider = new BlueskyProvider();
+
+      const error = await reply(provider).catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBody);
+      expect((error as TestBadBody).status).toBe(400);
+      expect((error as Error).message).toContain('reconnect the channel');
+    }
+  );
+
+  it('rethrows a login rate-limit error unchanged', async () => {
+    const rateLimit = new SocialRateLimitError(
+      'bluesky',
+      429,
+      'Bluesky is rate-limiting requests'
+    );
+    h.loginMock.mockRejectedValueOnce(
+      Object.assign(new Error('Rate limited'), {
+        status: 429,
+        cause: rateLimit,
+      })
+    );
+    const provider = new BlueskyProvider();
+
+    await expect(reply(provider)).rejects.toBe(rateLimit);
+  });
+
+  it('treats a lost login response as ambiguous', async () => {
+    h.loginMock.mockRejectedValueOnce(
+      Object.assign(new Error('socket hang up'), {
+        cause: new Error('socket hang up'),
+      })
+    );
+    const provider = new BlueskyProvider();
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain(
+      'Bluesky did not confirm whether the reply was posted'
+    );
+  });
+
+  it('treats a login 5xx response as ambiguous and preserves the status', async () => {
+    h.loginMock.mockRejectedValueOnce(
+      new TestBadBody('bluesky', '{}', {}, 'server error', 502)
+    );
+    const provider = new BlueskyProvider();
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(502);
+  });
+
+  it('rethrows a login refresh-token error unchanged', async () => {
+    const refreshError = new TestRefreshToken('bluesky');
+    h.loginMock.mockRejectedValueOnce(refreshError);
+    const provider = new BlueskyProvider();
+
+    await expect(reply(provider)).rejects.toBe(refreshError);
+  });
+
+  it('rethrows a definite login 4xx rejection unchanged', async () => {
+    const rejection = new TestBadBody(
+      'bluesky',
+      '{}',
+      {},
+      'Invalid identifier or password',
+      400
+    );
+    h.loginMock.mockRejectedValueOnce(rejection);
+    const provider = new BlueskyProvider();
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('rethrows a definite 403 BadBody error unchanged', async () => {
+    const rejection = new TestBadBody(
+      'bluesky',
+      '{}',
+      {},
+      'Bluesky rejected the reply',
+      403
+    );
+    const provider = providerWithAgent(
+      makeAgent({ post: vi.fn().mockRejectedValue(rejection) })
+    );
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('unwraps a definite 403 XRPC error to its typed BadBody cause', async () => {
+    const rejection = new TestBadBody(
+      'bluesky',
+      '{}',
+      {},
+      'Bluesky rejected the reply',
+      403
+    );
+    const wrapped = Object.assign(new Error('Forbidden'), {
+      status: 403,
+      cause: rejection,
+    });
+    const provider = providerWithAgent(
+      makeAgent({ post: vi.fn().mockRejectedValue(wrapped) })
+    );
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('rethrows a rate-limit error unchanged', async () => {
+    const rateLimit = new SocialRateLimitError(
+      'bluesky',
+      429,
+      'Bluesky is rate-limiting requests'
+    );
+    const provider = providerWithAgent(
+      makeAgent({ post: vi.fn().mockRejectedValue(rateLimit) })
+    );
+
+    await expect(reply(provider)).rejects.toBe(rateLimit);
+  });
+
+  it('rethrows a refresh-token error unchanged', async () => {
+    const refreshError = new TestRefreshToken('bluesky');
+    const provider = providerWithAgent(
+      makeAgent({ post: vi.fn().mockRejectedValue(refreshError) })
+    );
+
+    await expect(reply(provider)).rejects.toBe(refreshError);
+  });
+
+  it('treats a 5xx BadBody error as ambiguous and preserves the status', async () => {
+    const provider = providerWithAgent(
+      makeAgent({
+        post: vi.fn().mockRejectedValue(
+          new TestBadBody('bluesky', '{}', {}, 'Unknown Error', 502)
+        ),
+      })
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(502);
+    expect(error.message).toContain(
+      'Bluesky did not confirm whether the reply was posted'
+    );
+    expect(error.message).toContain(
+      'Check the comment on Bluesky before trying again'
+    );
+  });
+
+  it('treats a lost response as ambiguous', async () => {
+    const provider = providerWithAgent(
+      makeAgent({
+        post: vi.fn().mockRejectedValue(new Error('socket hang up')),
+      })
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain(
+      'Check the comment on Bluesky before trying again'
+    );
+  });
+
+  it('treats a successful post without a uri as ambiguous', async () => {
+    const provider = providerWithAgent(
+      makeAgent({ post: vi.fn().mockResolvedValue({}) })
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain(
+      'Check the comment on Bluesky before trying again'
+    );
+  });
+
+  it('returns the reply id when getProfile fails after the post succeeds', async () => {
+    const agent = makeAgent({
+      getProfile: vi.fn().mockRejectedValue(new Error('profile unavailable')),
+    });
+    const provider = providerWithAgent(agent);
+
+    const result = await reply(provider);
+
+    expect(agent.post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      platformCommentId: 'at://did:plc:abc/app.bsky.feed.post/reply-1',
+      parentPlatformCommentId:
+        'at://did:plc:abc/app.bsky.feed.post/parent',
+      author: {
+        id: 'did:plc:abc',
+        name: 'me.bsky.social',
+        username: 'me.bsky.social',
+      },
+      content: 'hello',
+    });
   });
 });

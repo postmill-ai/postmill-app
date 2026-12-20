@@ -42,16 +42,16 @@ The `Authorization` scheme is parsed case-insensitively per RFC 7235, so `bearer
 | Scope | API-key default | OAuth default | Description |
 |-------|-----------------|---------------|-------------|
 | `mcp:read` | Yes | Yes | Read-access to all MCP tools |
-| `mcp:posts:write` | Owner/Admin only | No | Create posts via MCP |
+| `mcp:posts:write` | Owner/Admin only | Owner/Admin only | Create posts via MCP |
 | `mcp:admin` | No | No | Administrative operations (currently no tool enforces this) |
 
-For API keys, `mcp:posts:write` is granted only when the user's role in the org is `owner` or `admin`. For OAuth tokens, the granted scopes come from the authorization's `scope` field, intersected with the known scopes, and floored at `mcp:read`.
+For both API keys and OAuth tokens, `mcp:posts:write` is granted only when the granting user's **current** role in the org is a system `owner` or `admin` (or a role-less platform super-admin). OAuth token scopes come from the authorization's `scope` field, intersected with the known scopes, floored at `mcp:read`, and then intersected with that role ceiling on every request — a viewer/member token is read-only even if its stored consent includes `mcp:posts:write`. `POST /oauth/authorize` also clamps the persisted consent scope to the approving user's role, so elevated scopes are never stored.
 
 Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a requirement: every request must hold only `mcp:read`, and any scope a token carries outside `allowedScopes` is stripped before per-tool scope checks (so a write tool still needs `mcp:posts:write`, and only when `allowedScopes` permits it). `mcp:read` is always within the ceiling; when `allowedScopes` is unset there is no ceiling.
 
 ## Subscription gating
 
-Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
+Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs. The same assistant entitlement (`checkAssistantAccess`) gates the chat-app agent and weekly agent digest.
 
 ## Rate limiting
 

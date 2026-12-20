@@ -68,32 +68,59 @@ const applyTagChanges = (base: string[], changes: TagChange[]): string[] =>
 // A handled refusal can leave the shared fetch on a promise that never settles
 // (the billing/redirect branches), and a network call can simply stall. Tag
 // writes are serialized, so without a liveness bound one dead request would
-// wedge every later edit. Two seconds is far longer than a healthy tag PUT;
-// the retry re-sends the whole pending set, so an accepted-but-slow write is
-// never dropped from the next body.
-const TAG_WRITE_TIMEOUT_MS = 2000;
+// wedge every later edit. The bound matches other user-facing requests (tens of
+// seconds) so a healthy write is not aborted mid-flight. When it does fire,
+// aborting only stops the client from waiting: the server may still have saved
+// the write, so the queue re-reads the file's tags before reporting failure.
+export const TAG_WRITE_TIMEOUT_MS = 30_000;
 
-class TagWriteTimeoutError extends Error {
+class TagRequestTimeoutError extends Error {
   constructor() {
-    super('tag write timed out');
-    this.name = 'TagWriteTimeoutError';
+    super('tag request timed out');
+    this.name = 'TagRequestTimeoutError';
   }
 }
 
-const raceTagWrite = <T,>(promise: Promise<T>, onTimeout: () => void): Promise<T> => {
+const raceWithTimeout = <T,>(promise: Promise<T>, onTimeout: () => void): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       // Reject before aborting: aborting rejects the fetch promise with an
-      // AbortError, and the race must settle as a timeout so the queue knows to
-      // retry rather than treat the request as a terminal network failure.
-      reject(new TagWriteTimeoutError());
+      // AbortError, and the race must settle as a timeout so the queue can
+      // reconcile rather than treat the request as a terminal network failure.
+      reject(new TagRequestTimeoutError());
       onTimeout();
     }, TAG_WRITE_TIMEOUT_MS);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
   });
+};
+
+const parseServerTags = (value: unknown): string[] | null => {
+  if (Array.isArray(value)) {
+    return value.filter((tag): tag is string => typeof tag === 'string');
+  }
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((tag): tag is string => typeof tag === 'string')
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const tagsReflectBatch = (serverTags: string[], batch: TagChange[]) => {
+  const finalEffect = new Map<string, TagChange['kind']>();
+  for (const change of batch) finalEffect.set(change.tag, change.kind);
+  for (const [tag, kind] of finalEffect) {
+    if (kind === 'add' ? !serverTags.includes(tag) : serverTags.includes(tag)) {
+      return false;
+    }
+  }
+  return true;
 };
 
 /**
@@ -158,7 +185,6 @@ export const FileDetailsPanel: FC<{
   const confirmedTags = useRef<string[]>(tags);
   const queuedTagChanges = useRef<TagChange[]>([]);
   const tagWriteRunning = useRef(false);
-  const tagWriteTimeouts = useRef(0);
   const [copied, setCopied] = useState(false);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -166,6 +192,32 @@ export const FileDetailsPanel: FC<{
   const reportMutationError = useCallback(async (res: Response | undefined, fallback: string) => {
     toaster.show(res ? await readErrorMessage(res, fallback) : fallback, 'warning');
   }, [toaster]);
+
+  // A timed-out PUT may still have committed on the server. Look the file up
+  // through the existing org-scoped endpoint and compare its tags with what
+  // the request tried to save before the queue decides the write failed.
+  const readServerTags = useCallback(async (): Promise<string[] | null> => {
+    const controller = new AbortController();
+    try {
+      return await raceWithTimeout(
+        (async () => {
+          const res = await fetch(
+            `/files/by-ids?ids=${encodeURIComponent(file.id)}`,
+            { signal: controller.signal }
+          );
+          if (!res?.ok) return null;
+          const body = await res.json();
+          const results = Array.isArray(body?.results) ? body.results : [];
+          const match =
+            results.find((entry: { id?: string }) => entry?.id === file.id) ?? results[0];
+          return match ? parseServerTags(match.tags) : null;
+        })(),
+        () => controller.abort()
+      );
+    } catch {
+      return null;
+    }
+  }, [file.id, fetch]);
 
   const handleSaveName = useCallback(async () => {
     if (!name.trim() || name.trim() === displayName) {
@@ -237,8 +289,9 @@ export const FileDetailsPanel: FC<{
         const controller = new AbortController();
         let timedOut = false;
         let res: Response | undefined;
+        let reconciledTags: string[] | null = null;
         try {
-          res = await raceTagWrite(
+          res = await raceWithTimeout(
             fetch(`/files/${file.id}/tags`, {
               method: 'PUT',
               body: JSON.stringify({ tags: nextTags }),
@@ -250,34 +303,21 @@ export const FileDetailsPanel: FC<{
             }
           );
         } catch {
-          if (timedOut && tagWriteTimeouts.current === 0) {
-            // The request never settled. Abort it and re-send every change
-            // that is still queued instead of hinging the queue on a dead
-            // promise. Keeping the batch pending (rather than dropping it)
-            // means the retry body still contains a tag that a slow but
-            // accepted first request may have persisted.
-            tagWriteTimeouts.current = 1;
-            continue;
+          if (timedOut) {
+            // Aborting does not cancel the server write. Re-read the file's
+            // tags so an accepted-but-slow write is kept instead of dropped
+            // from the panel and omitted from the next request.
+            const serverTags = await readServerTags();
+            if (serverTags && tagsReflectBatch(serverTags, batch)) {
+              reconciledTags = serverTags;
+            }
           }
-          tagWriteTimeouts.current = 0;
-          queuedTagChanges.current = queuedTagChanges.current.filter(
-            (queued) => !batch.includes(queued)
-          );
-          const failedAdd = [...batch].reverse().find((change) => change.kind === 'add');
-          if (failedAdd) {
-            // Give the refused tag back to the user to retry without retyping.
-            setTagsInput((current) => current || failedAdd.tag);
-          }
-          toaster.show(fallback, 'warning');
-          setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
-          continue;
         }
-        tagWriteTimeouts.current = 0;
         queuedTagChanges.current = queuedTagChanges.current.filter(
           (queued) => !batch.includes(queued)
         );
-        if (res?.ok) {
-          confirmedTags.current = nextTags;
+        if (res?.ok || reconciledTags) {
+          confirmedTags.current = reconciledTags ?? nextTags;
           onRefresh();
         } else {
           if (!res || res.status !== 429) {
@@ -297,7 +337,7 @@ export const FileDetailsPanel: FC<{
     } finally {
       tagWriteRunning.current = false;
     }
-  }, [file, fetch, onRefresh, toaster, t]);
+  }, [file, fetch, onRefresh, readServerTags, toaster, t]);
 
   const enqueueTagChange = useCallback(
     (change: TagChange) => {

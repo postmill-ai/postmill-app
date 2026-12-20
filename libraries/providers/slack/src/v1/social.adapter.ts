@@ -10,7 +10,15 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId, makeOauthState, NotEnoughScopes, SocialNotFoundError } from '@postmill-ai/provider-kernel';
+import {
+  isRefreshTokenError,
+  makeId,
+  makeOauthState,
+  NotEnoughScopes,
+  SocialCommentAmbiguousError,
+  SocialNotFoundError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -153,7 +161,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
 
   private _assertSlackOk(
     json: { ok?: boolean; error?: string } | undefined,
-    action: string
+    action: string,
+    options?: { definiteStatus?: number; rateLimitError?: boolean }
   ): void {
     // Slack reports API-level failures as HTTP 200 with `ok: false`, so
     // SocialAbstract.fetch never classifies them. Treating those as success
@@ -171,12 +180,21 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       throw new RefreshToken('slack', detail, {} as BodyInit, message);
     }
     if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+      if (options?.rateLimitError) {
+        throw new SocialRateLimitError('slack', 429, message);
+      }
       // Retryable. A plain Error counts toward the circuit breaker in
       // PostActivity.postSocial.
       throw new Error(message);
     }
     // Permanent rejection: non-retriable and must not trip the breaker.
-    throw new BadBody('slack', detail, {} as BodyInit, message);
+    throw new BadBody(
+      'slack',
+      detail,
+      {} as BodyInit,
+      message,
+      options?.definiteStatus
+    );
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
@@ -608,12 +626,22 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     _clientInformation?: ClientInformation,
     postSettings?: { channel?: string }
   ): Promise<SocialCommentDTO> {
+    const channel = postSettings?.channel;
+    if (!channel) {
+      throw new BadBody(
+        'slack',
+        '{}',
+        {} as BodyInit,
+        'Slack conversation id is missing from the stored post settings',
+        400
+      );
+    }
+    const ambiguousMessage =
+      'Slack did not confirm whether the reply was posted. Check the comment on Slack before trying again.';
+
+    let response: Response;
     try {
-      const channel = postSettings?.channel;
-      if (!channel) {
-        throw new Error('Slack conversation id is missing from the stored post settings');
-      }
-      const response = await this.fetch(`https://slack.com/api/chat.postMessage`, {
+      response = await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -627,32 +655,61 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
           icon_url: integration.picture,
         }),
       });
-      const json = await response.json() as any;
-
-      return {
-        platformCommentId: json.ts || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    } catch {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+    } catch (err) {
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
     }
+
+    let json: any;
+    try {
+      json = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    // Slack API failures arrive as HTTP 200 with `ok: false`. A permanent
+    // rejection is a definite pre-write failure (4xx BadBody so the reply
+    // idempotency claim is released); rate limiting is retriable; auth failures
+    // need a reconnect.
+    this._assertSlackOk(json, 'reply', {
+      definiteStatus: 400,
+      rateLimitError: true,
+    });
+
+    const ts = typeof json?.ts === 'string' ? json.ts.trim() : '';
+    if (!ts) {
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: ts,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async changeProfilePicture(id: string, accessToken: string, url: string) {

@@ -9,6 +9,9 @@ import {
   getTestPrisma,
 } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { OrganizationRepository } from './organization.repository';
+import { DeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/users/deletion.service';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 
 const makeRepository = (prisma: PrismaService) =>
   new OrganizationRepository(
@@ -21,6 +24,174 @@ const makeRepository = (prisma: PrismaService) =>
   );
 
 describe('OrganizationRepository invite acceptance (integration)', () => {
+  it('keeps a vendor-cancelled claim active while the just-cancelled live row remains, then releases it on a new binding', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-release-org-${suffix}`;
+    const userId = `claim-release-user-${suffix}`;
+    const roleId = `claim-release-role-${suffix}`;
+    const inviteId = `claim-release-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Claim release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      const cancelledSubscription = await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'PRO',
+          totalChannels: 10,
+          provider: 'stripe',
+          providerSubscriptionRef: `sub_old_${suffix}`,
+          identifier: `old_${suffix}`,
+        },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+          canceledSubscriptionId: cancelledSubscription.id,
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: `sub_old_${suffix}`,
+          canceledSubscriptionIdentifier: `old_${suffix}`,
+        },
+      });
+
+      // The just-cancelled local row is still live and unchanged: the claim
+      // blocks admission and must not be deleted.
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(0);
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).not.toBeNull();
+
+      // A genuinely new live binding (manual plan grant, same row updated)
+      // releases the claim and the invite joins.
+      await prisma.subscription.update({
+        where: { organizationId },
+        data: {
+          provider: 'manual',
+          identifier: `new_${suffix}`,
+        },
+      });
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.subscription.deleteMany({ where: { organizationId } });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('admits an invite after an operator releases a vendor-cancelled deletion claim', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const deletion = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-operator-org-${suffix}`;
+    const userId = `claim-operator-user-${suffix}`;
+    const roleId = `claim-operator-role-${suffix}`;
+    const inviteId = `claim-operator-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Operator release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      await expect(
+        deletion.releaseOrganizationDeletionClaim(organizationId)
+      ).resolves.toEqual({ id: organizationId, released: true });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('allows concurrent retries by one user without duplicating membership', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = makeRepository(prisma as unknown as PrismaService);
@@ -161,6 +332,14 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
     const orgNames = [`Provider A ${suffix}`, `Provider B ${suffix}`];
 
     try {
+      // The integration DB is created with `db push`, so the partial unique
+      // index from migration 20261219120000_user_provider_identity_partial_unique
+      // is absent; create it here to exercise the real provider-identity guard.
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "User_providerName_providerId_key"
+        ON "User"("providerName", "providerId")
+        WHERE "providerId" IS NOT NULL AND "providerId" <> ''
+      `);
       const attempts = await Promise.allSettled(
         emails.map((email, index) =>
           repository.createOrgAndUser(
@@ -404,6 +583,203 @@ describe('OrganizationRepository downgrade pruning (integration)', () => {
           },
         },
       }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('OrganizationRepository seat re-enable (integration)', () => {
+  it('prune to 1 seat disables 7 members and a TEAM upgrade re-enables them oldest-first', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `reenable-org-${suffix}`;
+    const memberRoleId = `reenable-member-role-${suffix}`;
+    const existingOwnerRole = await prisma.appRole.findFirst({
+      where: { organizationId: null, key: 'owner', isSystem: true },
+      select: { id: true },
+    });
+    const ownerRoleId = existingOwnerRole?.id || `reenable-owner-role-${suffix}`;
+    const owner = {
+      id: `reenable-owner-${suffix}`,
+      createdAt: new Date(Date.now() - 10_000),
+    };
+    const members = Array.from({ length: 7 }, (_, index) => ({
+      id: `reenable-member-${suffix}-${index}`,
+      createdAt: new Date(Date.now() - 7_000 + index * 1_000),
+    }));
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Re-enable test org' },
+      });
+      if (!existingOwnerRole) {
+        await prisma.appRole.create({
+          data: { id: ownerRoleId, key: 'owner', name: 'Owner', isSystem: true },
+        });
+      }
+      await prisma.appRole.create({
+        data: { id: memberRoleId, key: `member-${suffix}`, name: 'Member', organizationId },
+      });
+      for (const membership of [
+        { ...owner, roleId: ownerRoleId },
+        ...members.map((member) => ({ ...member, roleId: memberRoleId })),
+      ]) {
+        await prisma.user.create({
+          data: {
+            id: membership.id,
+            email: `${membership.id}@example.com`,
+            providerName: 'LOCAL',
+          },
+        });
+        await prisma.userOrganization.create({
+          data: {
+            userId: membership.id,
+            organizationId,
+            roleId: membership.roleId,
+            createdAt: membership.createdAt,
+          },
+        });
+      }
+
+      await repository.disableExcessNonOwnerUsers(organizationId, 1);
+      expect(
+        await prisma.userOrganization.count({
+          where: { organizationId, disabled: false },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.userOrganization.count({
+          where: { organizationId, disabled: true },
+        })
+      ).toBe(7);
+
+      // A partial raise restores the oldest disabled members first.
+      await repository.reEnableNonOwnerUsers(organizationId, 4);
+      const enabledAfterPartial = await prisma.userOrganization.findMany({
+        where: { organizationId, disabled: false },
+        select: { userId: true },
+      });
+      expect(enabledAfterPartial.map((row) => row.userId).sort()).toEqual(
+        [owner.id, members[0].id, members[1].id, members[2].id].sort()
+      );
+
+      // TEAM raises the seat allowance to 10: every pruned member is restored.
+      await repository.reEnableNonOwnerUsers(
+        organizationId,
+        pricing.TEAM.team_members
+      );
+      const all = await prisma.userOrganization.findMany({
+        where: { organizationId },
+        select: { userId: true, disabled: true },
+      });
+      expect(all).toHaveLength(8);
+      expect(all.every((row) => row.disabled === false)).toBe(true);
+    } finally {
+      await prisma.userOrganization.deleteMany({ where: { organizationId } }).catch(() => undefined);
+      await prisma.appRole.deleteMany({
+        where: { id: { in: existingOwnerRole ? [memberRoleId] : [ownerRoleId, memberRoleId] } },
+      }).catch(() => undefined);
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      for (const membership of [owner, ...members]) {
+        await prisma.user.delete({ where: { id: membership.id } }).catch(() => undefined);
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  it('re-enables one disabled member through the action only while a seat is available', async () => {
+    process.env.PAYPAL_CLIENT_ID = 'test-client';
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `reenable-action-org-${suffix}`;
+    const memberRoleId = `reenable-action-member-role-${suffix}`;
+    const existingOwnerRole = await prisma.appRole.findFirst({
+      where: { organizationId: null, key: 'owner', isSystem: true },
+      select: { id: true },
+    });
+    const ownerRoleId = existingOwnerRole?.id || `reenable-action-owner-role-${suffix}`;
+    const ownerId = `reenable-action-owner-${suffix}`;
+    const memberIds = [0, 1].map((index) => `reenable-action-member-${suffix}-${index}`);
+
+    try {
+      await prisma.organization.create({
+        data: {
+          id: organizationId,
+          name: 'Re-enable action test org',
+          subscription: {
+            create: {
+              subscriptionTier: 'STARTER',
+              totalChannels: 3,
+              // Two enabled seats total: the owner plus one restored member.
+              limitOverrides: { team_members: 2 },
+            },
+          },
+        },
+      });
+      if (!existingOwnerRole) {
+        await prisma.appRole.create({
+          data: { id: ownerRoleId, key: 'owner', name: 'Owner', isSystem: true },
+        });
+      }
+      await prisma.appRole.create({
+        data: { id: memberRoleId, key: `member-${suffix}`, name: 'Member', organizationId },
+      });
+      for (const [userId, roleId] of [
+        [ownerId, ownerRoleId],
+        ...memberIds.map((id) => [id, memberRoleId]),
+      ] as const) {
+        await prisma.user.create({
+          data: { id: userId, email: `${userId}@example.com`, providerName: 'LOCAL' },
+        });
+        await prisma.userOrganization.create({
+          data: { userId, organizationId, roleId },
+        });
+      }
+      await repository.disableExcessNonOwnerUsers(organizationId, 1);
+
+      await expect(
+        repository.reEnableTeamMember(organizationId, memberIds[0])
+      ).resolves.toMatchObject({ disabled: false });
+      await expect(
+        repository.reEnableTeamMember(organizationId, memberIds[1])
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+
+      const [first, second] = await Promise.all(
+        memberIds.map((userId) =>
+          prisma.userOrganization.findUnique({
+            where: { userId_organizationId: { userId, organizationId } },
+            select: { disabled: true },
+          })
+        )
+      );
+      expect(first?.disabled).toBe(false);
+      expect(second?.disabled).toBe(true);
+    } finally {
+      delete process.env.PAYPAL_CLIENT_ID;
+      await prisma.userOrganization.deleteMany({ where: { organizationId } }).catch(() => undefined);
+      await prisma.appRole.deleteMany({
+        where: { id: { in: existingOwnerRole ? [memberRoleId] : [ownerRoleId, memberRoleId] } },
+      }).catch(() => undefined);
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      for (const userId of [ownerId, ...memberIds]) {
+        await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      }
       await prisma.$disconnect();
     }
   });

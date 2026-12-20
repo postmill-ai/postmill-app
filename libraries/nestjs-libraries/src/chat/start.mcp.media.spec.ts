@@ -196,7 +196,13 @@ const memberOAuth = {
   organization: { id: 'org-3' },
   user: {
     id: 'u-3',
-    organizations: [{ organizationId: 'org-3', roleRef: { key: 'member' } }],
+    isSuperAdmin: false,
+    organizations: [
+      {
+        organizationId: 'org-3',
+        roleRef: { key: 'member', isSystem: true },
+      },
+    ],
   },
   scope: 'mcp:read mcp:posts:write',
 };
@@ -383,11 +389,11 @@ describe('startMcp /media-mcp audit events', () => {
 
     const oauth = await invokeMedia(handler, MEMBER_OAUTH_TOKEN);
     expect(oauth.statusCode).toBe(403);
-    expect(oauth.body).toMatchObject({ error: 'forbidden' });
+    expect(oauth.body).toMatchObject({ error: 'insufficient_scope' });
     expect(auditLogger.logAuthorizationFailure).toHaveBeenCalledWith(
-      'u-3',
+      'org-3',
       'media-mcp',
-      'pipeline:run',
+      'mcp:posts:write',
     );
     expect(mediaPackage.proxyCalls).toBe(0);
 

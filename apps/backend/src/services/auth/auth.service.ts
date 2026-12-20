@@ -3,7 +3,10 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
-import { isProviderVerifiedEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
+import {
+  isPlaceholderLoginEmail,
+  isProviderVerifiedEmail,
+} from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import {
   InviteJoinFailureReason,
   OrganizationService,
@@ -51,6 +54,8 @@ export const DUMMY_PASSWORD_HASH =
 const ACTIVATION_TTL = '7d';
 
 const PASSWORD_RESET_TTL = '20m';
+
+const EMAIL_VERIFICATION_TTL = '24h';
 
 /**
  * How an OAuth code exchange proves the callback belongs to the client that
@@ -1014,6 +1019,73 @@ export class AuthService {
     }
 
     return false;
+  }
+
+  // A pre-upgrade (or provider-unverified) account keeps `emailVerified: false`
+  // because there is no stored proof of mailbox ownership. This lets an
+  // authenticated account request an explicit proof: a purpose-scoped, signed
+  // link mailed to the stored address. Consuming it is the only way this path
+  // flips the flag, so it can never be derived from `activated`.
+  async requestEmailVerification(
+    user: Pick<User, 'id' | 'email' | 'emailVerified'>
+  ) {
+    if (user.emailVerified === true) {
+      return { sent: false, alreadyVerified: true };
+    }
+    if (isPlaceholderLoginEmail(user.email)) {
+      throw new BadRequestException(
+        'This account does not have a verifiable email address'
+      );
+    }
+    if (!this._notificationService.hasEmailProvider()) {
+      throw new BadRequestException('Email delivery is not configured');
+    }
+
+    const token = AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.EMAIL_VERIFICATION,
+      { id: user.id, email: user.email },
+      EMAIL_VERIFICATION_TTL
+    );
+    await this._notificationService.sendEmail(
+      user.email,
+      'Verify your email address',
+      `Confirm this address for your Postmill account. <br /><a href="${process.env.FRONTEND_URL}/auth/verify-email/${token}">Verify your email address</a><br />This link expires in 24 hours. If you did not request this, you can ignore this email.`
+    );
+    return { sent: true };
+  }
+
+  async verifyEmail(code: string) {
+    let payload: { id?: string; email?: string; purpose?: string } | null;
+    try {
+      payload = AuthChecker.verifyJWT(code) as typeof payload;
+    } catch {
+      return false;
+    }
+
+    if (
+      !payload?.id ||
+      payload.purpose !== AUTH_TOKEN_PURPOSE.EMAIL_VERIFICATION ||
+      typeof payload.email !== 'string' ||
+      !payload.email
+    ) {
+      return false;
+    }
+
+    const user = await this._userService.getUserById(payload.id);
+    if (!user || isPlaceholderLoginEmail(user.email)) {
+      return false;
+    }
+    // The link was minted for the address on the account at request time; a
+    // different address (or another account) must never be verified by it.
+    if (user.email.toLowerCase() !== payload.email.toLowerCase()) {
+      return false;
+    }
+    if (user.emailVerified === true) {
+      return true;
+    }
+
+    await this._userService.verifyUserEmail(user.id);
+    return true;
   }
 
   async resendActivationEmail(email: string) {
