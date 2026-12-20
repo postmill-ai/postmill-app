@@ -13774,7 +13774,6 @@ components:
           type: string
         thumbnail:
           type: string
-          format: uri
         thumbnailTimestamp:
           type: number
       required:
