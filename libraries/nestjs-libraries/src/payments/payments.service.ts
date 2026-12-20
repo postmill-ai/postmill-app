@@ -810,14 +810,14 @@ export class PaymentsService {
       );
     }
 
-    const liveState = await this._vendorSubscriptionStateForDeletion(
+    const vendorState = await this._vendorSubscriptionStateForDeletion(
       subscription,
       providerId,
       customerRef,
       capability
     );
-    if (liveState !== 'live') {
-      if (liveState === 'canceled') {
+    if (vendorState.status !== 'live') {
+      if (vendorState.status === 'canceled') {
         this._logger.warn(
           `Vendor ${providerId} reports no live subscription for org ${organizationId}; the stale local row can be erased without a vendor cancellation`
         );
@@ -827,7 +827,15 @@ export class PaymentsService {
 
     if (!capability.cancelNow) {
       // Store subscriptions are billed by the store; only the customer can turn
-      // them off, and auto-renew off still reads as live until expiry.
+      // them off. Auto-renew off still reports a live state until expiry, but
+      // `cancelAt` proves no further charge will be attempted, so the local row
+      // can be erased safely.
+      if (vendorState.cancelAt) {
+        this._logger.log(
+          `Store subscription for org ${organizationId} has auto-renew off (ends ${vendorState.cancelAt.toISOString()}); erasing without a vendor cancellation`
+        );
+        return null;
+      }
       throw new BadRequestException(
         `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings before deleting the organization.`
       );
@@ -900,9 +908,15 @@ export class PaymentsService {
     providerId: string,
     customerRef: string,
     capability: PaymentsCapability
-  ): Promise<'live' | 'canceled' | 'none'> {
+  ): Promise<{
+    status: 'live' | 'canceled' | 'none';
+    cancelAt: Date | null;
+  }> {
     if (!capability.fetchSubscriptionState) {
-      return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+      return {
+        status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+        cancelAt: null,
+      };
     }
     let state: NormalizedSubscriptionState | null;
     try {
@@ -920,9 +934,15 @@ export class PaymentsService {
       );
     }
     if (state) {
-      return state.status === 'canceled' ? 'canceled' : 'live';
+      return {
+        status: state.status === 'canceled' ? 'canceled' : 'live',
+        cancelAt: state.cancelAt ?? null,
+      };
     }
-    return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+    return {
+      status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+      cancelAt: null,
+    };
   }
 
   /**

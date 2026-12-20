@@ -5525,6 +5525,60 @@ describe('organization deletion cancellation', () => {
     expect(fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: '2000000456' });
   });
 
+  it.each([
+    ['apple', '2000000789'],
+    ['google', 'play-purchase-token'],
+  ])(
+    'deletes a %s store organization whose auto-renew is off with paid time left',
+    async (provider, paymentId) => {
+      const cancelAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      const fetchSubscriptionState = vi
+        .fn()
+        .mockResolvedValue(state({ status: 'active', cancelAt }));
+      const { service, subscriptionService } = build(
+        fakeCapability({ name: provider, cancelNow: undefined, fetchSubscriptionState }),
+        { paymentProvider: provider, paymentId }
+      );
+      subscriptionService.getSubscription.mockResolvedValue({
+        provider,
+        isLifetime: false,
+        deletedAt: null,
+        cancelAt,
+        gracePeriodEnd: null,
+      });
+
+      await expect(
+        service.cancelForOrganizationDeletion('org-1')
+      ).resolves.toBeUndefined();
+      expect(fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: paymentId });
+    }
+  );
+
+  it('still refuses a store subscription that auto-renews with paid time left', async () => {
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const fetchSubscriptionState = vi
+      .fn()
+      .mockResolvedValue(state({ status: 'active', cancelAt: null, expiresAt }));
+    const { service, subscriptionService } = build(
+      fakeCapability({ name: 'google', cancelNow: undefined, fetchSubscriptionState }),
+      { paymentProvider: 'google', paymentId: 'renewing-purchase-token' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      isLifetime: false,
+      deletedAt: null,
+      cancelAt: null,
+      gracePeriodEnd: null,
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).rejects.toThrow(/Postmill cannot cancel/);
+    expect(fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'renewing-purchase-token',
+    });
+  });
+
   it('treats an absent store state with a live local dunning grace as live', async () => {
     const fetchSubscriptionState = vi.fn().mockResolvedValue(null);
     const { service, subscriptionService } = build(
