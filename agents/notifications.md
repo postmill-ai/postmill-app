@@ -416,26 +416,30 @@ inside either critical section.
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
   `DigestActivity.sendOneDigest` claims the user/org's unclaimed queue rows as one durable
   single-owner delivery and moves the batch into the staged `NotificationDigestDelivery`
-  table (`deliveryId`, `deliveryClaimToken`, `deliveryLeaseUntil`). It delivers
+  table (`deliveryId`, `deliveryClaimToken`, `deliveryLeaseUntil`). It passes the stable
+  `digest/send-one` event id as the claim token, so an Inngest step retry resumes its own
+  active claim and sends the batch immediately instead of treating the dead step's lease
+  as another caller's and returning an empty batch. It delivers
   synchronously through `EmailService.sendEmailSync` with
   `digest_delivery_{deliveryId}` as the provider idempotency key; it marks
   `deliveryEnqueuedAt` after the provider reports `sent`, then deletes that batch.
   Only the caller that wins the claim (or owns the active lease) receives the rows: a
-  concurrent caller gets no batch instead of the winner's rows, so SMTP/SendGrid cannot
-  send a duplicate. A thrown provider error or a `status: 'skipped'` send releases its
-  claim while keeping the batch rows for the retry or the next sweep on the same delivery
-  id. An `undefined` send result is permanent (unmailable recipient or missing sender
-  identity): the batch is deleted so it cannot sit at the head of the queue forever and
-  block later rows. Both drain paths also discard placeholder login recipients before
-  calling the provider, and `EmailService.sendEmailSync` returns `undefined` for them
-  (covering `*.login.postmill.local` rows left by a pre-upgrade replica). A cleanup
-  failure releases the claim and rethrows.
+  concurrent caller with a different token gets no batch instead of the winner's rows, so
+  SMTP/SendGrid cannot send a duplicate. A thrown provider error or a `status: 'skipped'`
+  send releases its claim while keeping the batch rows for the retry or the next sweep on
+  the same delivery id. An `undefined` send result is permanent (unmailable recipient or
+  missing sender identity): the batch is deleted so it cannot sit at the head of the queue
+  forever and block later rows. Both drain paths also discard placeholder login recipients
+  before calling the provider, and `EmailService.sendEmailSync` returns `undefined` for them
+  (covering `*.login.postmill.local` rows left by a pre-upgrade replica). A cleanup failure
+  releases the claim and rethrows.
   While a provider send is in flight the owner heartbeats the token-scoped lease (every
   third of the 10-minute lease), so a slow SMTP/SendGrid call cannot outlive its claim
-  and be taken over mid-send; a crashed owner stops heartbeating and its lease expires
-  after 10 minutes, letting exactly one caller take over the batch. A retry that only has
-  to finish cleanup does not send again. Rows queued after the claim belong to the next
-  delivery. Digest mail does not use the `email/send` path.
+  and be taken over mid-send; a crashed owner stops heartbeating and a different caller
+  can take over only after the lease expires 10 minutes later. A retry that only has
+  to finish cleanup does not send again. `sendOneDigest` repeats the claim until it gets
+  an empty batch, so rows queued after the staged batch are sent in the same run rather
+  than waiting for the next cron. Digest mail does not use the `email/send` path.
   - **Mixed-version claim staging (KAN-2485).** v1.7.0 digest workers read every
     `NotificationDigestQueue` row for a user/organization without looking at claim
     columns, then send without a stable provider key and delete the selected ids. To

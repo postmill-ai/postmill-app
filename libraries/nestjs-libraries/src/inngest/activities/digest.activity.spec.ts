@@ -98,19 +98,18 @@ describe('DigestActivity', () => {
       return userId === 'user-1' ? ['org-1'] : [];
     });
 
-    vi.mocked(digestService.claimPendingForUser).mockImplementation(
-      async (userId: string, organizationId: string) => {
-        if (userId === 'user-1' && organizationId === 'org-1') {
-          return [pendingRow()] as any;
-        }
-        return [];
-      }
-    );
+    vi.mocked(digestService.claimPendingForUser)
+      .mockResolvedValueOnce([pendingRow()] as any)
+      .mockResolvedValue([]);
 
     const result = await activity.sendPendingDigests('daily');
 
     expect(result).toEqual({ sent: 1, failed: 0 });
-    expect(digestService.claimPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(digestService.claimPendingForUser).toHaveBeenCalledWith(
+      'user-1',
+      'org-1',
+      undefined
+    );
     expect(emailService.sendEmailSync).toHaveBeenCalledWith(
       'a@b.com',
       '[Postmill] Daily digest',
@@ -128,13 +127,15 @@ describe('DigestActivity', () => {
       { userId: 'user-1', user: { email: 'a@b.com' } },
     ]);
     vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
-    vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-      pendingRow({
-        title: '<img src="https://attacker.example/p">',
-        message: '<script>alert(1)</script> & more',
-        category: 'channels',
-      }),
-    ] as any);
+    vi.mocked(digestService.claimPendingForUser)
+      .mockResolvedValueOnce([
+        pendingRow({
+          title: '<img src="https://attacker.example/p">',
+          message: '<script>alert(1)</script> & more',
+          category: 'channels',
+        }),
+      ] as any)
+      .mockResolvedValue([]);
 
     await activity.sendPendingDigests('daily');
 
@@ -154,13 +155,19 @@ describe('DigestActivity', () => {
       makePreferences({ digestFrequency: 'weekly' })
     );
     vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
-    vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-      pendingRow({ html: '<h1>Rich</h1>' }),
-    ] as any);
+    vi.mocked(digestService.claimPendingForUser)
+      .mockResolvedValueOnce([
+        pendingRow({ html: '<h1>Rich</h1>' }),
+      ] as any)
+      .mockResolvedValue([]);
 
     await activity.sendPendingDigests('weekly');
 
-    expect(digestService.claimPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(digestService.claimPendingForUser).toHaveBeenCalledWith(
+      'user-1',
+      'org-1',
+      undefined
+    );
     expect(emailService.sendEmailSync).toHaveBeenCalledWith(
       'a@b.com',
       '[Postmill] Weekly digest',
@@ -225,7 +232,7 @@ describe('DigestActivity', () => {
       );
       vi.mocked(digestService.claimPendingForUser)
         .mockResolvedValueOnce([pendingRow({ id: 'q-leftover' })] as any)
-        .mockResolvedValueOnce([]);
+        .mockResolvedValue([]);
 
       const target = {
         userId: 'user-1',
@@ -252,9 +259,11 @@ describe('DigestActivity', () => {
     });
 
     it('sendOneDigest sends and deletes when pending items exist', async () => {
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-        pendingRow({ id: 'q-2', title: 'T2', message: 'M2' }),
-      ] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([
+          pendingRow({ id: 'q-2', title: 'T2', message: 'M2' }),
+        ] as any)
+        .mockResolvedValue([]);
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -294,7 +303,8 @@ describe('DigestActivity', () => {
       const batch = pendingRow();
       vi.mocked(digestService.claimPendingForUser)
         .mockResolvedValueOnce([batch] as any)
-        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any);
+        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any)
+        .mockResolvedValue([]);
       vi.mocked(digestService.deleteByDeliveryId)
         .mockRejectedValueOnce(new Error('delete failed'))
         .mockResolvedValueOnce(undefined);
@@ -325,7 +335,10 @@ describe('DigestActivity', () => {
     });
 
     it('reuses the same delivery key when delivery failed', async () => {
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([pendingRow()] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([pendingRow()] as any)
+        .mockResolvedValueOnce([pendingRow()] as any)
+        .mockResolvedValue([]);
       vi.mocked(emailService.sendEmailSync)
         .mockRejectedValueOnce(new Error('provider down'))
         .mockResolvedValueOnce({ status: 'sent', logId: 'log-1' });
@@ -385,7 +398,8 @@ describe('DigestActivity', () => {
             message: 'M4',
             deliveryId: 'delivery-2',
           }),
-        ] as any);
+        ] as any)
+        .mockResolvedValue([]);
       vi.mocked(emailService.sendEmailSync)
         .mockResolvedValueOnce(undefined)
         .mockResolvedValueOnce({ status: 'sent', logId: 'log-2' });
@@ -462,9 +476,11 @@ describe('DigestActivity', () => {
     });
 
     it('keeps the claimed batch when delivery is skipped', async () => {
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-        pendingRow({ id: 'q-3', title: 'T3', message: 'M3' }),
-      ] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([
+          pendingRow({ id: 'q-3', title: 'T3', message: 'M3' }),
+        ] as any)
+        .mockResolvedValue([]);
       vi.mocked(emailService.sendEmailSync).mockResolvedValue({
         status: 'skipped',
         logId: 'log-skip',
@@ -564,10 +580,12 @@ describe('DigestActivity', () => {
           },
         })
       );
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-        pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
-        pendingRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
-      ] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([
+          pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+          pendingRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
+        ] as any)
+        .mockResolvedValue([]);
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -597,9 +615,11 @@ describe('DigestActivity', () => {
           },
         })
       );
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
-        pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
-      ] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([
+          pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+        ] as any)
+        .mockResolvedValue([]);
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -636,7 +656,8 @@ describe('DigestActivity', () => {
       const batch = pendingRow();
       vi.mocked(digestService.claimPendingForUser)
         .mockResolvedValueOnce([batch] as any)
-        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any);
+        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any)
+        .mockResolvedValue([]);
       vi.mocked(digestService.deleteByDeliveryId)
         .mockRejectedValueOnce(new Error('delete failed'))
         .mockResolvedValueOnce(undefined);
@@ -667,7 +688,10 @@ describe('DigestActivity', () => {
     });
 
     it('reuses the same event id when enqueueing itself failed', async () => {
-      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([pendingRow()] as any);
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([pendingRow()] as any)
+        .mockResolvedValueOnce([pendingRow()] as any)
+        .mockResolvedValue([]);
       vi.mocked(emailService.sendEmailSync)
         .mockRejectedValueOnce(new Error('enqueue failed'))
         .mockResolvedValueOnce({ status: 'sent', logId: 'log-1' });
@@ -846,7 +870,7 @@ describe('DigestActivity claim lease heartbeat', () => {
       realPreferenceService,
       realEmailService
     );
-    return { realActivity, queueModel, deliveryModel };
+    return { realActivity, realDigestService, queueModel, deliveryModel };
   };
 
   const queued = (
@@ -984,5 +1008,104 @@ describe('DigestActivity claim lease heartbeat', () => {
     await expect(headSend).resolves.toEqual({ sent: true });
     expect(sendEmailSync).toHaveBeenCalledTimes(1);
     expect(legacyProviderSends).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2790: a retry of the same event resumes its own active claim and sends the batch', async () => {
+    const start = new Date('2026-01-01T00:00:00Z');
+    const queueRows: FakeRow[] = [queued('q-1', start)];
+    const deliveryRows: FakeRow[] = [];
+    const sendEmailSync = vi.fn().mockResolvedValue({ status: 'sent', logId: 'log-1' });
+    const { realActivity, realDigestService } = makeRealActivity(
+      queueRows,
+      deliveryRows,
+      sendEmailSync
+    );
+    const eventId = 'digest:daily:user-1:org-1:2026-01-01';
+
+    // Simulate a process crash between claiming/staging the batch and
+    // deleting it: the claim lease is still owned by the dead step's token.
+    const crashedClaim = await realDigestService.claimPendingForUser(
+      'user-1',
+      'org-1',
+      eventId
+    );
+    expect(crashedClaim).toHaveLength(1);
+    expect(queueRows).toHaveLength(0);
+    expect(deliveryRows).toHaveLength(1);
+    expect(sendEmailSync).not.toHaveBeenCalled();
+
+    const result = await realActivity.sendOneDigest(
+      {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      },
+      eventId
+    );
+
+    expect(result).toEqual({ sent: true });
+    expect(sendEmailSync).toHaveBeenCalledTimes(1);
+    expect(sendEmailSync).toHaveBeenCalledWith(
+      'a@b.com',
+      '[Postmill] Daily digest',
+      '<p><strong>Tq-1</strong><br/>Mq-1</p>',
+      undefined,
+      undefined,
+      `digest_delivery_${crashedClaim[0].deliveryId}`
+    );
+    expect(deliveryRows).toHaveLength(0);
+  });
+
+  it('KAN-2790: sends rows queued after the staged batch in the same run', async () => {
+    const start = new Date('2026-01-01T00:00:00Z');
+    const queueRows: FakeRow[] = [queued('q-1', start)];
+    const deliveryRows: FakeRow[] = [];
+    const sendEmailSync = vi
+      .fn()
+      .mockImplementation(async (to: string, subject: string, body: string) => {
+        if (sendEmailSync.mock.calls.length === 1) {
+          queueRows.push(queued('q-2', new Date(start.getTime() + 1)));
+        }
+        return { status: 'sent', logId: `log-${sendEmailSync.mock.calls.length}` };
+      });
+    const { realActivity } = makeRealActivity(
+      queueRows,
+      deliveryRows,
+      sendEmailSync
+    );
+
+    const result = await realActivity.sendOneDigest(
+      {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      },
+      'digest:daily:user-1:org-1:2026-01-01'
+    );
+
+    expect(result).toEqual({ sent: true });
+    expect(sendEmailSync).toHaveBeenCalledTimes(2);
+    expect(sendEmailSync).toHaveBeenNthCalledWith(
+      1,
+      'a@b.com',
+      '[Postmill] Daily digest',
+      '<p><strong>Tq-1</strong><br/>Mq-1</p>',
+      undefined,
+      undefined,
+      expect.stringMatching(/^digest_delivery_/)
+    );
+    expect(sendEmailSync).toHaveBeenNthCalledWith(
+      2,
+      'a@b.com',
+      '[Postmill] Daily digest',
+      '<p><strong>Tq-2</strong><br/>Mq-2</p>',
+      undefined,
+      undefined,
+      expect.stringMatching(/^digest_delivery_/)
+    );
+    expect(queueRows).toHaveLength(0);
+    expect(deliveryRows).toHaveLength(0);
   });
 });
