@@ -186,6 +186,17 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
   const rasterClipTrack = useRef<string | null>(null);
   /** Set when the active stroke is going into a layer mask, not a layer. */
   const maskOwnerId = useRef<string | null>(null);
+  /**
+   * Commit destination captured when a stroke starts. Uploads are async, and a
+   * newer stroke may change `maskOwnerId`/`rasterClipTrack` before an earlier
+   * upload resolves — so the commit must use this per-stroke snapshot, not the
+   * live refs.
+   */
+  const strokeCommitTarget = useRef<{
+    id: string;
+    maskOwner: string | null;
+    trackId: string | null;
+  } | null>(null);
 
   /**
    * The raster layer to paint into, creating one above the selection if needed.
@@ -360,6 +371,11 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const target = resolveRasterTarget(toolId);
       if (!target) return;
       activeRasterId.current = target.id;
+      strokeCommitTarget.current = {
+        id: target.id,
+        maskOwner: maskOwnerId.current,
+        trackId: rasterClipTrack.current,
+      };
       const strokeState = store.getState();
       paintTarget.current = {
         outputIndex: strokeState.currentOutput,
@@ -494,8 +510,10 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
   /** Flush the painted buffer to storage so it survives reload and export. */
   const endPaint = useCallback(async () => {
+    const stroke = strokeCommitTarget.current;
+    strokeCommitTarget.current = null;
     const target = paintTarget.current;
-    if (!painting.current || !activeRasterId.current) {
+    if (!painting.current || !stroke) {
       painting.current = false;
       paintTarget.current = null;
       return;
@@ -504,7 +522,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
     paintTarget.current = null;
     lastPoint.current = null;
     cloneStrokeStart.current = null;
-    const id = activeRasterId.current;
+    const id = stroke.id;
     backdrop.current = null;
     strokeMask.current = null;
     strokeBase.current = null;
@@ -534,7 +552,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
           'warning'
         );
       };
-      const owner = maskOwnerId.current;
+      const owner = stroke.maskOwner;
       if (owner) {
         const output = state.doc.outputs[outputIndex] as unknown as VideoOutput | undefined;
         const ownerTrack = state.doc.mode === 'video'
@@ -559,7 +577,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
         else await refuse();
         return;
       }
-      const trackId = rasterClipTrack.current;
+      const trackId = stroke.trackId;
       const accepted = trackId
         ? state.updateClipSilent(outputIndex, trackId, id, {
             src: result.src,
