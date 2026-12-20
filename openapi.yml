@@ -9976,6 +9976,20 @@ paths:
                 type: object
       tags:
         - Admin Orgs
+  /admin/orgs/{orgId}/deletion-claim:
+    delete:
+      operationId: AdminOrgsController_releaseDeletionClaim
+      parameters:
+        - name: orgId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Admin Orgs
   /admin/lifetime-codes:
     post:
       operationId: AdminLifetimeCodesController_mint

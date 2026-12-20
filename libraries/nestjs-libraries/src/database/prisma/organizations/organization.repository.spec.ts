@@ -419,6 +419,57 @@ describe('OrganizationRepository', () => {
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
+    it('releases a vendor-cancelled claim and admits the join once the org has a live subscription again', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userOrgModel.create.mockResolvedValue({ organizationId: 'org-1' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-cancelled',
+        vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+        organization: {
+          subscription: {
+            deletedAt: null,
+            gracePeriodEnd: null,
+            cancelAt: null,
+          },
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toEqual({ organizationId: 'org-1' });
+      expect(
+        mockDeletionIntent.organizationDeletionIntent.deleteMany
+      ).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', vendorCanceledAt: { not: null } },
+      });
+      expect(userOrgModel.create).toHaveBeenCalled();
+    });
+
+    it('keeps blocking a vendor-cancelled claim while its subscription is not live', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-cancelled',
+        vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+        organization: {
+          subscription: {
+            deletedAt: new Date('2020-01-02T00:00:00.000Z'),
+            gracePeriodEnd: null,
+            cancelAt: null,
+          },
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(
+        mockDeletionIntent.organizationDeletionIntent.deleteMany
+      ).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
     it('400s on a foreign-org roleId', async () => {
       appRoleModel.findFirst.mockResolvedValue(null);
 
@@ -656,6 +707,50 @@ describe('OrganizationRepository', () => {
       await expect(
         repository.getInviteJoinFailureReason('invite-1', 'org-1')
       ).resolves.toBeNull();
+    });
+
+    it('ignores a vendor-cancelled deletion claim once the org has a live subscription again', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: {
+          subscriptionTier: 'TEAM',
+          deletedAt: null,
+          gracePeriodEnd: null,
+          cancelAt: null,
+        },
+        organizationDeletionIntent: {
+          id: 'claim-cancelled',
+          vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+        },
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBeNull();
+    });
+
+    it('still reports a vendor-cancelled deletion claim without a live subscription', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: {
+          subscriptionTier: 'TEAM',
+          deletedAt: new Date('2020-01-02T00:00:00.000Z'),
+          gracePeriodEnd: null,
+          cancelAt: null,
+        },
+        organizationDeletionIntent: {
+          id: 'claim-cancelled',
+          vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+        },
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBe('invitation_join_failed');
     });
   });
 

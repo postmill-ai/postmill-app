@@ -588,8 +588,10 @@ super-admin branch to the billing path.
   refuses organizations with a pending claim, so a concurrent join cannot preserve an
   organization whose vendor subscription was already cancelled. An unconfirmed claim expires
   after 15 minutes so a crash between claiming and cancelling cannot block joins forever; a claim
-  with a recorded vendor cancellation never expires and stays until the erasure completes. The
-  cancellation outcome stays on the intent until the local teardown commits (the organization
+  with a recorded vendor cancellation stays until the erasure completes, except that it is
+  released automatically when the organization has a live subscription again (a resubscription or
+  plan grant) and can be released by an operator via `DELETE /admin/orgs/:orgId/deletion-claim`.
+  The cancellation outcome stays on the intent until the local teardown commits (the organization
   delete cascades it); if the
   local transaction fails after a vendor cancellation, the error tells the caller to retry and
   the intent records the failure so the retry finishes the erasure rather than leaving a

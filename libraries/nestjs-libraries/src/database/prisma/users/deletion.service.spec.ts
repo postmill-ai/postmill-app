@@ -168,6 +168,71 @@ describe('DeletionService', () => {
     expect(calls.findIndex((c) => c.op === 'analyticsAlertRule.deleteMany')).toBeLessThan(orgDeleteIdx);
   });
 
+  it('deleteOrganization removes authorizations targeting the org OAuth apps before deleting the apps', async () => {
+    const calls: Array<{ op: string; args: any }> = [];
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, model: string) =>
+          new Proxy(
+            {},
+            {
+              get: (_m, method: string) =>
+                vi.fn(async (args: any) => {
+                  calls.push({ op: `${model}.${method}`, args });
+                  return method === 'findMany' ? [] : { count: 0 };
+                }),
+            }
+          ),
+      }
+    ) as any;
+    const prisma = {
+      $transaction: vi.fn(async (cb: any) => cb(tx)),
+    } as any;
+    const service = new DeletionService(
+      prisma,
+      {
+        create: vi.fn(),
+        createInTransaction: vi.fn(),
+      } as any,
+      makeStorageCleanup()
+    );
+
+    await service.deleteOrganization('org-1');
+
+    const authTargetIdx = calls.findIndex(
+      (call) =>
+        call.op === 'oAuthAuthorization.deleteMany' &&
+        call.args?.where?.oauthApp?.organizationId === 'org-1'
+    );
+    const appDeleteIdx = calls.findIndex(
+      (call) => call.op === 'oAuthApp.deleteMany'
+    );
+    expect(authTargetIdx).toBeGreaterThanOrEqual(0);
+    expect(appDeleteIdx).toBeGreaterThan(authTargetIdx);
+  });
+
+  it('releaseOrganizationDeletionClaim drops only a vendor-cancelled claim', async () => {
+    const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const service = new DeletionService(
+      { organizationDeletionIntent: { deleteMany } } as any,
+      {} as any,
+      makeStorageCleanup()
+    );
+
+    await expect(
+      service.releaseOrganizationDeletionClaim('org-1')
+    ).resolves.toEqual({ id: 'org-1', released: true });
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', vendorCanceledAt: { not: null } },
+    });
+
+    deleteMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.releaseOrganizationDeletionClaim('org-1')
+    ).resolves.toEqual({ id: 'org-1', released: false });
+  });
+
   it('does not remove storage objects when the teardown transaction rolls back', async () => {
     const tx = makeTx();
     const prisma = {

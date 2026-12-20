@@ -629,7 +629,13 @@ export class OrganizationRepository {
       },
     });
 
-    if (isOrganizationDeletionClaimActive(organization?.organizationDeletionIntent)) {
+    if (
+      isOrganizationDeletionClaimActive(
+        organization?.organizationDeletionIntent,
+        new Date(),
+        organization?.subscription
+      )
+    ) {
       return 'invitation_join_failed';
     }
 

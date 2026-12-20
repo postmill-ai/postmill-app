@@ -272,6 +272,22 @@ merge. The endpoint requires super-admin authentication: the admin app sends the
 user's JWT in the custom `auth` header (`auth: <jwt>`) — CSRF is skipped for header auth, and
 there is no API-key path.
 
+### Releasing a stuck deletion claim
+
+When an organization or account erasure cancels the payment-vendor subscription and then fails
+locally, the durable `OrganizationDeletionIntent` keeps `vendorCanceledAt` set so a retry can
+finish erasing the organization. While that claim exists, new invites and member adds are refused
+with "Organization is being deleted". The claim is released automatically once the organization
+has a live subscription again (for example the owner resubscribes or an operator grants a plan).
+An operator can also release it without a new subscription:
+
+```
+DELETE /admin/orgs/:orgId/deletion-claim
+```
+
+This uses the same super-admin authentication as the limit-override endpoint and returns
+`{ "id": "<orgId>", "released": true|false }`.
+
 ## Self-hosted default
 
 If no payment provider is configured (no `STRIPE_PUBLISHABLE_KEY`, `PAYPAL_CLIENT_ID`, `APPLE_IAP_BUNDLE_ID` or `GOOGLE_PLAY_PACKAGE_NAME`):

@@ -320,6 +320,216 @@ describe('DeletionService.deleteOrganization (integration)', () => {
     }
   });
 
+  it('deletes cleanly when a second organization authorized this org OAuth app', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgIds: string[] = [];
+    const userIds: string[] = [];
+    const emails = [
+      `oauth-owner-${suffix}@deletion.int`,
+      `oauth-authorizer-${suffix}@deletion.int`,
+    ];
+    try {
+      const owner = await prisma.user.create({
+        data: { email: emails[0], providerName: 'LOCAL' },
+      });
+      const authorizer = await prisma.user.create({
+        data: { email: emails[1], providerName: 'LOCAL' },
+      });
+      userIds.push(owner.id, authorizer.id);
+      const appOwner = await prisma.organization.create({
+        data: { name: `OAuth app owner ${suffix}` },
+      });
+      const authorizingOrg = await prisma.organization.create({
+        data: { name: `OAuth authorizing org ${suffix}` },
+      });
+      orgIds.push(appOwner.id, authorizingOrg.id);
+      await prisma.userOrganization.createMany({
+        data: [
+          { userId: owner.id, organizationId: appOwner.id },
+          { userId: authorizer.id, organizationId: authorizingOrg.id },
+        ],
+      });
+      const activeApp = await prisma.oAuthApp.create({
+        data: {
+          organizationId: appOwner.id,
+          name: 'Active app',
+          redirectUrl: 'https://example.test/cb',
+          clientId: `client-active-${suffix}`,
+          clientSecret: 'secret-active',
+        },
+      });
+      const softDeletedApp = await prisma.oAuthApp.create({
+        data: {
+          organizationId: appOwner.id,
+          name: 'Deleted app',
+          redirectUrl: 'https://example.test/cb',
+          clientId: `client-deleted-${suffix}`,
+          clientSecret: 'secret-deleted',
+          deletedAt: new Date(),
+        },
+      });
+      await prisma.oAuthAuthorization.createMany({
+        data: [
+          {
+            oauthAppId: activeApp.id,
+            userId: authorizer.id,
+            organizationId: authorizingOrg.id,
+          },
+          {
+            oauthAppId: softDeletedApp.id,
+            userId: authorizer.id,
+            organizationId: authorizingOrg.id,
+          },
+        ],
+      });
+
+      await expect(service.deleteOrganization(appOwner.id)).resolves.toEqual({
+        id: appOwner.id,
+      });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: appOwner.id } })
+      ).toBeNull();
+      expect(
+        await prisma.oAuthApp.count({ where: { organizationId: appOwner.id } })
+      ).toBe(0);
+      expect(
+        await prisma.oAuthAuthorization.count({
+          where: { oauthAppId: { in: [activeApp.id, softDeletedApp.id] } },
+        })
+      ).toBe(0);
+      // The authorizing organization and its user survive.
+      expect(
+        await prisma.organization.findUnique({
+          where: { id: authorizingOrg.id },
+        })
+      ).not.toBeNull();
+      expect(
+        await prisma.user.findUnique({ where: { id: authorizer.id } })
+      ).not.toBeNull();
+    } finally {
+      await prisma.oAuthAuthorization.deleteMany({
+        where: { organizationId: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.oAuthApp.deleteMany({
+        where: { organizationId: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.userOrganization.deleteMany({
+        where: { userId: { in: userIds.length ? userIds : ['__none__'] } },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('releaseOrganizationDeletionClaim releases a stuck vendor-cancelled claim', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Stuck deletion claim' },
+      });
+      orgId = org.id;
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId: org.id,
+          provider: 'stripe',
+          customerRef: 'cus_stuck',
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+        },
+      });
+
+      await expect(
+        service.releaseOrganizationDeletionClaim(org.id)
+      ).resolves.toEqual({ id: org.id, released: true });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId: org.id },
+        })
+      ).toBeNull();
+      await expect(
+        service.releaseOrganizationDeletionClaim(org.id)
+      ).resolves.toEqual({ id: org.id, released: false });
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId: orgId ?? '__none__' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: orgId ?? '__none__' },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('releaseOrganizationDeletionClaim leaves an unconfirmed claim untouched', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Pending deletion claim' },
+      });
+      orgId = org.id;
+      await prisma.organizationDeletionIntent.create({
+        data: { organizationId: org.id, status: 'pending' },
+      });
+
+      await expect(
+        service.releaseOrganizationDeletionClaim(org.id)
+      ).resolves.toEqual({ id: org.id, released: false });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId: org.id },
+        })
+      ).not.toBeNull();
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId: orgId ?? '__none__' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: orgId ?? '__none__' },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
   it('erases an organization when render metadata is deleted or stale and queues only live objects', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const prismaService = prisma as unknown as PrismaService;

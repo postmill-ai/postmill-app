@@ -9,6 +9,7 @@ import {
   getTestPrisma,
 } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { OrganizationRepository } from './organization.repository';
+import { DeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/users/deletion.service';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 
@@ -23,6 +24,154 @@ const makeRepository = (prisma: PrismaService) =>
   );
 
 describe('OrganizationRepository invite acceptance (integration)', () => {
+  it('releases a vendor-cancelled deletion claim and admits an invite once the org has a live subscription again', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-release-org-${suffix}`;
+    const userId = `claim-release-user-${suffix}`;
+    const roleId = `claim-release-role-${suffix}`;
+    const inviteId = `claim-release-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Claim release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+        },
+      });
+
+      // Without a live subscription the vendor-cancelled claim still blocks.
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(0);
+
+      // A live subscription again releases the claim and the invite joins.
+      await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'PRO',
+          totalChannels: 10,
+          provider: 'manual',
+        },
+      });
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.subscription.deleteMany({ where: { organizationId } });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('admits an invite after an operator releases a vendor-cancelled deletion claim', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const deletion = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({ queued: 0 }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `claim-operator-org-${suffix}`;
+    const userId = `claim-operator-user-${suffix}`;
+    const roleId = `claim-operator-role-${suffix}`;
+    const inviteId = `claim-operator-invite-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Operator release org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          providerName: 'LOCAL',
+        },
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+      await prisma.organizationDeletionIntent.create({
+        data: {
+          organizationId,
+          provider: 'stripe',
+          customerRef: `cus_${suffix}`,
+          status: 'vendor_canceled',
+          vendorCanceledAt: new Date(),
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toBe(false);
+      await expect(
+        deletion.releaseOrganizationDeletionClaim(organizationId)
+      ).resolves.toEqual({ id: organizationId, released: true });
+
+      await expect(
+        repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
+      ).resolves.toMatchObject({ userId, organizationId });
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId, organizationId } })
+      ).toBe(1);
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId },
+      });
+      await prisma.userOrganization.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.appRole.deleteMany({ where: { id: roleId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('allows concurrent retries by one user without duplicating membership', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = makeRepository(prisma as unknown as PrismaService);

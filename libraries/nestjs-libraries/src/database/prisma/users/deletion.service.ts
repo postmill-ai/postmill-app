@@ -355,6 +355,27 @@ export class DeletionService {
   }
 
   /**
+   * Operator recovery for a stuck vendor-cancelled deletion claim. A confirmed
+   * cancellation leaves an OrganizationDeletionIntent that blocks membership
+   * admission until the erasure retries successfully; when the erasure is
+   * abandoned, an operator can drop that claim without deleting the
+   * organization. Unconfirmed claims are left to their TTL expiry.
+   */
+  async releaseOrganizationDeletionClaim(
+    orgId: string
+  ): Promise<{ id: string; released: boolean }> {
+    const result = await this._prisma.organizationDeletionIntent.deleteMany({
+      where: { organizationId: orgId, vendorCanceledAt: { not: null } },
+    });
+    if (result.count > 0) {
+      this._logger.log(
+        `Released vendor-cancelled deletion claim for organization ${orgId}`
+      );
+    }
+    return { id: orgId, released: result.count > 0 };
+  }
+
+  /**
    * Erase one organization inside the caller's account-deletion transaction.
    *
    * `deleteUser` has already verified, under the organization's membership and
@@ -933,6 +954,12 @@ export class DeletionService {
 
     // --- OAuth apps the org issued
     await tx.oAuthAuthorization.deleteMany({ where: org });
+    // Authorizations from other organizations can target this org's app. The
+    // oauthAppId FK is RESTRICT, so remove every authorization against this
+    // org's apps (active or soft-deleted) before deleting the apps.
+    await tx.oAuthAuthorization.deleteMany({
+      where: { oauthApp: { organizationId: orgId } },
+    });
     await tx.oAuthApp.deleteMany({ where: org });
 
     // --- Files (after every file/folder reference above is gone)
