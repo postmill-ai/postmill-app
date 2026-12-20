@@ -4821,18 +4821,30 @@ describe('refund and dispute webhook events', () => {
     [
       'PAYMENT.SALE.REFUNDED',
       'refunded',
-      chargeEvent({ customerRef: 'I-ABC', providerChargeRef: 'SALE-1' }),
+      chargeEvent({
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-1',
+      }),
     ],
     [
       'PAYMENT.SALE.REVERSED',
       'refunded',
-      chargeEvent({ customerRef: 'I-ABC', providerChargeRef: 'SALE-2' }),
+      chargeEvent({
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-2',
+      }),
     ],
     [
       'CUSTOMER.DISPUTE.CREATED',
       'disputed',
       disputeEvent({
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-3',
         providerDisputeRef: 'PP-D-1',
       }),
@@ -4846,6 +4858,7 @@ describe('refund and dispute webhook events', () => {
     });
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'paypal',
+      providerSubscriptionRef: 'I-ABC',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });
@@ -4876,6 +4889,82 @@ describe('refund and dispute webhook events', () => {
       expect.stringContaining(String(event.providerChargeRef))
     );
   });
+
+  it.each([
+    [
+      'PAYMENT.SALE.REFUNDED',
+      'refunded',
+      chargeEvent({
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-OTHER',
+        isAddon: false,
+        providerChargeRef: 'SALE-1',
+      }),
+    ],
+    [
+      'PAYMENT.SALE.REVERSED',
+      'refunded',
+      chargeEvent({
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-OTHER',
+        isAddon: false,
+        providerChargeRef: 'SALE-2',
+      }),
+    ],
+    [
+      'CUSTOMER.DISPUTE.CREATED',
+      'disputed',
+      disputeEvent({
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-OTHER',
+        isAddon: false,
+        providerChargeRef: 'SALE-3',
+        providerDisputeRef: 'PP-D-1',
+      }),
+    ],
+  ])(
+    'PayPal %s normalized event alerts without revoking when its subscription differs from the live row',
+    async (_source, action, event) => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+      const cap = fakeCapability({ name: 'paypal' });
+      const { service, capability, subscriptionService, notificationService, audit } = build(cap, {
+        paymentId: 'I-ABC',
+        paymentProvider: 'paypal',
+      });
+      subscriptionService.getSubscription.mockResolvedValue({
+        provider: 'paypal',
+        providerSubscriptionRef: 'I-ABC',
+        subscriptionTier: 'TEAM',
+        deletedAt: null,
+      });
+
+      await expect(service.applyEvent('paypal', event)).resolves.toEqual({
+        ok: true,
+        revoked: false,
+      });
+
+      expect(capability.cancelNow).not.toHaveBeenCalled();
+      expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: `billing.charge.${action}`,
+          metadata: expect.objectContaining({
+            provider: 'paypal',
+            customerRef: 'I-ABC',
+            chargeId: event.providerChargeRef,
+            autoRevoked: false,
+          }),
+        })
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'ops@example.com',
+        action === 'disputed'
+          ? expect.stringMatching(/chargeback dispute/)
+          : expect.stringMatching(/Billing alert: refund/),
+        expect.stringContaining(String(event.providerChargeRef))
+      );
+    }
+  );
 
   it('still logs and audits when no operator alert address is configured', async () => {
     const { service, capability, notificationService, audit, subscriptionService } = build();
