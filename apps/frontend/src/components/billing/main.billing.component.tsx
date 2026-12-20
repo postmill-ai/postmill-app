@@ -400,6 +400,11 @@ export const MainBillingComponent: FC<{
     ? 'active'
     : getSubscriptionLifecycleState(subscription);
   const lapsed = isSubscriptionLapsed(lifecycle);
+  // A lapsed row keeps its old tier for recovery, but re-selecting the same
+  // tier and period would be a provider-side no-op; Update Payment Method is
+  // the same-plan recovery path. Other tiers remain purchasable.
+  const isLapsedOldPlan = (tier: string) =>
+    lapsed && subscription?.subscriptionTier === tier;
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
   // A scheduled cancellation blocks plan changes here too: Stripe keeps the cancellation
   // and charges a prorated amount, so the customer must resume first.
@@ -825,17 +830,20 @@ export const MainBillingComponent: FC<{
               ) : !canPurchase ? null : (
                 <Button
                   loading={loading}
-                  disabled={currentPackage === name.toUpperCase()}
+                  disabled={
+                    currentPackage === name.toUpperCase() ||
+                    isLapsedOldPlan(name.toUpperCase())
+                  }
                   onClick={moveToCheckout(name.toUpperCase() as TierKey)}
                 >
                   {currentPackage === name.toUpperCase()
                     ? t('billing_current_plan', 'Current Plan')
-                    : user?.allowTrial
-                    ? t(
-                        'start_30_days_free_trial',
-                        'Start 30 days free trial'
-                      )
-                    : t('billing_purchase', 'Purchase')}
+                    : user?.allowTrial && !isLapsedOldPlan(name.toUpperCase())
+                      ? t(
+                          'start_30_days_free_trial',
+                          'Start 30 days free trial'
+                        )
+                      : t('billing_purchase', 'Purchase')}
                 </Button>
               )}
               {permissions.isResolved &&

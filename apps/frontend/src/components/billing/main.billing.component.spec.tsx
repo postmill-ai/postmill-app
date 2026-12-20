@@ -354,6 +354,61 @@ describe('MainBillingComponent subscription lifecycle', () => {
     expect(screen.queryByText(/will be canceled at/)).toBeNull();
   });
 
+  it('disables the lapsed old-plan purchase so recovery goes through Update Payment Method', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'noop' }),
+    });
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, {
+          gracePeriodEnd: hoursFromNow(-1),
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    const oldPlanButton = within(
+      screen.getByText('TEAM').parentElement!
+    ).getByRole('button', { name: 'Purchase' }) as HTMLButtonElement;
+    expect(oldPlanButton.disabled).toBe(true);
+    expect(
+      (
+        within(screen.getByText('PRO').parentElement!).getByRole('button', {
+          name: 'Purchase',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(false);
+
+    fireEvent.click(oldPlanButton);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockFetch).not.toHaveBeenCalledWith('/billing/subscribe', expect.anything());
+    expect(mockToast).not.toHaveBeenCalledWith('Subscription updated successfully');
+  });
+
+  it('disables the ended plan purchase when cancelAt has passed', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(hoursFromNow(-1), {
+          currentPeriodEnd: hoursFromNow(24 * 30),
+        })}
+      />
+    );
+
+    const oldPlanButton = within(
+      screen.getByText('TEAM').parentElement!
+    ).getByRole('button', { name: 'Purchase' }) as HTMLButtonElement;
+    expect(oldPlanButton.disabled).toBe(true);
+    expect(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    ).toBeTruthy();
+  });
+
   it('warns inside the grace period but keeps the current plan', () => {
     render(
       <MainBillingComponent
