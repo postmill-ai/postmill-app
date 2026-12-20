@@ -144,6 +144,15 @@ Because it clears the marker, the adapter reads the **live** subscription rather
 payload: a late `RE-ACTIVATED` delivered after a newer suspension reports `past_due`, so it is not
 treated as a recovery.
 
+PayPal's `PAYMENT.SALE.REFUNDED` and `PAYMENT.SALE.REVERSED` normalize to `payment.refunded`, and
+`CUSTOMER.DISPUTE.CREATED` to `payment.disputed`. A refund/reversal resource names the sale rather
+than the subscription, and a dispute names the disputed sale transaction, so the adapter reads the
+sale (`GET /v1/payments/sale/{id}`) to carry its `billing_agreement_id` as `customerRef`; a missing
+sale or a sale with no billing agreement is ignored, while a transient lookup failure stays
+retryable. Both carry the subscription id as `providerSubscriptionRef` and `isAddon: false` (PayPal
+has no add-ons) so auto-revocation stays scoped to the live base subscription. A refund's
+`fullRefund` comes from the live sale state/amount so partial refunds only alert the operator.
+
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes). A signature only proves vendor origin,
 not subscription ownership: invoice objects carry no `service` metadata, so the Stripe adapter

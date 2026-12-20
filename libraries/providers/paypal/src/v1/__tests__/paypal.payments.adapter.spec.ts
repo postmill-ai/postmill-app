@@ -976,6 +976,196 @@ describe('webhooks', () => {
     ).rejects.toThrow(/503/);
   });
 
+  it('maps PAYMENT.SALE.REFUNDED to payment.refunded keyed on the sale subscription (full and partial)', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/payments/sale/SALE-1', () => ({
+      body: {
+        id: 'SALE-1',
+        state: 'refunded',
+        billing_agreement_id: 'I-ABC',
+        amount: { total: '29.00', currency: 'USD' },
+      },
+    }));
+    const full = await deliver({
+      id: 'E13',
+      event_type: 'PAYMENT.SALE.REFUNDED',
+      resource: {
+        id: 'REF-1',
+        sale_id: 'SALE-1',
+        state: 'completed',
+        amount: { total: '29.00', currency: 'USD' },
+      },
+    });
+    expect(f.calls.some((c) => c.method === 'GET' && c.url.endsWith('/v1/payments/sale/SALE-1'))).toBe(true);
+    expect(full.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-1',
+        amountCents: 2900,
+        currency: 'usd',
+        fullRefund: true,
+      },
+    ]);
+
+    f.routes.set('GET /v1/payments/sale/SALE-1', () => ({
+      body: {
+        id: 'SALE-1',
+        state: 'partially_refunded',
+        billing_agreement_id: 'I-ABC',
+        amount: { total: '29.00', currency: 'USD' },
+      },
+    }));
+    const partial = await deliver({
+      id: 'E13p',
+      event_type: 'PAYMENT.SALE.REFUNDED',
+      resource: {
+        id: 'REF-2',
+        sale_id: 'SALE-1',
+        state: 'completed',
+        amount: { total: '10.00', currency: 'USD' },
+      },
+    });
+    expect(partial.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-1',
+        amountCents: 1000,
+        currency: 'usd',
+        fullRefund: false,
+      },
+    ]);
+  });
+
+  it('maps PAYMENT.SALE.REVERSED to a full payment.refunded keyed on the billing agreement', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    const direct = await deliver({
+      id: 'E14',
+      event_type: 'PAYMENT.SALE.REVERSED',
+      resource: {
+        id: 'SALE-2',
+        billing_agreement_id: 'I-ABC',
+        state: 'refunded',
+        amount: { total: '29.00', currency: 'USD' },
+      },
+    });
+    expect(direct.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-2',
+        amountCents: 2900,
+        currency: 'usd',
+        fullRefund: true,
+      },
+    ]);
+
+    // Refund-shaped reversal payloads resolve the subscription from the sale.
+    f.routes.set('GET /v1/payments/sale/SALE-3', () => ({
+      body: { id: 'SALE-3', billing_agreement_id: 'I-ABC', amount: { total: '29.00', currency: 'USD' } },
+    }));
+    const lookedUp = await deliver({
+      id: 'E14b',
+      event_type: 'PAYMENT.SALE.REVERSED',
+      resource: { id: 'REF-3', sale_id: 'SALE-3', amount: { total: '29.00', currency: 'USD' } },
+    });
+    expect(lookedUp.events).toEqual([
+      {
+        type: 'payment.refunded',
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-3',
+        amountCents: 2900,
+        currency: 'usd',
+        fullRefund: true,
+      },
+    ]);
+  });
+
+  it('maps CUSTOMER.DISPUTE.CREATED to payment.disputed keyed on the disputed sale subscription', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/payments/sale/SALE-4', () => ({
+      body: { id: 'SALE-4', billing_agreement_id: 'I-ABC', amount: { total: '29.00', currency: 'USD' } },
+    }));
+    const disputed = await deliver({
+      id: 'E15',
+      event_type: 'CUSTOMER.DISPUTE.CREATED',
+      resource: {
+        dispute_id: 'PP-D-1',
+        reason: 'MERCHANDISE_OR_SERVICE_NOT_RECEIVED',
+        dispute_amount: { value: '29.00', currency_code: 'USD' },
+        disputed_transactions: [{ seller_transaction_id: 'SALE-4' }],
+      },
+    });
+    expect(disputed.events).toEqual([
+      {
+        type: 'payment.disputed',
+        customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
+        providerChargeRef: 'SALE-4',
+        providerDisputeRef: 'PP-D-1',
+        amountCents: 2900,
+        currency: 'usd',
+        reason: 'MERCHANDISE_OR_SERVICE_NOT_RECEIVED',
+      },
+    ]);
+  });
+
+  it('ignores refunds, reversals and disputes for sales with no subscription, and propagates lookup failures', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    // A one-off sale has no billing agreement.
+    f.routes.set('GET /v1/payments/sale/SALE-ONE', () => ({ body: { id: 'SALE-ONE', amount: { total: '29.00', currency: 'USD' } } }));
+    expect(
+      (
+        await deliver({
+          id: 'E16a',
+          event_type: 'PAYMENT.SALE.REFUNDED',
+          resource: { id: 'REF-4', sale_id: 'SALE-ONE', amount: { total: '29.00', currency: 'USD' } },
+        })
+      ).events,
+    ).toEqual([]);
+    expect(
+      (
+        await deliver({
+          id: 'E16b',
+          event_type: 'CUSTOMER.DISPUTE.CREATED',
+          resource: {
+            dispute_id: 'PP-D-2',
+            dispute_amount: { value: '29.00', currency_code: 'USD' },
+            disputed_transactions: [{ seller_transaction_id: 'SALE-ONE' }],
+          },
+        })
+      ).events,
+    ).toEqual([]);
+    // A missing sale is authoritative (not ours); a transient failure retries.
+    expect(
+      (
+        await deliver({
+          id: 'E16c',
+          event_type: 'PAYMENT.SALE.REFUNDED',
+          resource: { id: 'REF-5', sale_id: 'SALE-GONE', amount: { total: '29.00', currency: 'USD' } },
+        })
+      ).events,
+    ).toEqual([]);
+    f.routes.set('GET /v1/payments/sale/SALE-FLAKY', () => ({ status: 503, body: {} }));
+    await expect(
+      deliver({
+        id: 'E16d',
+        event_type: 'PAYMENT.SALE.REFUNDED',
+        resource: { id: 'REF-6', sale_id: 'SALE-FLAKY', amount: { total: '29.00', currency: 'USD' } },
+      }),
+    ).rejects.toThrow(/503/);
+  });
+
   it('drops events whose plan is not a Postmill plan, but a failed plan lookup propagates so PayPal redelivers', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
     f.routes.set('GET /v1/billing/plans/P-X', () => ({ body: { id: 'P-X', name: 'Something else' } }));

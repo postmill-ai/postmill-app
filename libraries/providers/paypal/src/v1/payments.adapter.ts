@@ -120,6 +120,23 @@ interface PaypalPaymentResource {
   parent_payment?: string;
 }
 
+/** PayPal's v1 amount shape (sales/refunds) and v2/dispute money shape. */
+interface PaypalAmount {
+  total?: string;
+  value?: string;
+  currency?: string;
+  currency_code?: string;
+}
+
+/** A v1 sale — the only PayPal payment object that names its subscription. */
+interface PaypalSale {
+  id?: string;
+  state?: string;
+  billing_agreement_id?: string;
+  amount?: PaypalAmount;
+  sale_id?: string;
+}
+
 /** A v1 payment: each transaction lists the sale/capture and its refunds. */
 interface PaypalPayment {
   transactions?: Array<{
@@ -789,6 +806,32 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     };
   }
 
+  private _amountCents(amount?: PaypalAmount): number | undefined {
+    const raw = amount?.total ?? amount?.value;
+    if (raw === undefined) {
+      return undefined;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) ? Math.round(value * 100) : undefined;
+  }
+
+  private _currencyCode(amount?: PaypalAmount): string | undefined {
+    const code = amount?.currency || amount?.currency_code;
+    return code ? code.toLowerCase() : undefined;
+  }
+
+  /** A missing sale (404) is authoritative; other vendor failures stay retryable. */
+  private async _saleFor(saleId: string): Promise<PaypalSale | null> {
+    try {
+      return await this._api<PaypalSale>('GET', `/v1/payments/sale/${encodeURIComponent(saleId)}`);
+    } catch (err) {
+      if (err instanceof PaypalApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   /**
    * End of the current paid cycle as PayPal reports it. This is the period the
    * customer actually paid for, so it stays correct after an approved plan
@@ -1134,6 +1177,98 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         const sub = resource as PaypalSubscription;
         return [{ type: 'payment.failed', ...this._refs(sub), providerSubscriptionRef: sub.id }];
       }
+      case 'PAYMENT.SALE.REFUNDED': {
+        // The refund resource names the original sale, not the subscription;
+        // read the sale so the event reaches the org that owns it. A missing
+        // sale is not ours; any other lookup failure stays retryable.
+        const saleId: string | undefined = resource.sale_id || resource.id;
+        const sale = saleId ? await this._saleFor(saleId) : null;
+        const subId: string | undefined = resource.billing_agreement_id || sale?.billing_agreement_id;
+        if (!subId) {
+          return [];
+        }
+        const amountCents = this._amountCents(resource.amount ?? sale?.amount);
+        const saleCents = this._amountCents(sale?.amount);
+        const fullRefund =
+          sale?.state === 'refunded'
+            ? true
+            : sale?.state === 'partially_refunded'
+              ? false
+              : amountCents !== undefined && saleCents !== undefined
+                ? amountCents >= saleCents
+                : true;
+        return [
+          {
+            type: 'payment.refunded',
+            customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
+            ...(saleId ? { providerChargeRef: saleId } : {}),
+            ...(amountCents !== undefined ? { amountCents } : {}),
+            currency: this._currencyCode(resource.amount ?? sale?.amount) || 'usd',
+            fullRefund,
+          },
+        ];
+      }
+      case 'PAYMENT.SALE.REVERSED': {
+        // A reversal is a full refund of the sale; newer payloads already carry
+        // billing_agreement_id, older/refund-shaped ones need the sale lookup.
+        const saleId: string | undefined = resource.sale_id || resource.id;
+        const sale =
+          saleId && (!resource.billing_agreement_id || resource.amount?.total === undefined)
+            ? await this._saleFor(saleId)
+            : null;
+        const subId: string | undefined = resource.billing_agreement_id || sale?.billing_agreement_id;
+        if (!subId) {
+          return [];
+        }
+        const amount = resource.amount ?? sale?.amount;
+        const amountCents = this._amountCents(amount);
+        return [
+          {
+            type: 'payment.refunded',
+            customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
+            ...(saleId ? { providerChargeRef: saleId } : {}),
+            ...(amountCents !== undefined ? { amountCents } : {}),
+            currency: this._currencyCode(amount) || 'usd',
+            fullRefund: true,
+          },
+        ];
+      }
+      case 'CUSTOMER.DISPUTE.CREATED': {
+        const transactions: any[] = Array.isArray(resource.disputed_transactions)
+          ? resource.disputed_transactions
+          : [];
+        const amountCents = this._amountCents(resource.dispute_amount);
+        const currency = this._currencyCode(resource.dispute_amount) || 'usd';
+        const reason: string | undefined = resource.reason || resource.external_reason_code;
+        const events: NormalizedPaymentEvent[] = [];
+        for (const transaction of transactions) {
+          const saleId: string | undefined = transaction?.seller_transaction_id;
+          if (!saleId) {
+            continue;
+          }
+          const sale = await this._saleFor(saleId);
+          const subId: string | undefined = transaction?.billing_agreement_id || sale?.billing_agreement_id;
+          if (!subId) {
+            continue;
+          }
+          events.push({
+            type: 'payment.disputed',
+            customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
+            ...(saleId ? { providerChargeRef: saleId } : {}),
+            ...(resource.dispute_id ? { providerDisputeRef: resource.dispute_id } : {}),
+            ...(amountCents !== undefined ? { amountCents } : {}),
+            currency,
+            ...(reason ? { reason } : {}),
+          });
+        }
+        return events;
+      }
       case 'PAYMENT.SALE.COMPLETED': {
         const subId: string | undefined = resource.billing_agreement_id;
         if (!subId) {
@@ -1196,7 +1331,7 @@ export const paypalPaymentsModule: ProviderModule<any, any> = {
     platformConnect: 'env',
     docsUrl: 'https://developer.paypal.com/docs/subscriptions/',
     webhookInstructions:
-      'developer.paypal.com → My Apps & Credentials → your app → Webhooks → add `https://<backend>/payments/webhooks/paypal` for BILLING.SUBSCRIPTION.* and PAYMENT.SALE.COMPLETED; paste the Webhook ID into PAYPAL_WEBHOOK_ID.',
+      'developer.paypal.com → My Apps & Credentials → your app → Webhooks → add `https://<backend>/payments/webhooks/paypal` for BILLING.SUBSCRIPTION.*, PAYMENT.SALE.COMPLETED, PAYMENT.SALE.REFUNDED, PAYMENT.SALE.REVERSED and CUSTOMER.DISPUTE.CREATED; paste the Webhook ID into PAYPAL_WEBHOOK_ID.',
   },
   create: (ctx: ProviderRuntimeContext) => new PaypalPaymentsAdapter(ctx.fetch),
 };
