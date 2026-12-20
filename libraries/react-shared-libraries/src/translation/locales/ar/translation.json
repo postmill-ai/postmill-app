@@ -7911,6 +7911,7 @@
   "designer_copy_promotion": "نص ترويجي",
   "designer_copy_type": "نوع النص",
   "designer_couldnt_read_layer": "تعذّرت قراءة بكسلات تلك الطبقة",
+  "designer_layer_save_failed": "تعذّر حفظ تلك الطبقة. قد تكون محذوفة أو مقفلة أو مجمدة.",
   "designer_create_clipping_mask": "إنشاء قناع قص",
   "designer_creating_drafts_ellipsis": "جارٍ إنشاء المسودات...",
   "designer_curves_editor": "محرر المنحنيات",

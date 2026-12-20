@@ -7670,6 +7670,7 @@
   "designer_copy_promotion": "Texto promocional",
   "designer_copy_type": "Tipo de texto",
   "designer_couldnt_read_layer": "Não foi possível ler os pixels dessa camada",
+  "designer_layer_save_failed": "Não foi possível salvar essa camada. Ela pode estar ausente, bloqueada ou congelada.",
   "designer_create_clipping_mask": "Criar máscara de recorte",
   "designer_creating_drafts_ellipsis": "Criando rascunhos...",
   "designer_curves_editor": "Editor de curvas",

@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "홍보 문구",
   "designer_copy_type": "카피 유형",
   "designer_couldnt_read_layer": "해당 레이어의 픽셀을 읽을 수 없습니다",
+  "designer_layer_save_failed": "해당 레이어를 저장할 수 없습니다. 레이어가 없거나 잠겨 있거나 고정되어 있을 수 있습니다.",
   "designer_create_clipping_mask": "클리핑 마스크 만들기",
   "designer_creating_drafts_ellipsis": "초안 생성 중...",
   "designer_curves_editor": "곡선 편집기",

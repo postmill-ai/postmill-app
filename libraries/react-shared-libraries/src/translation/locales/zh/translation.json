@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "推广文案",
   "designer_copy_type": "文案类型",
   "designer_couldnt_read_layer": "无法读取该图层的像素",
+  "designer_layer_save_failed": "无法保存该图层。它可能已被删除、锁定或冻结。",
   "designer_create_clipping_mask": "创建剪贴蒙版",
   "designer_creating_drafts_ellipsis": "创建草稿中...",
   "designer_curves_editor": "曲线编辑器",

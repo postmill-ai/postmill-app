@@ -101,6 +101,8 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
   const lastPoint = useRef<{ x: number; y: number } | null>(null);
   /** Layer being painted into for the current stroke. */
   const activeRasterId = useRef<string | null>(null);
+  /** Output/page the stroke started on — the commit must land there even after a switch. */
+  const paintTarget = useRef<{ outputIndex: number; pageIndex: number } | null>(null);
   /** Flattened pixels beneath the active layer, snapshotted once per stroke. */
   const backdrop = useRef<HTMLCanvasElement | null>(null);
   /** Clone Stamp anchor, set with Alt-click. */
@@ -357,6 +359,11 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const target = resolveRasterTarget(toolId);
       if (!target) return;
       activeRasterId.current = target.id;
+      const strokeState = store.getState();
+      paintTarget.current = {
+        outputIndex: strokeState.currentOutput,
+        pageIndex: strokeState.currentPage,
+      };
       const canvas = ensureBuffer(target);
       backdrop.current = snapshotBackdrop(target.id);
 
@@ -486,11 +493,14 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
   /** Flush the painted buffer to storage so it survives reload and export. */
   const endPaint = useCallback(async () => {
+    const target = paintTarget.current;
     if (!painting.current || !activeRasterId.current) {
       painting.current = false;
+      paintTarget.current = null;
       return;
     }
     painting.current = false;
+    paintTarget.current = null;
     lastPoint.current = null;
     cloneStrokeStart.current = null;
     const id = activeRasterId.current;
@@ -500,42 +510,62 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
     const result = await commitBuffer(id, fetchFn);
     if (result) {
+      const state = store.getState();
+      const outputIndex = target?.outputIndex ?? state.currentOutput;
+      const pageIndex = target?.pageIndex ?? state.currentPage;
+      const targetRef = { outputIndex, pageIndex };
+      const refuse = () => {
+        reconcileBuffersWithDoc(state.doc);
+        toaster.show(
+          t(
+            'designer_layer_save_failed',
+            "Couldn't save that layer. It may be missing, locked, or frozen."
+          ),
+          'warning'
+        );
+      };
       const owner = maskOwnerId.current;
       if (owner) {
-        const state = store.getState();
-        const output = state.doc.outputs[state.currentOutput] as unknown as VideoOutput;
+        const output = state.doc.outputs[outputIndex] as unknown as VideoOutput | undefined;
         const ownerTrack = state.doc.mode === 'video'
-          ? output.tracks.find((track) => track.clips.some((clip) => clip.id === owner))
+          ? output?.tracks?.find((track) => track.clips.some((clip) => clip.id === owner))
           : undefined;
         const accepted = ownerTrack
-          ? state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
+          ? state.updateClipSilent(outputIndex, ownerTrack.id, owner, {
               maskSrc: result.src,
               maskFileId: result.fileId,
               maskEnabled: true,
             })
-          : state.updateElement(owner, {
-              maskSrc: result.src,
-              maskFileId: result.fileId,
-              maskEnabled: true,
-            });
+          : state.updateElementsSilent(
+              [owner],
+              {
+                maskSrc: result.src,
+                maskFileId: result.fileId,
+                maskEnabled: true,
+              },
+              targetRef
+            );
         if (accepted) state.pushHistory();
-        else reconcileBuffersWithDoc(state.doc);
+        else refuse();
         return;
       }
       const trackId = rasterClipTrack.current;
-      const state = store.getState();
       const accepted = trackId
-        ? state.updateClipSilent(state.currentOutput, trackId, id, {
+        ? state.updateClipSilent(outputIndex, trackId, id, {
             src: result.src,
             fileId: result.fileId,
           })
-        : state.updateElement(id, { src: result.src, fileId: result.fileId });
+        : state.updateElementsSilent(
+            [id],
+            { src: result.src, fileId: result.fileId },
+            targetRef
+          );
       // Only a landed write earns an undo entry; a target removed or locked
       // mid-stroke refuses the commit and must not record a local history step.
       if (accepted) state.pushHistory();
-      else reconcileBuffersWithDoc(state.doc);
+      else refuse();
     }
-  }, [fetchFn, store]);
+  }, [fetchFn, store, toaster, t]);
 
   // ── Selection tools ──────────────────────────────────────────────────────
 

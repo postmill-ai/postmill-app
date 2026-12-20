@@ -7787,6 +7787,7 @@
   "designer_copy_promotion": "Рекламный текст",
   "designer_copy_type": "Тип текста",
   "designer_couldnt_read_layer": "Не удалось прочитать пиксели этого слоя",
+  "designer_layer_save_failed": "Не удалось сохранить этот слой. Возможно, он отсутствует, заблокирован или заморожен.",
   "designer_create_clipping_mask": "Создать обтравочную маску",
   "designer_creating_drafts_ellipsis": "Создание черновиков...",
   "designer_curves_editor": "Редактор кривых",

@@ -7665,6 +7665,7 @@
   "designer_copy_promotion": "Promotional copy",
   "designer_copy_type": "Copy type",
   "designer_couldnt_read_layer": "Couldn't read that layer's pixels",
+  "designer_layer_save_failed": "Couldn't save that layer. It may be missing, locked, or frozen.",
   "designer_create_clipping_mask": "Create Clipping Mask",
   "designer_creating_drafts_ellipsis": "Creating drafts...",
   "designer_curves_editor": "Curves editor",

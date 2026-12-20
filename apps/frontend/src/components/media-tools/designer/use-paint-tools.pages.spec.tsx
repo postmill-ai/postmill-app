@@ -1,11 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDesignerStore, type DesignerOutput } from './designer.store';
+import { createDesignerStore, type DesignerOutput, type VideoOutput } from './designer.store';
 import { usePaintTools } from './use-paint-tools';
 
 const stampMock = vi.hoisted(() => vi.fn());
 const commitMock = vi.hoisted(() => vi.fn());
 const reconcileMock = vi.hoisted(() => vi.fn());
+const toasterShowMock = vi.hoisted(() => vi.fn());
 const context = {} as CanvasRenderingContext2D;
 const canvas = { getContext: () => context } as unknown as HTMLCanvasElement;
 
@@ -28,7 +29,7 @@ vi.mock('./paint-engine', async (importOriginal) => {
 });
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toasterShowMock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -48,6 +49,7 @@ describe('usePaintTools active-page painting', () => {
     stampMock.mockClear();
     commitMock.mockReset();
     reconcileMock.mockReset();
+    toasterShowMock.mockClear();
   });
 
   it('continues a raster stroke on a later page', () => {
@@ -133,6 +135,10 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
 
   it('skips history and reconciles buffers when a mask paint flush is refused', async () => {
@@ -168,6 +174,10 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
 
   it('skips history and reconciles buffers when a paint target is peer-deleted mid-upload', async () => {
@@ -203,6 +213,10 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(store.getState().doc.outputs[0].children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
 
   it('skips history and reconciles buffers when a mask owner is peer-deleted mid-upload', async () => {
@@ -239,5 +253,151 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(store.getState().doc.outputs[0].children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      "Couldn't save that layer. It may be missing, locked, or frozen.",
+      'warning'
+    );
   });
+
+  it('saves a paint stroke on the page it was painted on after a page switch', async () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({
+      id: 'paint-2', type: 'raster', x: 10, y: 20, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().setSelectedIds(['paint-2']);
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const commit = deferred<{ src: string; fileId: string } | null>();
+    commitMock.mockReturnValueOnce(commit.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.endPaint();
+    });
+
+    act(() => store.getState().setCurrentPage(0));
+    const historyBefore = store.getState().history.length;
+
+    await act(async () => {
+      commit.resolve({ src: '/painted.png', fileId: 'painted-file' });
+      await pending;
+    });
+
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      id: 'paint-2',
+      src: '/painted.png',
+      fileId: 'painted-file',
+    });
+    expect(store.getState().currentPage).toBe(0);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
+  it('saves a paint stroke on the clip it was painted on after an output switch', async () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'raster');
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((candidate) => candidate.type === 'raster')!;
+    store.getState().addClip(0, track.id, {
+      id: 'paint-clip', startMs: 0, endMs: 4000,
+      x: 0, y: 0, width: 100, height: 100, opacity: 1,
+    });
+    store.getState().setPlayhead(1000);
+    const { result } = renderHook(() => usePaintTools({
+      store,
+      output: store.getState().doc.outputs[0] as DesignerOutput,
+      stageRef: { current: null },
+      fetchFn: vi.fn(),
+    }));
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const commit = deferred<{ src: string; fileId: string } | null>();
+    commitMock.mockReturnValueOnce(commit.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.endPaint();
+    });
+
+    act(() => {
+      expect(store.getState().addOutput(
+        { formatId: 'custom', name: 'Format 2', width: 400, height: 400 },
+        { linkContent: false }
+      )).toBe(true);
+    });
+    const historyBefore = store.getState().history.length;
+    const switchedClip = (store.getState().doc.outputs[1] as VideoOutput).tracks
+      .flatMap((candidate) => candidate.clips)[0];
+
+    await act(async () => {
+      commit.resolve({ src: '/painted.png', fileId: 'painted-file' });
+      await pending;
+    });
+
+    const painted = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .flatMap((candidate) => candidate.clips)
+      .find((clip) => clip.id === 'paint-clip')!;
+    expect(painted).toMatchObject({ src: '/painted.png', fileId: 'painted-file' });
+    expect(switchedClip.src).toBeUndefined();
+    expect(store.getState().currentOutput).toBe(1);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
+  it('saves a mask stroke on its clip after an output switch', async () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'image');
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((candidate) => candidate.type === 'image')!;
+    store.getState().addClip(0, track.id, {
+      id: 'mask-clip', startMs: 0, endMs: 4000,
+      x: 0, y: 0, width: 100, height: 100, opacity: 1,
+    });
+    store.getState().setMaskTarget('mask-clip');
+    const { result } = renderHook(() => usePaintTools({
+      store,
+      output: store.getState().doc.outputs[0] as DesignerOutput,
+      stageRef: { current: null },
+      fetchFn: vi.fn(),
+    }));
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const commit = deferred<{ src: string; fileId: string } | null>();
+    commitMock.mockReturnValueOnce(commit.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.endPaint();
+    });
+
+    act(() => {
+      expect(store.getState().addOutput(
+        { formatId: 'custom', name: 'Format 2', width: 400, height: 400 },
+        { linkContent: false }
+      )).toBe(true);
+    });
+    const historyBefore = store.getState().history.length;
+
+    await act(async () => {
+      commit.resolve({ src: '/mask.png', fileId: 'mask-file' });
+      await pending;
+    });
+
+    const masked = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .flatMap((candidate) => candidate.clips)
+      .find((clip) => clip.id === 'mask-clip')!;
+    expect(masked).toMatchObject({
+      maskSrc: '/mask.png',
+      maskFileId: 'mask-file',
+      maskEnabled: true,
+    });
+    expect(store.getState().currentOutput).toBe(1);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(toasterShowMock).not.toHaveBeenCalled();
+  });
+
 });

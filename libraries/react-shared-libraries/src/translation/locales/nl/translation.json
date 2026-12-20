@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Promotietekst",
   "designer_copy_type": "Soort tekst",
   "designer_couldnt_read_layer": "Kan de pixels van die laag niet lezen",
+  "designer_layer_save_failed": "Kan die laag niet opslaan. Mogelijk ontbreekt hij, is hij vergrendeld of vastgezet.",
   "designer_create_clipping_mask": "Uitsnijdingsmasker maken",
   "designer_creating_drafts_ellipsis": "Concepten maken...",
   "designer_curves_editor": "Curveneditor",

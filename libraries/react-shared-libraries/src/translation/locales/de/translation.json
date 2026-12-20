@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Werbetext",
   "designer_copy_type": "Texttyp",
   "designer_couldnt_read_layer": "Die Pixel dieser Ebene konnten nicht gelesen werden",
+  "designer_layer_save_failed": "Die Ebene konnte nicht gespeichert werden. Sie ist möglicherweise gelöscht, gesperrt oder fixiert.",
   "designer_create_clipping_mask": "Schnittmaske erstellen",
   "designer_creating_drafts_ellipsis": "Entwürfe werden erstellt…",
   "designer_curves_editor": "Kurveneditor",

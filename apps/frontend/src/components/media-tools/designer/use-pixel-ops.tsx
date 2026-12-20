@@ -427,7 +427,15 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = activeChildren(store).find((c) => c.id === elementId);
+      const startState = store.getState();
+      const target = {
+        outputIndex: startState.currentOutput,
+        pageIndex: startState.currentPage,
+      };
+      const startOutput = startState.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+      const el = startOutput
+        ? pageChildren(startOutput, target.pageIndex).find((c) => c.id === elementId)
+        : undefined;
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -444,13 +452,26 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           return;
         }
         const state = store.getState();
-        const accepted = state.updateElement(elementId, {
-          src: result.src,
-          fileId: result.fileId,
-          qr: el.qr,
-        });
+        const accepted = state.updateElementsSilent(
+          [elementId],
+          {
+            src: result.src,
+            fileId: result.fileId,
+            qr: el.qr,
+          },
+          target
+        );
         if (accepted) state.pushHistory();
-        else reconcileBuffersWithDoc(state.doc);
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          toaster.show(
+            t(
+              'designer_layer_save_failed',
+              "Couldn't save that layer. It may be missing, locked, or frozen."
+            ),
+            'warning'
+          );
+        }
       } finally {
         if (isCurrentRun(elementId, run)) setBaking(null);
       }
@@ -495,16 +516,25 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           toaster.show(t('designer_filter_failed', "Couldn't apply that filter"), 'warning');
           return;
         }
-        const landed = store
-          .getState()
-          .updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
-            src: result.src,
-            fileId: result.fileId,
-            qr: clip.qr,
-          });
+        const state = store.getState();
+        const landed = state.updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
+          src: result.src,
+          fileId: result.fileId,
+          qr: clip.qr,
+        });
         // The stack patch and its bake share one history entry; a refused
         // write (track locked while the bake ran) adds none.
-        if (landed) store.getState().pushHistory();
+        if (landed) state.pushHistory();
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          toaster.show(
+            t(
+              'designer_layer_save_failed',
+              "Couldn't save that layer. It may be missing, locked, or frozen."
+            ),
+            'warning'
+          );
+        }
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);
       }
