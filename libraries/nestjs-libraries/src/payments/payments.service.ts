@@ -2455,11 +2455,12 @@ export class PaymentsService {
           );
           return { ok: false };
         }
-        // A mid-period cancellation can arrive as a terminal event while the
-        // live row already has a future cancelAt (e.g. PayPal cancels at the
-        // vendor immediately but the app recorded the paid-through date). Keep
-        // the paid access: record the event and let the expiry sweep tear the
-        // row down at cancelAt.
+        // Only a mid-period subscription-level cancellation (PayPal
+        // BILLING.SUBSCRIPTION.CANCELLED, marked preservePaidTime by its
+        // adapter) may defer teardown: when the live row for the same ref
+        // already has a future cancelAt, record the event and keep the paid
+        // access until the expiry sweep tears the row down at cancelAt.
+        // Refund/void/revoke/delete events from any provider tear down at once.
         const sameSubscriptionRef =
           !!dbSub &&
           !!event.providerSubscriptionRef &&
@@ -2468,6 +2469,7 @@ export class PaymentsService {
             : !!event.identifier && event.identifier === dbSub.identifier);
         const cancelAt = dbSub?.cancelAt ? new Date(dbSub.cancelAt) : null;
         if (
+          event.preservePaidTime === true &&
           dbSub &&
           isSubscriptionLive(dbSub) &&
           sameSubscriptionRef &&

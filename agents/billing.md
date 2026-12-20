@@ -665,8 +665,10 @@ super-admin branch to the billing path.
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
   `payments-expire-canceled` tears it down after `cancelAt` (Stripe/manual rows are excluded from that query).
-  A terminal `subscription.canceled` event for the same provider ref does not tear down a row that
-  already has a future `cancelAt`: it is recorded and left for that cron.
+  A PayPal mid-period `subscription.canceled` event (marked `preservePaidTime`) for the same
+  provider ref does not tear down a row that already has a future `cancelAt`: it is recorded and
+  left for that cron. Refund/void/revoke/delete cancellations from every provider still tear down
+  immediately.
   The sweep stamps `Subscription.expiryCheckedAt` on every row it visits and orders never-checked
   rows first, then oldest-checked, so a row that cannot be torn down rotates through the capped
   batch instead of blocking newer expired rows.

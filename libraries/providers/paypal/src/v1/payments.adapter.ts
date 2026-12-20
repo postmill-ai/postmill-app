@@ -81,7 +81,15 @@ interface PaypalSubscription {
       amount?: { currency_code?: string; value?: string };
       time?: string;
     };
-    cycle_executions?: Array<{ tenure_type?: string; cycles_remaining?: number; cycles_completed?: number }>;
+    cycle_executions?: Array<{
+      tenure_type?: string;
+      cycles_remaining?: number;
+      cycles_completed?: number;
+      current_cycle?: {
+        stage?: string;
+        period?: { start_time?: string; end_time?: string };
+      };
+    }>;
   };
   links?: PaypalLink[];
 }
@@ -358,6 +366,9 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     period: PaymentsPeriod;
     amountCents?: number;
     currency?: string;
+    /** Plan-list price parsed from the name when PayPal did not return billing cycles. */
+    listedAmountCents?: number;
+    listedCurrency?: string;
   } | null> {
     let name = this._planNames.get(planId);
     if (!name) {
@@ -385,9 +396,18 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     if (!m || !TIERS.includes(m[1] as PaymentsTier) || !PERIODS.includes(m[2] as PaymentsPeriod)) {
       return null;
     }
+    // Plan names created by this adapter carry the price (an older plan keeps
+    // its grandfathered price in the name), which lets the paid-period
+    // fallback compare the last charge with the live (possibly revised) plan.
+    const priced = /^Postmill \w+ (?:MONTHLY|YEARLY) (\d+(?:\.\d+)?) ([A-Z]{3})/.exec(name);
+    const listedAmountCents = priced ? Math.round(Number(priced[1]) * 100) : undefined;
     return {
       tier: m[1] as PaymentsTier,
       period: m[2] as PaymentsPeriod,
+      ...(listedAmountCents !== undefined && Number.isFinite(listedAmountCents)
+        ? { listedAmountCents }
+        : {}),
+      ...(priced ? { listedCurrency: priced[2].toLowerCase() } : {}),
       ...this._planPricing.get(planId),
     };
   }
@@ -747,18 +767,70 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
   }
 
   /**
-   * Paid-through date for a subscription. While ACTIVE, `next_billing_time` is
-   * authoritative; PayPal omits it once a subscription is CANCELLED, so fall
-   * back to the last successful payment plus one plan period (the time the
-   * customer already paid for).
+   * End of the current paid cycle as PayPal reports it. This is the period the
+   * customer actually paid for, so it stays correct after an approved plan
+   * revision (the live `plan_id` flips to the revised plan immediately while
+   * the current cycle is still the old, already-paid one).
    */
-  private _paidThroughAt(sub: PaypalSubscription, period: PaymentsPeriod): Date | null {
+  private _cyclePeriodEnd(sub: PaypalSubscription): Date | null {
+    let latest: Date | null = null;
+    for (const cycle of sub.billing_info?.cycle_executions ?? []) {
+      const end = parsePaypalDate(cycle.current_cycle?.period?.end_time);
+      if (end && (!latest || end.getTime() > latest.getTime())) {
+        latest = end;
+      }
+    }
+    return latest;
+  }
+
+  /**
+   * Period covered by the last successful payment when PayPal omits both
+   * `next_billing_time` and `cycle_executions`. An approved period revision
+   * switches the live `plan_id` immediately while the current cycle is still
+   * paid under the previous period; a last charge whose amount disagrees with
+   * the live plan's price identifies that opposite period (`MONTHLY`↔`YEARLY`).
+   */
+  private _paidPeriodForFallback(
+    sub: PaypalSubscription,
+    plan: { period: PaymentsPeriod; amountCents?: number; currency?: string; listedAmountCents?: number; listedCurrency?: string },
+  ): PaymentsPeriod {
+    const amount = sub.billing_info?.last_payment?.amount;
+    const value = Number(amount?.value);
+    const expectedCents = plan.amountCents ?? plan.listedAmountCents;
+    const expectedCurrency = plan.currency ?? plan.listedCurrency;
+    if (!Number.isFinite(value) || value <= 0 || !expectedCents) {
+      return plan.period;
+    }
+    if (amount?.currency_code && expectedCurrency && amount.currency_code.toLowerCase() !== expectedCurrency) {
+      return plan.period;
+    }
+    const paidCents = Math.round(value * 100);
+    if (Math.abs(paidCents - expectedCents) > Math.max(1, Math.round(expectedCents * 0.05))) {
+      return plan.period === 'YEARLY' ? 'MONTHLY' : 'YEARLY';
+    }
+    return plan.period;
+  }
+
+  /**
+   * Paid-through date for a subscription. While ACTIVE, `next_billing_time` is
+   * authoritative; PayPal omits it once a subscription is CANCELLED, so prefer
+   * the current cycle's reported period end and fall back to the last
+   * successful payment plus the period that payment covered.
+   */
+  private _paidThroughAt(
+    sub: PaypalSubscription,
+    plan: { period: PaymentsPeriod; amountCents?: number; currency?: string; listedAmountCents?: number; listedCurrency?: string },
+  ): Date | null {
     const next = parsePaypalDate(sub.billing_info?.next_billing_time);
     if (next) {
       return next;
     }
+    const cycleEnd = this._cyclePeriodEnd(sub);
+    if (cycleEnd) {
+      return cycleEnd;
+    }
     const last = parsePaypalDate(sub.billing_info?.last_payment?.time);
-    return last ? addBillingPeriod(last, period) : null;
+    return last ? addBillingPeriod(last, this._paidPeriodForFallback(sub, plan)) : null;
   }
 
   private async _resolvePaidThroughAt(sub: PaypalSubscription): Promise<Date | null> {
@@ -766,11 +838,16 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     if (next) {
       return next;
     }
-    if (!parsePaypalDate(sub.billing_info?.last_payment?.time)) {
+    const cycleEnd = this._cyclePeriodEnd(sub);
+    if (cycleEnd) {
+      return cycleEnd;
+    }
+    const last = parsePaypalDate(sub.billing_info?.last_payment?.time);
+    if (!last) {
       return null;
     }
     const plan = await this._planTier(sub.plan_id);
-    return plan ? this._paidThroughAt(sub, plan.period) : null;
+    return plan ? this._paidThroughAt(sub, plan) : null;
   }
 
   private async _toState(sub: PaypalSubscription): Promise<NormalizedSubscriptionState | null> {
@@ -781,7 +858,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     const identifier = sub.custom_id?.split('|')[1] || sub.id;
     const status = this._toStatus(sub.status);
     const cancelAt =
-      sub.status === 'CANCELLED' ? this._paidThroughAt(sub, plan.period) : null;
+      sub.status === 'CANCELLED' ? this._paidThroughAt(sub, plan) : null;
     const isTrialing = !!sub.billing_info?.cycle_executions?.some(
       (c) => c.tenure_type === 'TRIAL' && (c.cycles_remaining ?? 0) > 0,
     );
@@ -869,12 +946,16 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         // is the last successful payment plus one plan period.
         const until = await this._resolvePaidThroughAt(sub);
         if (!until || until.getTime() <= Date.now()) {
-          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
+          return [
+            { type: 'subscription.canceled', ...this._cancelRefs(sub), preservePaidTime: true },
+          ];
         }
         // Access runs to the paid-through date; the expiry cron ends it.
         const state = await this._toState(sub);
         if (!state) {
-          return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
+          return [
+            { type: 'subscription.canceled', ...this._cancelRefs(sub), preservePaidTime: true },
+          ];
         }
         return [
           {

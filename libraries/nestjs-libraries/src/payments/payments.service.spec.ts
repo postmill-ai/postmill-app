@@ -1247,6 +1247,7 @@ describe('applyEvent — subscription transitions', () => {
         customerRef: 'I-A',
         providerSubscriptionRef: 'I-A',
         identifier: 'A',
+        preservePaidTime: true,
       })
     ).toEqual({ ok: true });
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
@@ -1263,6 +1264,7 @@ describe('applyEvent — subscription transitions', () => {
           customerRef: 'I-A',
           providerSubscriptionRef: 'I-A',
           identifier: 'A',
+          preservePaidTime: true,
         },
       ],
     });
@@ -1295,6 +1297,7 @@ describe('applyEvent — subscription transitions', () => {
         customerRef: 'I-A',
         providerSubscriptionRef: 'I-A',
         identifier: 'A',
+        preservePaidTime: true,
       })
     ).toEqual({ ok: true });
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
@@ -1321,8 +1324,55 @@ describe('applyEvent — subscription transitions', () => {
       customerRef: 'I-A',
       providerSubscriptionRef: 'I-A',
       identifier: 'A',
+      preservePaidTime: true,
     });
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-A', 'paypal');
+  });
+
+  it('a Google voided/revoked cancellation tears down a row with a future cancelAt immediately', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const cap = fakeCapability({ name: 'google' });
+    const { service, capability, subscriptionService, audit } = build(cap, {
+      paymentId: 'tok_1',
+      paymentProvider: 'google',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      providerSubscriptionRef: 'tok_1',
+      identifier: 'tok_1',
+      cancelAt: new Date(Date.now() + 7 * DAY),
+      deletedAt: null,
+    });
+
+    await service.applyEvent('google', {
+      type: 'subscription.canceled',
+      customerRef: 'tok_1',
+      providerSubscriptionRef: 'tok_1',
+    });
+    expect(capability.cancelAddons).toHaveBeenCalledWith('tok_1');
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('tok_1', 'google');
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ metadata: { status: 'deleted' } }));
+  });
+
+  it('a Stripe terminal deletion tears down a row with a future cancelAt immediately', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const { service, capability, subscriptionService, audit } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'A',
+      cancelAt: new Date(Date.now() + 7 * DAY),
+      deletedAt: null,
+    });
+
+    await service.applyEvent('stripe', {
+      type: 'subscription.canceled',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_1',
+    });
+    expect(capability.cancelAddons).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ metadata: { status: 'deleted' } }));
   });
 
   it('a base deletion cancels the org’s add-ons before tearing the row down (the adapter skips terminal ones)', async () => {
