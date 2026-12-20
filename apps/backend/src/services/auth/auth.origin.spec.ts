@@ -1,5 +1,5 @@
-import { ForbiddenException } from '@nestjs/common';
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { ForbiddenException, Logger } from '@nestjs/common';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { Request } from 'express';
 
 import { assertTrustedAuthOrigin } from './auth.origin';
@@ -13,9 +13,11 @@ describe('assertTrustedAuthOrigin', () => {
   beforeEach(() => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     delete process.env.MAIN_URL;
+    vi.spyOn(Logger, 'warn').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     process.env = { ...ORIGINAL_ENV };
   });
 
@@ -137,5 +139,36 @@ describe('assertTrustedAuthOrigin', () => {
     expect(() =>
       assertTrustedAuthOrigin(request({ origin: 'https://app.example.com' }))
     ).toThrow(ForbiddenException);
+  });
+
+  it('logs the rejected origin next to the expected origins', () => {
+    process.env.MAIN_URL = 'https://main.example.com';
+    expect(() =>
+      assertTrustedAuthOrigin(
+        request({
+          origin: 'https://attacker.example',
+          'content-type': 'application/x-www-form-urlencoded',
+        })
+      )
+    ).toThrow(ForbiddenException);
+
+    const warn = vi.mocked(Logger.warn);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = warn.mock.calls[0].join(' ');
+    expect(line).toContain('https://attacker.example');
+    expect(line).toContain('https://app.example.com');
+    expect(line).toContain('https://main.example.com');
+  });
+
+  it('logs a rejected Referer origin next to the expected origins', () => {
+    expect(() =>
+      assertTrustedAuthOrigin(
+        request({ referer: 'https://attacker.example/attack.html' })
+      )
+    ).toThrow(ForbiddenException);
+
+    const line = vi.mocked(Logger.warn).mock.calls[0].join(' ');
+    expect(line).toContain('https://attacker.example');
+    expect(line).toContain('https://app.example.com');
   });
 });

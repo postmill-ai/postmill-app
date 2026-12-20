@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import clsx from 'clsx';
 import {
   useUppyUploader,
@@ -15,7 +15,12 @@ import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload
 
 export type { UploadedFile };
 
-export const FileUploader: FC<{
+export interface FileUploaderHandle {
+  /** Open the hidden file picker, so another control can drive this uploader. */
+  open: () => void;
+}
+
+export const FileUploader = forwardRef<FileUploaderHandle, {
   folderId: string | null;
   /**
    * Full path of `folderId`, used by the post-unmount notice to name where the
@@ -30,8 +35,7 @@ export const FileUploader: FC<{
    */
   onUploadComplete: (files: UploadedFile[], failures?: UploadFailure[]) => void;
   variant?: 'default' | 'header';
-  label?: string;
-}> = ({ folderId, folderName, folderHref, onUploadComplete, variant = 'default', label }) => {
+}>(function FileUploader({ folderId, folderName, folderHref, onUploadComplete, variant = 'default' }, ref) {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
@@ -62,6 +66,10 @@ export const FileUploader: FC<{
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),
   });
+
+  useImperativeHandle(ref, () => ({
+    open: () => uploaderRef.current?.click(),
+  }), []);
 
   const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -95,7 +103,7 @@ export const FileUploader: FC<{
           ) : (
             <PlusIcon size={14} />
           )}
-          <span className={loading ? 'invisible' : ''}>{label ?? t('upload', 'Upload')}</span>
+          <span className={loading ? 'invisible' : ''}>{t('upload', 'Upload')}</span>
         </button>
         <input
           ref={uploaderRef}
@@ -122,4 +130,4 @@ export const FileUploader: FC<{
       </div>
     </div>
   );
-};
+});

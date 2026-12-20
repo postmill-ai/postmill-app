@@ -34,7 +34,7 @@ interface ChargeLookupCache {
   invoices: Map<string, Promise<Stripe.Invoice | null>>;
   invoiceOwnership: Map<string, Promise<boolean>>;
   invoiceObjectOwnership: WeakMap<object, Promise<boolean>>;
-  subscriptions: Map<string, Promise<boolean>>;
+  subscriptions: Map<string, Promise<Stripe.Subscription | null>>;
   invoicePayments: Map<string, Promise<any[]>>;
 }
 
@@ -141,11 +141,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       event.type === 'invoice.payment_succeeded' ||
       event.type === 'invoice.payment_failed' ||
       event.type === 'invoice.upcoming';
+    const isChargeOwnershipEvent =
+      event.type === 'charge.refunded' || event.type === 'charge.dispute.created';
 
     // Maybe it comes from another app on the same Stripe account — ignore and
-    // don't even ledger it. Invoice objects carry no metadata, so their cases
-    // below load the subscription and apply the same ownership check.
-    if (metadata.service !== SERVICE_TAG && !isInvoiceEvent) {
+    // don't even ledger it. Invoice and charge-lifecycle objects carry no
+    // guaranteed service metadata, so their cases below resolve ownership
+    // through the subscription/payment intent instead.
+    if (metadata.service !== SERVICE_TAG && !isInvoiceEvent && !isChargeOwnershipEvent) {
       return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
     }
 
@@ -249,6 +252,69 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
           providerSubscriptionRef: sub.id,
           isAddon: !!sub.metadata?.addon,
+        });
+        break;
+      }
+      case 'charge.refunded': {
+        const charge = event.data.object as Stripe.Charge;
+        const lookup = createChargeLookupCache();
+        if (!(await this._chargeIsOwned(charge, true, lookup))) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
+        const customerRef = this._chargeCustomerId(charge);
+        if (!customerRef) {
+          break;
+        }
+        const target = await this._chargeSubscriptionInfo(charge, lookup, true);
+        events.push({
+          type: 'payment.refunded',
+          customerRef,
+          ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          ...(target.providerSubscriptionRef
+            ? { providerSubscriptionRef: target.providerSubscriptionRef }
+            : {}),
+          isAddon: target.isAddon,
+          amountCents: charge.amount_refunded,
+          currency: charge.currency,
+          fullRefund: charge.refunded === true,
+        });
+        break;
+      }
+      case 'charge.dispute.created': {
+        const dispute = event.data.object as Stripe.Dispute;
+        let charge: Stripe.Charge | null = null;
+        try {
+          charge =
+            typeof dispute.charge === 'string'
+              ? await this.stripe.charges.retrieve(dispute.charge)
+              : (dispute.charge as Stripe.Charge | null);
+        } catch (err) {
+          if (this._isStripeNotFound(err)) {
+            return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+          }
+          throw err;
+        }
+        const lookup = createChargeLookupCache();
+        if (!charge || !(await this._chargeIsOwned(charge, true, lookup))) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
+        const customerRef = this._chargeCustomerId(charge);
+        if (!customerRef) {
+          break;
+        }
+        const target = await this._chargeSubscriptionInfo(charge, lookup, true);
+        events.push({
+          type: 'payment.disputed',
+          customerRef,
+          ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          ...(target.providerSubscriptionRef
+            ? { providerSubscriptionRef: target.providerSubscriptionRef }
+            : {}),
+          isAddon: target.isAddon,
+          ...(dispute.id ? { providerDisputeRef: dispute.id } : {}),
+          amountCents: dispute.amount,
+          currency: dispute.currency,
+          ...(dispute.reason ? { reason: dispute.reason } : {}),
         });
         break;
       }
@@ -957,6 +1023,40 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return { canceled: cancelled.some(Boolean) };
   }
 
+  async cancelSubscription(
+    customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult> {
+    let sub: Stripe.Subscription;
+    try {
+      sub = await this.stripe.subscriptions.retrieve(providerSubscriptionRef);
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    const owner = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+    // Only cancel a Postmill-owned subscription belonging to this customer that
+    // can still bill — never a foreign app's subscription or a terminal row.
+    if (
+      sub.metadata?.service !== SERVICE_TAG ||
+      (owner && owner !== customerRef) ||
+      !this._isCancelable(sub)
+    ) {
+      return { canceled: false };
+    }
+    try {
+      await this.stripe.subscriptions.cancel(providerSubscriptionRef);
+      return { canceled: true };
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+  }
+
   private _isStripeNotFound(err: unknown): boolean {
     const error = err as { statusCode?: number; code?: string };
     return error?.statusCode === 404 || error?.code === 'resource_missing';
@@ -1084,24 +1184,53 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       // stable whether the retry sees it incomplete or already canceled.
       await this.stripe.subscriptions.cancel(existing.id);
     } else if (existing) {
+      const currentQuantity = existing.items.data[0]?.quantity ?? 1;
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        // Charge an increase immediately so added capacity is paid up front.
+        // A reduction takes effect without proration: no credit is issued for
+        // the unused time, so packs cannot be raised, consumed and lowered for
+        // a prorated refund on the next invoice (KAN-2795).
+        ...(quantity > currentQuantity
+          ? { proration_behavior: 'always_invoice' as const }
+          : quantity < currentQuantity
+            ? { proration_behavior: 'none' as const }
+            : {}),
       });
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    await this.stripe.subscriptions.create(
+    // A checkout-created base subscription carries the saved card on the
+    // subscription, not necessarily as the customer's default. Inherit it so
+    // the add-on's first invoice can be charged immediately.
+    const basePaymentMethodRef = base?.default_payment_method;
+    const defaultPaymentMethod =
+      typeof basePaymentMethodRef === 'string'
+        ? basePaymentMethodRef
+        : basePaymentMethodRef?.id;
+    const created = await this.stripe.subscriptions.create(
       {
         customer: customerRef,
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
       },
       {
         idempotencyKey: await this._addonCreateIdempotencyKey(customerRef, addon.type),
       },
     );
+    // `allow_incomplete` can return a created incomplete subscription instead
+    // of throwing when the first invoice cannot be paid. Without this check the
+    // endpoint would answer ok while listAddonQuantities grants no capacity.
+    if (created?.status !== 'active') {
+      throw new Error(
+        `Add-on subscription ${created?.id ?? addon.type} was created with status ${
+          created?.status ?? 'unknown'
+        }; expected active`
+      );
+    }
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
@@ -1141,7 +1270,22 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return quantities;
   }
 
+  async listPastDueAddonTypes(customerRef: string): Promise<string[]> {
+    const addons = (await this._listSubscriptions(customerRef, { status: 'past_due' })).filter(
+      (s) => s.status === 'past_due' && s.metadata?.addon,
+    );
+    return [...new Set(addons.map((s) => s.metadata!.addon as string))];
+  }
+
   // ---------------------------------------------------------------- charges
+
+  private _chargeCustomerId(charge: Stripe.Charge): string | undefined {
+    const customer = charge.customer;
+    if (!customer) {
+      return undefined;
+    }
+    return typeof customer === 'string' ? customer : customer.id;
+  }
 
   /**
    * `Charge.invoice` was removed in API 2025-03-31.basil, and a subscription's
@@ -1157,6 +1301,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     propagateTransient = false,
     cache: ChargeLookupCache = createChargeLookupCache(),
   ): Promise<boolean> {
+    if (charge.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
     const invoice = await this._resolveInvoice(
       (charge as any).invoice,
       cache,
@@ -1303,14 +1450,75 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (typeof ref === 'object') {
       return ref.metadata?.service === SERVICE_TAG;
     }
-    return cached(cache.subscriptions, ref as string, async () => {
+    const subscription = await this._resolveSubscription(
+      ref as string,
+      cache,
+      propagateTransient,
+    );
+    return subscription?.metadata?.service === SERVICE_TAG;
+  }
+
+  private _resolveSubscription(
+    ref: string,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<Stripe.Subscription | null> {
+    return cached(cache.subscriptions, ref, async () => {
       try {
-        const subscription = await this.stripe.subscriptions.retrieve(ref as string);
-        return subscription.metadata?.service === SERVICE_TAG;
+        return await this.stripe.subscriptions.retrieve(ref);
       } catch (err) {
-        return this._ownershipLookupFallback(err, false, propagateTransient);
+        return this._ownershipLookupFallback(err, null, propagateTransient);
       }
     });
+  }
+
+  /**
+   * Resolve the vendor subscription a charge paid for and whether it is an
+   * add-on. Refunds/disputes must only revoke the live base subscription: a
+   * charge can belong to a cancelled duplicate checkout, an add-on invoice, or
+   * a subscription the customer has since replaced (`Charge.invoice` is absent
+   * in current API versions, so the invoice is resolved through the payment
+   * intent when needed).
+   */
+  private async _chargeSubscriptionInfo(
+    charge: Stripe.Charge,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<{ providerSubscriptionRef?: string; isAddon: boolean }> {
+    const directInvoice = await this._resolveInvoice(
+      (charge as any).invoice,
+      cache,
+      propagateTransient,
+    );
+    const paymentIntentId = this._chargePaymentIntentId(charge);
+    const invoice =
+      directInvoice ??
+      (paymentIntentId
+        ? await this._invoiceForPaymentIntent(paymentIntentId, cache, propagateTransient)
+        : null);
+    if (!invoice) {
+      return { isAddon: false };
+    }
+    const details = (invoice as any).parent?.subscription_details;
+    const ref = details?.subscription ?? (invoice as any).subscription;
+    if (!ref) {
+      return { isAddon: false };
+    }
+    if (typeof ref === 'object') {
+      const subscription = ref as Stripe.Subscription;
+      const id = typeof subscription.id === 'string' ? subscription.id : undefined;
+      if (!id) {
+        return { isAddon: false };
+      }
+      const metadata = subscription.metadata ?? details?.metadata;
+      return { providerSubscriptionRef: id, isAddon: !!metadata?.addon };
+    }
+    if (typeof ref !== 'string') {
+      return { isAddon: false };
+    }
+    const subscription = await this._resolveSubscription(ref, cache, propagateTransient);
+    const metadata = subscription?.metadata ?? details?.metadata;
+    return { providerSubscriptionRef: ref, isAddon: !!metadata?.addon };
   }
 
   private _listInvoicePayments(
@@ -1614,7 +1822,7 @@ export const stripePaymentsModule: ProviderModule<any, any> = {
     platformConnect: 'env',
     docsUrl: 'https://docs.stripe.com/billing/subscriptions/overview',
     webhookInstructions:
-      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created/updated/deleted/trial_will_end and invoice.upcoming/payment_succeeded/payment_failed; paste the signing secret into STRIPE_SIGNING_KEY. Set Billing → Subscriptions and emails → Upcoming renewal events to 7 days.',
+      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created, customer.subscription.updated, customer.subscription.deleted, customer.subscription.trial_will_end, invoice.upcoming, invoice.payment_succeeded, invoice.payment_failed, charge.refunded, and charge.dispute.created; paste the signing secret into STRIPE_SIGNING_KEY. Set Billing → Subscriptions and emails → Upcoming renewal events to 7 days.',
   },
   create: () => new StripePaymentsAdapter(),
 };

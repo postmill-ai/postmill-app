@@ -75,6 +75,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AUTH_TOKEN_PURPOSE: {
     PASSWORD_RESET: 'password_reset',
     ACTIVATION: 'activation',
+    EMAIL_VERIFICATION: 'email_verification',
   },
 }));
 
@@ -4180,6 +4181,139 @@ describe('AuthService (backend)', () => {
       expect(result).toMatchObject({ userId: undefined, emailRequired: true });
       expect(result.token).not.toBe('token-1');
       expect(result.token?.split('.')).toHaveLength(3);
+    });
+  });
+
+  describe('email verification (re-verification flow)', () => {
+    const preUpgradeLocal = {
+      id: 'user-1',
+      email: 'jane@acme.com',
+      providerName: Provider.LOCAL,
+      activated: true,
+      emailVerified: false,
+    };
+
+    it('lets a pre-upgrade activated LOCAL user become verified through the emailed link', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      const originalSign = authCheckerMock.signPurposeJWT.getMockImplementation();
+      const originalVerify = authCheckerMock.verifyJWT.getMockImplementation();
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.signPurposeJWT.mockImplementation((purpose, payload, expiresIn) =>
+        RealAuthService.signPurposeJWT(purpose as never, payload, expiresIn)
+      );
+      authCheckerMock.verifyJWT.mockImplementation((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      try {
+        usersService.getUserById.mockResolvedValue(preUpgradeLocal);
+
+        await expect(
+          service.requestEmailVerification(preUpgradeLocal)
+        ).resolves.toEqual({ sent: true });
+        expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+          'email_verification',
+          { id: 'user-1', email: 'jane@acme.com' },
+          '24h'
+        );
+        expect(notificationService.sendEmail).toHaveBeenCalledWith(
+          'jane@acme.com',
+          'Verify your email address',
+          expect.stringContaining('/auth/verify-email/')
+        );
+
+        const html = notificationService.sendEmail.mock.calls.at(-1)![2] as string;
+        const token = html.match(/\/auth\/verify-email\/([^"]+)/)?.[1];
+        expect(token).toBeTruthy();
+
+        await expect(service.verifyEmail(token!)).resolves.toBe(true);
+        expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+      } finally {
+        if (originalSign) {
+          authCheckerMock.signPurposeJWT.mockImplementation(originalSign);
+        } else {
+          authCheckerMock.signPurposeJWT.mockReset();
+        }
+        if (originalVerify) {
+          authCheckerMock.verifyJWT.mockImplementation(originalVerify);
+        } else {
+          authCheckerMock.verifyJWT.mockReset();
+        }
+      }
+    });
+
+    it('does not re-send for an already verified account', async () => {
+      await expect(
+        service.requestEmailVerification({ ...preUpgradeLocal, emailVerified: true })
+      ).resolves.toEqual({ sent: false, alreadyVerified: true });
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('refuses placeholder addresses and disabled email delivery', async () => {
+      await expect(
+        service.requestEmailVerification({
+          ...preUpgradeLocal,
+          email: 'wallet_abc123',
+        })
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      notificationService.hasEmailProvider.mockReturnValue(false);
+      await expect(
+        service.requestEmailVerification(preUpgradeLocal)
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('rejects malformed, wrong-purpose, wrong-address and placeholder links', async () => {
+      authCheckerMock.verifyJWT.mockImplementation(() => {
+        throw new Error('bad signature');
+      });
+      await expect(service.verifyEmail('garbage')).resolves.toBe(false);
+
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        email: 'jane@acme.com',
+        purpose: 'activation',
+      });
+      await expect(service.verifyEmail('token')).resolves.toBe(false);
+
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        email: 'jane@acme.com',
+        purpose: 'email_verification',
+      });
+      usersService.getUserById.mockResolvedValue({
+        ...preUpgradeLocal,
+        email: 'other@acme.com',
+      });
+      await expect(service.verifyEmail('token')).resolves.toBe(false);
+
+      usersService.getUserById.mockResolvedValue({
+        ...preUpgradeLocal,
+        email: 'wallet_abc123',
+      });
+      await expect(service.verifyEmail('token')).resolves.toBe(false);
+
+      usersService.getUserById.mockResolvedValue(null);
+      await expect(service.verifyEmail('token')).resolves.toBe(false);
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
+    it('is idempotent once the address is already verified', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        email: 'JANE@acme.com',
+        purpose: 'email_verification',
+      });
+      usersService.getUserById.mockResolvedValue({
+        ...preUpgradeLocal,
+        emailVerified: true,
+      });
+
+      await expect(service.verifyEmail('token')).resolves.toBe(true);
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
     });
   });
 });

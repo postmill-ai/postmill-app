@@ -11,7 +11,7 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import { FileUploader, type FileUploaderHandle, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
 import type { UploadFailure } from '@postmill-ai/frontend/components/files/new.uploader';
 import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
@@ -224,6 +224,7 @@ export const FileManager: FC<{
   const mediaDirectory = useMediaDirectory();
   const { openFile: openFileInDesigner, pendingFileId: designerPendingFileId } = useOpenFileInDesigner();
   const [page, setPage] = useState(0);
+  const uploaderRef = useRef<FileUploaderHandle>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch] = useDebounce(search, 300);
   // Only a host without `urlSync` keeps the open folder in state; with it, the
@@ -246,6 +247,11 @@ export const FileManager: FC<{
     folderId: string | null;
   } | null>(null);
   const [highlightedFileId, setHighlightedFileId] = useState<string | null>(null);
+  // The revealed file's server pin is kept in the listing while the user stays
+  // on the same view, so a revalidation can't drop a file that sorts onto a
+  // later page. Any sort/filter/search/page/folder change clears it.
+  const [pinnedHighlightId, setPinnedHighlightId] = useState<string | null>(null);
+  const [consumedHighlightParam, setConsumedHighlightParam] = useState<string | null>(null);
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
@@ -284,12 +290,17 @@ export const FileManager: FC<{
   const setSearchAndReset = useCallback((value: string) => {
     setSearch(value);
     setPage(0);
+    setPinnedHighlightId(null);
   }, []);
 
   const setFilterTypeAndReset = useCallback((value: string) => {
+    // Clicking the already-active type tab is a no-op: keep the view (and the
+    // highlighted file's pin) exactly as it was.
+    if (value === filterType) return;
     setFilterType(value);
     setPage(0);
-  }, []);
+    setPinnedHighlightId(null);
+  }, [filterType]);
 
   // Reordering the whole result set invalidates the page you were on — page 3
   // of "newest first" holds nothing in common with page 3 of "name A–Z".
@@ -297,7 +308,15 @@ export const FileManager: FC<{
     setSortField(field);
     setSortOrder(order);
     setPage(0);
+    setPinnedHighlightId(null);
   }, []);
+
+  const goToPage = useCallback((nextPage: number) => {
+    // Clicking the active page number must not drop the highlighted file's pin.
+    if (nextPage === page) return;
+    setPage(nextPage);
+    setPinnedHighlightId(null);
+  }, [page]);
 
   const { data: foldersData, mutate: mutateFolders } = useSWR(
     'files-folders',
@@ -371,6 +390,7 @@ export const FileManager: FC<{
     setSelectedFiles([]);
     setDetailsFile(null);
     setPage(0);
+    setPinnedHighlightId(null);
   }
 
   useEffect(() => {
@@ -407,13 +427,21 @@ export const FileManager: FC<{
     );
   }, [urlSync, foldersData, urlSegments, queryFolderId, router]);
 
-  // The listing asks the server to pin the highlighted artifact onto page 1.
-  // Once the by-ids lookup resolves, the target id survives the canonical
-  // folder navigation (which drops the query) until the reveal completes.
+  // Only the /files page owns the address bar; a picker host must ignore the
+  // parameter (and a bare `?highlight=` from a job without a file is not a link).
+  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
+  const pendingHighlightParam =
+    highlightParam && highlightParam !== consumedHighlightParam ? highlightParam : null;
+
+  // The listing asks the server to pin the highlighted artifact onto page 1
+  // until the user leaves this view (changes sort, filter, search, page or
+  // folder). Keeping the pin after the reveal prevents a revalidation from
+  // dropping a file that sorts onto a later page. The resolved target survives
+  // the canonical folder navigation (which drops the query) until the reveal
+  // completes; a same-folder deep link keeps the query, so the resolved
+  // parameter is consumed explicitly.
   const highlightId =
-    highlightTarget?.id ??
-    highlightedFileId ??
-    (urlSync ? searchParams?.get('highlight') || null : null);
+    highlightTarget?.id ?? pendingHighlightParam ?? pinnedHighlightId;
 
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
@@ -447,6 +475,8 @@ export const FileManager: FC<{
     );
     if (file && (file.folderId ?? null) === highlightTarget.folderId) {
       setHighlightTarget(null);
+      if (highlightParam) setConsumedHighlightParam(highlightParam);
+      setPinnedHighlightId(file.id);
       setSelectedFiles(prev =>
         prev.some((item) => item.id === file.id) ? prev : [...prev, file]
       );
@@ -575,10 +605,6 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
-
-  // Only the /files page owns the address bar; a picker host must ignore the
-  // parameter (and a bare `?highlight=` from a job without a file is not a link).
-  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
 
   // Resolve the id through the existing org-scoped lookup — a foreign, deleted
   // or unknown id simply returns nothing and leaves the library at its root.
@@ -825,6 +851,7 @@ export const FileManager: FC<{
       setSortField('createdAt');
       setSortOrder('desc');
       setPage(0);
+      setPinnedHighlightId(null);
       handleFolderSelect(folderId);
       setUploadNotice(null);
     },
@@ -885,6 +912,7 @@ export const FileManager: FC<{
     setFilterTypeAndReset(lockedType || '');
     setFilterTag('');
     setPage(0);
+    setPinnedHighlightId(null);
   }, [lockedType, setFilterTypeAndReset, setSearchAndReset]);
 
   // ── Context menus (right-click on desktop, long-press on touch) ──────────
@@ -1143,6 +1171,7 @@ export const FileManager: FC<{
             action={
               canCreateMedia ? (
                 <FileUploader
+                  ref={uploaderRef}
                   folderId={selectedFolderId}
                   folderName={selectedFolderName}
                   folderHref={selectedFolderHref}
@@ -1163,7 +1192,7 @@ export const FileManager: FC<{
           >
             <span
               aria-hidden="true"
-              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-(--positive)/15 text-(--positive)"
             >
               <CheckmarkIcon className="h-[10px] w-[10px]" />
             </span>
@@ -1380,14 +1409,9 @@ export const FileManager: FC<{
                   {t('clear_filters', 'Clear filters')}
                 </EmptyStateAction>
               ) : standalone && canCreateMedia ? (
-                <FileUploader
-                  folderId={selectedFolderId}
-                  folderName={selectedFolderName}
-                  folderHref={selectedFolderHref}
-                  onUploadComplete={handleUploadComplete}
-                  variant="header"
-                  label={t('upload_your_first_file', 'Upload your first file')}
-                />
+                <EmptyStateAction onClick={() => uploaderRef.current?.open()}>
+                  {t('upload_your_first_file', 'Upload your first file')}
+                </EmptyStateAction>
               ) : undefined}
             />
           ) : viewMode === 'grid' ? (
@@ -1450,7 +1474,7 @@ export const FileManager: FC<{
           <div className="flex items-center justify-center gap-[8px] mt-[15px]">
             <button
               disabled={page === 0}
-              onClick={() => setPage(p => Math.max(0, p - 1))}
+              onClick={() => goToPage(Math.max(0, page - 1))}
               className={clsx('p-[8px] rounded-[6px] border border-newColColor transition-all',
                 page === 0 ? 'opacity-30 cursor-not-allowed' : 'hover:bg-boxHover text-textColor')}
             >
@@ -1470,7 +1494,7 @@ export const FileManager: FC<{
               return (
                 <button
                   key={pageNum}
-                  onClick={() => setPage(pageNum)}
+                  onClick={() => goToPage(pageNum)}
                   className={clsx('w-[36px] h-[36px] rounded-[6px] text-[13px] font-medium transition-all',
                     page === pageNum
                       ? 'bg-[#2B5CD3] text-textColor'
@@ -1482,7 +1506,7 @@ export const FileManager: FC<{
             })}
             <button
               disabled={page >= pages - 1}
-              onClick={() => setPage(p => Math.min(pages - 1, p + 1))}
+              onClick={() => goToPage(Math.min(pages - 1, page + 1))}
               className={clsx('p-[8px] rounded-[6px] border border-newColColor transition-all',
                 page >= pages - 1 ? 'opacity-30 cursor-not-allowed' : 'hover:bg-boxHover text-textColor')}
             >

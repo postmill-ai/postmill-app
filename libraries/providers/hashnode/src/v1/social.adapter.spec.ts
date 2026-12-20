@@ -128,7 +128,32 @@ describe('HashnodeProvider.createComment', () => {
     expect(result.platformCommentId).toBe('comment-1');
   });
 
-  it('rejects GraphQL errors instead of returning an empty-id DTO', async () => {
+  it('rejects GraphQL errors with null mutation data as a definite BadBody rejection', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: { addComment: null },
+        errors: [{ message: 'Comment content is required' }],
+      }),
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect((error as TestBadBodyError).status).toBe(400);
+    expect(error.message).toContain('Hashnode rejected the comment');
+    expect(error.message).toContain('Comment content is required');
+  });
+
+  it('rejects GraphQL errors without data as a definite BadBody rejection', async () => {
     const provider = new HashnodeProvider();
     (provider as any).fetch = vi.fn(async () => ({
       ok: true,
@@ -145,9 +170,11 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect((error as TestBadBodyError).status).toBe(400);
+    expect(error.message).toContain('Hashnode rejected the comment');
     expect(error.message).toContain('Comment content is required');
-    expect(error.message).toContain('Check the post on Hashnode before trying again');
   });
 
   it('rejects a missing comment id with check-before-retrying guidance', async () => {
@@ -564,7 +591,29 @@ describe('HashnodeProvider reply and root comments', () => {
     expect(result.createdAt).toBe('2026-12-12T09:00:00.000Z');
   });
 
-  it('rejects GraphQL errors on addReply instead of returning an empty-id DTO', async () => {
+  it('rejects GraphQL errors on addReply with null mutation data as a definite BadBody rejection', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: { addReply: null },
+        errors: [{ message: 'Comment not found' }],
+      }),
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect((error as TestBadBodyError).status).toBe(400);
+    expect(error.message).toContain('Hashnode rejected the reply');
+    expect(error.message).toContain('Comment not found');
+  });
+
+  it('rejects GraphQL errors on addReply without data as a definite BadBody rejection', async () => {
     const provider = new HashnodeProvider();
     (provider as any).fetch = vi.fn(async () => ({
       ok: true,
@@ -578,9 +627,11 @@ describe('HashnodeProvider reply and root comments', () => {
       .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect((error as TestBadBodyError).status).toBe(400);
+    expect(error.message).toContain('Hashnode rejected the reply');
     expect(error.message).toContain('Comment not found');
-    expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
 
   it('rejects a missing reply id with check-before-retrying guidance', async () => {

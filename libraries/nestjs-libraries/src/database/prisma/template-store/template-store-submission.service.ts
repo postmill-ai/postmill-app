@@ -20,6 +20,7 @@ import {
 } from './template-store.constants';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { redactSecrets } from '@postmill-ai/provider-kernel';
 import { FileService, isStorageObjectAlreadyAbsent } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DesignExportService } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
@@ -297,7 +298,7 @@ export class TemplateStoreSubmissionService {
 
   private notifyFailed(submission: any, code: string, detail?: string, status = 'failed') {
     const fallback = detail
-      ? `The submission could not be completed: ${escapeNotificationHtml(detail)}`
+      ? `The submission could not be completed: ${escapeNotificationHtml(redactSecrets(detail))}`
       : 'The submission could not be completed. Reopen Sell Design to start a new attempt.';
     const message = (this.destinationUnbound(submission) ? LEGACY_UNBOUND_FAILURE_COPY[code] : undefined)
       || FAILURE_COPY[code]

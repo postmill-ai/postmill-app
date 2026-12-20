@@ -299,7 +299,7 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     const posts = [publishedPost()];
     await service.enrichPostsWithLatestStats('org-1', posts);
 
-    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', expect.any(Number));
+    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', 30);
     expect(posts[0].lastViews).toBe(200);
     expect(posts[0].lastLikes).toBe(30);
     checkSpy.mockRestore();
@@ -446,6 +446,175 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     // The second post should still get enriched
     expect(posts[1].lastViews).toBe(50);
     checkSpy.mockRestore();
+  });
+});
+
+describe('PostsService analytics cache and failure backoff (KAN-2784)', () => {
+  let store: Map<string, string>;
+  let postAnalytics: ReturnType<typeof vi.fn>;
+  let service: PostsService;
+
+  const buildService = (
+    postAnalyticsImpl: (...args: any[]) => Promise<any>
+  ) => {
+    postAnalytics = vi.fn(postAnalyticsImpl);
+    const postRepository = {
+      getPostById: vi.fn(async (_postId: string, _orgId: string) => ({
+        id: _postId,
+        releaseId: `release-${_postId}`,
+        parentPostId: null,
+        integration: {
+          id: 'int-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'youtube',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'external-1',
+          token: 'token',
+          tokenExpiration: null,
+        },
+      })),
+    };
+    const analyticsRepository = {
+      getLatestPostSnapshots: vi.fn().mockResolvedValue([]),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics,
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    service = new PostsService(
+      postRepository as any,
+      analyticsRepository as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+  };
+
+  const calendarPost = (id: string) => ({
+    id,
+    state: 'PUBLISHED',
+    releaseId: `release-${id}`,
+    lastViews: null,
+    lastLikes: null,
+    lastComments: null,
+    integration: { providerIdentifier: 'youtube' },
+  });
+
+  const liveRows = [
+    { label: 'Views', data: [{ total: '200', date: '2026-06-09' }] },
+    { label: 'Likes', data: [{ total: '30', date: '2026-06-09' }] },
+  ];
+
+  beforeEach(() => {
+    store = new Map();
+    (ioRedis.get as any).mockImplementation(async (key: string) =>
+      store.get(key) ?? null
+    );
+    (ioRedis.set as any).mockImplementation(
+      async (key: string, value: string) => {
+        store.set(key, value);
+        return 'OK';
+      }
+    );
+    (ioRedis.del as any).mockImplementation(async (key: string) =>
+      store.delete(key) ? 1 : 0
+    );
+  });
+
+  afterEach(() => {
+    (ioRedis.get as any).mockReset();
+    (ioRedis.set as any).mockReset();
+    (ioRedis.del as any).mockReset();
+  });
+
+  it('makes one provider call per post across two calendar loads', async () => {
+    buildService(async () => liveRows);
+    const first = [calendarPost('post-1'), calendarPost('post-2')];
+    const second = [calendarPost('post-1'), calendarPost('post-2')];
+
+    await service.enrichPostsWithLatestStats('org-1', first);
+    await service.enrichPostsWithLatestStats('org-1', second);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(first.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(second.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    expect(store.get('integration:org-1:post-2:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    for (const key of store.keys()) {
+      expect(key).not.toMatch(/\d{10,}/);
+    }
+  });
+
+  it('caches an empty provider result so calendar reloads do not re-call it', async () => {
+    buildService(async () => []);
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration:org-1:post-1:30')).toBe('[]');
+  });
+
+  it('does not retry a provider error until the failure marker expires', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(
+      store.get('integration-failed:org-1:post-1:30')
+    ).toBe('1');
+    expect(store.has('integration:org-1:post-1:30')).toBe(false);
+    const failureSet = (ioRedis.set as any).mock.calls.find(
+      ([key]: [string]) => key === 'integration-failed:org-1:post-1:30'
+    );
+    expect(failureSet?.[2]).toBe('EX');
+    expect(failureSet?.[3]).toBeGreaterThan(0);
+    expect(failureSet?.[3]).toBeLessThanOrEqual(600);
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+
+    // Simulate the short failure marker expiring.
+    store.delete('integration-failed:org-1:post-1:30');
+    postAnalytics.mockResolvedValueOnce(liveRows);
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual(liveRows);
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(store.has('integration-failed:org-1:post-1:30')).toBe(false);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+  });
+
+  it('does not retry a failing calendar fallback across loads', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration-failed:org-1:post-1:30')).toBe('1');
   });
 });
 
@@ -890,6 +1059,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getGroupCreationMethods: vi.fn().mockResolvedValue([]),
     deletePost: vi.fn().mockResolvedValue({ count: 0, post: null, posts: [] }),
+    deletePostsForGroups: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
     deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 0, ids: [] }),
     getPostRootsByGroup: vi.fn(),
     getCampaignDrafts: vi.fn().mockResolvedValue([]),
@@ -2081,6 +2251,171 @@ describe('1.2 — changePostStatus approval gate', () => {
   });
 });
 
+describe('KAN-2821 — re-queueing old posts bumps publishDate past the aged-out sweep', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const makeRealRepository = async (rows: any[]) => {
+    const { PostsRepository: RealPostsRepository } = await vi.importActual<
+      typeof import('./posts.repository')
+    >('./posts.repository');
+    const matchesWhere = (row: any, where: any): boolean => {
+      if (!where) return true;
+      if (typeof where.state === 'string' && row.state !== where.state) {
+        return false;
+      }
+      if (where.state?.in && !where.state.in.includes(row.state)) return false;
+      if (where.deletedAt === null && row.deletedAt != null) return false;
+      if (where.integrationId?.not === null && row.integrationId == null) {
+        return false;
+      }
+      if (where.pausedAt === null && row.pausedAt != null) return false;
+      if (
+        where.organization?.pausedAt === null &&
+        row.organization?.pausedAt != null
+      ) {
+        return false;
+      }
+      if ('parentPostId' in where) {
+        if (where.parentPostId === null) {
+          if (row.parentPostId != null) return false;
+        } else if (where.parentPostId?.not === null) {
+          if (row.parentPostId == null) return false;
+        }
+      }
+      if (typeof where.id === 'string' && row.id !== where.id) return false;
+      if (where.id?.in && !where.id.in.includes(row.id)) return false;
+      if (where.publishDate?.lt) {
+        if (
+          !row.publishDate ||
+          row.publishDate.getTime() >= where.publishDate.lt.getTime()
+        ) {
+          return false;
+        }
+      }
+      if (where.group?.in && !where.group.in.includes(row.group)) return false;
+      return true;
+    };
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of rows) {
+        if (!matchesWhere(row, args.where)) continue;
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    });
+    const findMany = vi.fn(async (args: any) =>
+      rows.filter((row) => matchesWhere(row, args.where))
+    );
+    const repository = Object.create(
+      RealPostsRepository.prototype
+    ) as InstanceType<typeof RealPostsRepository>;
+    (repository as any)._post = { model: { post: { updateMany, findMany } } };
+    return repository;
+  };
+
+  const makeRow = (over: any = {}) => ({
+    id: 'p1',
+    organizationId: 'org-1',
+    state: 'ERROR',
+    publishDate: new Date('2026-12-15T12:00:00.000Z'),
+    deletedAt: null,
+    integrationId: 'int-1',
+    pausedAt: null,
+    organization: { pausedAt: null },
+    parentPostId: null,
+    delay: 0,
+    group: 'g1',
+    updatedAt: new Date('2026-12-15T12:00:00.000Z'),
+    integration: { id: 'int-1', providerIdentifier: 'x', providerVersion: 'v1' },
+    ...over,
+  });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    'bumps a >2-day-old %s post and flagAgedOutQueueAsError does not match it',
+    async (sourceState) => {
+      const row = makeRow({ state: sourceState });
+      const repository = await makeRealRepository([row]);
+      const { service, postRepository } = makePostsService({
+        postRepository: {
+          getPostById: vi.fn(async () => ({ ...row })),
+          changePostStatus: vi.fn(
+            repository.changePostStatus.bind(repository)
+          ),
+          flagAgedOutQueueAsError: vi.fn(
+            repository.flagAgedOutQueueAsError.bind(repository)
+          ),
+        },
+      });
+      const startWorkflow = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+      expect(row.state).toBe('QUEUE');
+      expect(row.publishDate.toISOString()).toBe('2026-12-20T12:01:00.000Z');
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1',
+        new Date('2026-12-20T12:01:00.000Z')
+      );
+      expect(startWorkflow).toHaveBeenCalledWith(
+        'x',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        'v1'
+      );
+
+      await expect(
+        postRepository.flagAgedOutQueueAsError()
+      ).resolves.toBe(0);
+      expect(row.state).toBe('QUEUE');
+      expect(row.error).toBeUndefined();
+    }
+  );
+
+  it('keeps a future publishDate unchanged when re-queueing', async () => {
+    const future = new Date('2027-01-01T12:00:00.000Z');
+    const row = makeRow({ publishDate: future });
+    const repository = await makeRealRepository([row]);
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn(async () => ({ ...row })),
+        changePostStatus: vi.fn(
+          repository.changePostStatus.bind(repository)
+        ),
+      },
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+    expect(row.publishDate).toBe(future);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'p1',
+      'QUEUE',
+      'org-1'
+    );
+  });
+});
+
 describe('approveDraft campaign membership gate', () => {
   it('rejects approving a detached draft without updating approval status', async () => {
     const { service, postRepository, auditService } = makePostsService();
@@ -2181,6 +2516,43 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
     expect(validateSpy).not.toHaveBeenCalled();
     expect(postRepository.changePostStatus).not.toHaveBeenCalled();
   });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    're-queues a past-dated %s post without running the draft scheduling gate',
+    async (state) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostById.mockResolvedValue(
+        futurePost({
+          state,
+          publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+        })
+      );
+      const validateSpy = vi
+        .spyOn(service, 'validatePosts')
+        .mockRejectedValue(new Error('draft validation must not run'));
+      const startSpy = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+      expect(validateSpy).not.toHaveBeenCalled();
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1',
+        expect.any(Date)
+      );
+      expect(startSpy).toHaveBeenCalledWith(
+        'youtube',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        undefined
+      );
+    }
+  );
 
   it('rejects a draft whose provider validation fails, with the provider error', async () => {
     const { service, postRepository } = makePostsService();
@@ -4698,6 +5070,17 @@ describe('imported post mutation guards', () => {
 });
 
 describe('PostsService.deletePostsForChannel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
   it('deletes ordinary groups and deliberately preserves imported snapshots', async () => {
     const { service, integrationService, postRepository } = makePostsService({
       integrationService: {
@@ -4715,10 +5098,9 @@ describe('PostsService.deletePostsForChannel', () => {
           { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
           { group: 'ordinary-2', creationMethod: CreationMethod.WEB },
         ]),
-        deletePost: vi.fn().mockResolvedValue({
-          count: 1,
-          post: null,
-          posts: [],
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 2,
+          posts: [{ id: 'parent-1' }, { id: 'parent-2' }],
         }),
       },
     });
@@ -4738,17 +5120,23 @@ describe('PostsService.deletePostsForChannel', () => {
     );
     expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
     expect(deletePostSpy).not.toHaveBeenCalled();
-    expect(postRepository.deletePost.mock.calls).toEqual([
-      ['org-1', 'ordinary-1'],
-      ['org-1', 'ordinary-2'],
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      ['ordinary-1', 'ordinary-2']
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'parent-1' } },
+      { name: 'post/cancel', data: { postId: 'parent-2' } },
     ]);
   });
 
-  it('batches the creation-method guard into one query for large channels', async () => {
-    const groups = Array.from({ length: 50 }, (_, index) => ({
+  it('soft-deletes 1,000 posts with bounded queries and one batched cancel send', async () => {
+    const groups = Array.from({ length: 1_000 }, (_, index) => ({
       group: `group-${index}`,
     }));
-    const { service, postRepository } = makePostsService({
+    const parents = groups.map((_, index) => ({ id: `post-${index}` }));
+    const { service, integrationService, postRepository } = makePostsService({
       integrationService: {
         getPostsForChannel: vi.fn().mockResolvedValue(groups),
       },
@@ -4759,10 +5147,9 @@ describe('PostsService.deletePostsForChannel', () => {
             creationMethod: CreationMethod.WEB,
           }))
         ),
-        deletePost: vi.fn().mockResolvedValue({
-          count: 1,
-          post: null,
-          posts: [],
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1_000,
+          posts: parents,
         }),
       },
     });
@@ -4771,9 +5158,22 @@ describe('PostsService.deletePostsForChannel', () => {
       service.deletePostsForChannel('org-1', 'channel-1')
     ).resolves.toBeUndefined();
 
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledTimes(1);
     expect(postRepository.getGroupCreationMethods).toHaveBeenCalledTimes(1);
     expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
-    expect(postRepository.deletePost).toHaveBeenCalledTimes(50);
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      groups.map(({ group }) => group)
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith(
+      parents.map(({ id }) => ({
+        name: 'post/cancel',
+        data: { postId: id },
+      }))
+    );
   });
 
   it('returns without querying posts when the channel has no groups', async () => {
@@ -4792,31 +5192,45 @@ describe('PostsService.deletePostsForChannel', () => {
       'channel-1'
     );
     expect(postRepository.getGroupCreationMethods).not.toHaveBeenCalled();
-    expect(postRepository.deletePost).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 
-  it('attempts every eligible group and surfaces cleanup failures', async () => {
+  it('does nothing when every group is an imported snapshot', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'imported-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
+        ]),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('surfaces cleanup failures so the channel delete is blocked', async () => {
     const { service, postRepository } = makePostsService({
       integrationService: {
         getPostsForChannel: vi
           .fn()
-          .mockResolvedValue([
-            { group: 'fails' },
-            { group: 'succeeds' },
-            { group: 'misses' },
-          ]),
+          .mockResolvedValue([{ group: 'fails' }, { group: 'other' }]),
       },
       postRepository: {
         getGroupCreationMethods: vi.fn().mockResolvedValue([
           { group: 'fails', creationMethod: CreationMethod.WEB },
-          { group: 'succeeds', creationMethod: CreationMethod.WEB },
-          { group: 'misses', creationMethod: CreationMethod.WEB },
+          { group: 'other', creationMethod: CreationMethod.WEB },
         ]),
-        deletePost: vi
+        deletePostsForGroups: vi
           .fn()
-          .mockRejectedValueOnce(new Error('database unavailable'))
-          .mockResolvedValueOnce({ count: 1, post: null, posts: [] })
-          .mockResolvedValueOnce({ count: 0, post: null, posts: [] }),
+          .mockRejectedValue(new Error('database unavailable')),
       },
     });
     const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
@@ -4825,9 +5239,88 @@ describe('PostsService.deletePostsForChannel', () => {
       service.deletePostsForChannel('org-1', 'channel-1')
     ).rejects.toMatchObject({ status: 500 });
 
-    expect(postRepository.deletePost).toHaveBeenCalledTimes(3);
-    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it('treats a zero-row soft-delete as a cleanup failure', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'misses' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'misses', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi
+          .fn()
+          .mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('logs a warning but completes when the batched cancel send fails', async () => {
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+    vi.mocked(inngest.send).mockRejectedValue(new Error('Inngest down'));
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to send post/cancel events for 1 post')
+    );
+    warnSpy.mockRestore();
+  });
+
+  it('skips the batched cancel send when Inngest is disabled', async () => {
+    vi.mocked(isInngestEnabled).mockReturnValue(false);
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 });
 
@@ -5121,6 +5614,63 @@ describe('PostsService.preflightCheck structured findings', () => {
   });
 });
 
+describe('PostsService.getMissingContent — refresh retry bound', () => {
+  it('refreshes once and returns empty when the provider keeps throwing RefreshTokenError', async () => {
+    const post = {
+      id: 'post-1',
+      releaseId: 'missing',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+    const missing = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        missing,
+        refreshWait: false,
+      }),
+    };
+    const refresh = vi
+      .fn()
+      .mockResolvedValueOnce({ accessToken: 'fresh' })
+      .mockRejectedValue(new Error('refresh loop'));
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      { disconnectChannel: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.getMissingContent('org-1', 'post-1')
+    ).resolves.toEqual([]);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('PostsService.checkPostAnalytics VPN egress', () => {
   it('runs the token refresh and post analytics fetch on the channel dispatcher', async () => {
     const vpnDispatcher = { id: 'vpn-dispatcher-1' };
@@ -5192,7 +5742,7 @@ describe('PostsService.checkPostAnalytics VPN egress', () => {
       egress
     );
 
-    await service.checkPostAnalytics('org-1', 'post-1', Date.now(), true);
+    await service.checkPostAnalytics('org-1', 'post-1', 30, true);
 
     expect(refreshSeenDispatcher).toBe(vpnDispatcher);
     expect(analyticsSeenDispatcher).toBe(vpnDispatcher);
@@ -5333,7 +5883,19 @@ describe('PostsService.checkPostAnalytics — refresh retry bound', () => {
 
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(postAnalytics).toHaveBeenCalledTimes(2);
-    expect(ioRedis.set).not.toHaveBeenCalled();
+    // No analytics cache entry is written; the KAN-2784 failure marker is.
+    expect(ioRedis.set).not.toHaveBeenCalledWith(
+      'integration:org-1:post-1:30',
+      expect.anything(),
+      'EX',
+      expect.anything()
+    );
+    expect(ioRedis.set).toHaveBeenCalledWith(
+      'integration-failed:org-1:post-1:30',
+      '1',
+      'EX',
+      expect.any(Number)
+    );
   });
 });
 

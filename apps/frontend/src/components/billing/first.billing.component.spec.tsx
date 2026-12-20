@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { SWRConfig } from 'swr';
+import { isPaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { FirstBillingComponent } from './first.billing.component';
 
 const mocks = vi.hoisted(() => ({
@@ -16,16 +18,31 @@ const mocks = vi.hoisted(() => ({
     publicKey: '',
     displayName: 'PayPal',
   },
-  swr: {
-    key: null as unknown,
-    result: {
-      data: undefined as
-        | { client_secret?: string; auto_apply_coupon?: boolean }
-        | undefined,
-      isLoading: false,
-    },
-  },
 }));
+
+const renderComponent = () =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <FirstBillingComponent />
+    </SWRConfig>
+  );
+
+// Mirrors the app-wide SWRConfig from layout.context.tsx (errorRetryCount: 3)
+// with a short retry interval so retry-policy specs stay fast.
+const renderWithAppRetryPolicy = () =>
+  render(
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        dedupingInterval: 0,
+        errorRetryCount: 3,
+        errorRetryInterval: 1,
+        shouldRetryOnError: (error) => !isPaymentRequiredError(error),
+      }}
+    >
+      <FirstBillingComponent />
+    </SWRConfig>
+  );
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => ({ get: () => null }),
@@ -68,12 +85,6 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));
 vi.mock('react-use-cookie', () => ({ default: () => ['', vi.fn()] }));
-vi.mock('swr', () => ({
-  default: (key: unknown) => {
-    mocks.swr.key = key;
-    return mocks.swr.result;
-  },
-}));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: () => null }));
 vi.mock('@stripe/stripe-js', () => ({
@@ -83,7 +94,7 @@ vi.mock('@postmill-ai/frontend/components/ui/logo-text.component', () => ({
   LogoTextComponent: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/organization.selector', () => ({
-  OrganizationSelector: () => null,
+  OrganizationSelector: () => <div data-testid="organization-selector" />,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/language.component', () => ({
   LanguageComponent: () => null,
@@ -96,7 +107,7 @@ vi.mock('@postmill-ai/frontend/components/notifications/notification.component',
   default: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/logout.component', () => ({
-  LogoutComponent: () => null,
+  LogoutComponent: () => <button type="button">Logout from Postmill</button>,
 }));
 vi.mock('@postmill-ai/frontend/components/developer/developer.icon.component', () => ({
   DeveloperIconComponent: () => null,
@@ -106,6 +117,7 @@ vi.mock('@postmill-ai/frontend/components/billing/faq.component', () => ({
 }));
 
 beforeEach(() => {
+  localStorage.clear();
   mocks.fetch.mockReset();
   mocks.permissions.isLoaded = false;
   mocks.permissions.isResolved = false;
@@ -117,13 +129,11 @@ beforeEach(() => {
   mocks.payments.checkoutMode = 'hosted';
   mocks.payments.publicKey = '';
   mocks.payments.displayName = 'PayPal';
-  mocks.swr.key = null;
-  mocks.swr.result = { data: undefined, isLoading: false };
 });
 
 describe('FirstBillingComponent period toggle', () => {
   it('gives the selected period the focus surface and leaves only the unselected pill transparent', () => {
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     const monthly = screen.getByRole('button', { name: 'Monthly' });
     const yearly = screen.getByRole('button', { name: /^Yearly/ });
@@ -142,6 +152,43 @@ describe('FirstBillingComponent period toggle', () => {
   });
 });
 
+describe('FirstBillingComponent gate controls and signup handoff', () => {
+  it('keeps the organization switcher, leave-organization access and logout reachable from the gate', () => {
+    renderComponent();
+
+    expect(screen.getByTestId('organization-selector')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Logout from Postmill' })).toBeTruthy();
+  });
+
+  it('preselects the signup plan handoff and clears it after reading', async () => {
+    localStorage.setItem(
+      'signup_plan',
+      JSON.stringify({ plan: 'TEAM', period: 'YEARLY' }),
+    );
+    mocks.payments.provider = 'stripe';
+    mocks.payments.checkoutMode = 'embedded';
+    mocks.payments.publicKey = 'pk_test';
+    mocks.permissions.isResolved = true;
+    mocks.permissions.hasPermission.mockReturnValue(true);
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ client_secret: 'cs_test' }),
+    });
+
+    renderComponent();
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
+    const [path, init] = mocks.fetch.mock.calls[0];
+    expect(path).toBe('/billing/embedded');
+    expect(JSON.parse(init.body)).toMatchObject({
+      billing: 'TEAM',
+      period: 'YEARLY',
+    });
+    expect(localStorage.getItem('signup_plan')).toBeNull();
+  });
+});
+
 describe('FirstBillingComponent billing permissions', () => {
   it('shows a manager-required notice instead of a blank checkout pane for members without billing:manage', () => {
     mocks.permissions.isResolved = true;
@@ -149,7 +196,7 @@ describe('FirstBillingComponent billing permissions', () => {
       (resource: string, action: string) => !(resource === 'billing' && action === 'manage')
     );
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(
       screen.getByText('Only an owner or billing manager can subscribe')
@@ -160,7 +207,7 @@ describe('FirstBillingComponent billing permissions', () => {
       )
     ).toBeTruthy();
     expect(screen.queryByText('Complete your subscription')).toBeNull();
-    expect(mocks.swr.key).toBeNull();
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
     const monthly = screen.getByRole('button', { name: 'Monthly' }) as HTMLButtonElement;
     const yearly = screen.getByRole('button', { name: /^Yearly/ }) as HTMLButtonElement;
@@ -177,7 +224,7 @@ describe('FirstBillingComponent billing permissions', () => {
     mocks.payments.publicKey = 'pk_test';
     mocks.permissions.isError = true;
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(screen.getByText("We couldn't verify your access")).toBeTruthy();
     expect(
@@ -185,7 +232,7 @@ describe('FirstBillingComponent billing permissions', () => {
         'Your permissions could not be loaded. Check your connection and try again.'
       )
     ).toBeTruthy();
-    expect(mocks.swr.key).toBeNull();
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mocks.permissions.refresh).toHaveBeenCalledTimes(1);
@@ -197,7 +244,7 @@ describe('FirstBillingComponent billing permissions', () => {
       (resource: string, action: string) => resource === 'billing' && action === 'manage'
     );
 
-    render(<FirstBillingComponent />);
+    renderComponent();
 
     expect(screen.getByText('Complete your subscription')).toBeTruthy();
     expect(
@@ -205,5 +252,92 @@ describe('FirstBillingComponent billing permissions', () => {
     ).toBeNull();
     const monthly = screen.getByRole('button', { name: 'Monthly' }) as HTMLButtonElement;
     expect(monthly.disabled).toBe(false);
+  });
+});
+
+describe('FirstBillingComponent checkout errors', () => {
+  beforeEach(() => {
+    mocks.payments.provider = 'stripe';
+    mocks.payments.checkoutMode = 'embedded';
+    mocks.payments.publicKey = 'pk_test';
+    mocks.permissions.isResolved = true;
+    mocks.permissions.hasPermission.mockReturnValue(true);
+  });
+
+  it('shows the checkout error with a retry when /billing/embedded returns 500', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: vi.fn().mockResolvedValue({ client_secret: 'cs_test' }),
+      });
+
+    renderComponent();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        screen.queryByText('We could not start the checkout. Please try again.')
+      ).toBeNull()
+    );
+  });
+
+  it('does not retry a final 403 refusal under the app retry policy', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: vi.fn().mockResolvedValue({ message: 'Forbidden' }),
+    });
+
+    renderWithAppRetryPolicy();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a 500 under the app retry policy before showing the error', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+    });
+
+    renderWithAppRetryPolicy();
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(4));
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+  });
+
+  it('treats an embedded checkout response without client_secret as a non-retryable error', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ url: 'https://example.com' }),
+    });
+
+    renderWithAppRetryPolicy();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 });

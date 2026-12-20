@@ -38,6 +38,7 @@ import { SemanticCacheService } from './governance/semantic-cache.service';
 import { ModelRouterService } from './governance/model-router.service';
 import { PROMPT_CONSTANTS } from './prompt-constants.const';
 import { truncateContent } from '@reaatech/context-window-planner';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 interface SurfaceDefaults {
   textModel: string;
@@ -54,6 +55,14 @@ interface ProviderModelEntry {
 // Bounded retry for transient spend-ledger failures. If every attempt fails,
 // the admission lease is kept as a backstop instead of being released (KAN-2426).
 const SPEND_RECORD_ATTEMPTS = 3;
+
+// Conservative output-token budget for a text call that does not specify a
+// completion limit. It prices the in-flight admission lease only; recorded
+// spend still uses the provider's actual reported usage.
+const DEFAULT_RESERVATION_OUTPUT_TOKENS = 1000;
+// A zero lease would let any number of concurrent calls share the same
+// headroom, so every token-based estimate keeps a positive floor.
+const MIN_RESERVATION_USD = 1e-6;
 
 const PROVIDER_PRICING: Record<string, { inputPer1K: number; outputPer1K: number }> = {
   openai: { inputPer1K: 0.00015, outputPer1K: 0.0006 },
@@ -1185,7 +1194,9 @@ export class AIModelProvider {
       this._withDeferredFallback(
         primaryConfig,
         async (config) => {
-          const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, {
+            reservationUsd: OPERATION_COST_USD.image,
+          });
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
@@ -1521,7 +1532,14 @@ export class AIModelProvider {
             this._withDeferredFallback(
               primaryConfig,
               async (config) => {
-                const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+                const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, {
+                  reservationUsd: await this._tokenReservationUsd(
+                    config.providerId,
+                    config.modelId,
+                    opts,
+                    0,
+                  ),
+                });
                 if (!budgetCheck.allowed) {
                   throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
                 }
@@ -1583,7 +1601,15 @@ export class AIModelProvider {
     };
 
     const generateWith = async (attempt: ResolvedConfig, opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+        reservationUsd: await this._textReservationUsd(
+          attempt.providerId,
+          attempt.modelId,
+          opts?.prompt,
+          opts?.maxOutputTokens,
+          opts?.maxTokens,
+        ),
+      });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -1613,15 +1639,28 @@ export class AIModelProvider {
 
     const streamWith = async (attempt: ResolvedConfig, opts: any) => {
       const { [DEFER_STREAM_SUCCESS]: deferSuccess = false, ...streamOpts } = opts ?? {};
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+        reservationUsd: await this._textReservationUsd(
+          attempt.providerId,
+          attempt.modelId,
+          opts?.prompt,
+          opts?.maxOutputTokens,
+          opts?.maxTokens,
+        ),
+      });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
+      const sanitizedPrompt = this._sanitizePromptToolOutputs(
+        opts?.prompt,
+        attempt.providerId,
+        attempt.modelId,
+      );
       let response: any;
       try {
         response = await (modelFor(attempt) as any).doStream({
           ...streamOpts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+          prompt: sanitizedPrompt,
         });
       } catch (err) {
         await this._budget.releaseReservation(budgetCheck.reservationId);
@@ -1634,8 +1673,9 @@ export class AIModelProvider {
       // `streamText` (CopilotKit's BuiltInAgent on /copilot/chat) reads `stream`
       // directly and never calls it, so watch the stream's own `finish` part.
       let settled = false;
-      let outcome: 'success' | 'failure' | 'released' | null = null;
+      let outcome: 'success' | 'failure' | 'released' | 'cancelled' | null = null;
       let deferredSuccessRecorded = false;
+      let forwardedText = '';
       if (deferSuccess) {
         response[STREAM_SUCCESS_CALLBACK] = () => {
           if (outcome !== 'success' || deferredSuccessRecorded) return;
@@ -1660,17 +1700,45 @@ export class AIModelProvider {
           this._recordDeferredSuccess(attempt, orgId);
         }
       };
+      // The provider still bills input and generated output when the caller
+      // stops early, even though no terminal usage part arrives. Record a
+      // conservative token estimate and settle the lease without counting the
+      // cancellation as provider success or failure (KAN-2725).
+      const settleCancelled = async () => {
+        if (settled) return;
+        settled = true;
+        outcome = 'cancelled';
+        const recorded = await this._recordUsage({
+          usage: {
+            inputTokens: this._estimatePromptTokens(sanitizedPrompt),
+            outputTokens: this._estimateTokensFromText(forwardedText),
+          },
+          span,
+          orgId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
+        // Retain the lease as a backstop when the estimated spend row could
+        // not be persisted, matching the completed-stream contract.
+        if (recorded) {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
+      };
       // A stream that errors or is cancelled never reaches a clean finish part.
       // Free the lease in that case rather than holding the cap for its TTL,
       // and count a real outage against the provider's breaker.
       const settleFailure = async (err: unknown) => {
         if (settled) return;
+        if (isCallerCancellation(err)) {
+          await settleCancelled();
+          return;
+        }
         settled = true;
         outcome = 'failure';
         await this._budget.releaseReservation(budgetCheck.reservationId);
-        if (!isCallerCancellation(err)) {
-          this._recordDeferredFailure(err, attempt, orgId);
-        }
+        this._recordDeferredFailure(err, attempt, orgId);
       };
       const releaseLease = async () => {
         if (settled) return;
@@ -1714,6 +1782,7 @@ export class AIModelProvider {
       if (sourceStream && typeof sourceStream.getReader === 'function') {
         const sourceReader = sourceStream.getReader();
         let finishUsage: any;
+        const streamPartDeltaText = (part: any) => this._streamPartDeltaText(part);
         // Hand the consumer a wrapper we control so cancellation (chat Stop,
         // client disconnect) and read errors both release the lease.
         response.stream = new ReadableStream({
@@ -1733,6 +1802,7 @@ export class AIModelProvider {
                 controller.enqueue(value);
                 return;
               }
+              forwardedText += streamPartDeltaText(value);
               if (value?.type === 'finish') {
                 finishUsage = value.usage;
                 // AI SDK v2 emits `finishReason` as a string; v3 adapters
@@ -1762,11 +1832,12 @@ export class AIModelProvider {
             }
           },
           async cancel(reason) {
-            // If the provider already reported usage, settle it; otherwise the
-            // call produced no billable result and the lease is released. A
-            // caller cancel is never a provider failure.
+            // If the provider already reported usage, settle it; otherwise
+            // record an estimate for the prompt and deltas already forwarded
+            // before settling the lease. A caller cancel is never a provider
+            // failure (KAN-2725, KAN-1920).
             if (finishUsage) await settleSuccess(finishUsage);
-            else await releaseLease();
+            else await settleCancelled();
             try {
               await sourceReader.cancel(reason);
             } catch {
@@ -2049,7 +2120,15 @@ export class AIModelProvider {
     };
 
     const invokeWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+        reservationUsd: await this._textReservationUsd(
+          attempt.providerId,
+          attempt.modelId,
+          input,
+          options?.maxTokens,
+          options?.maxOutputTokens,
+        ),
+      });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -2075,7 +2154,15 @@ export class AIModelProvider {
     };
 
     const streamWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+        reservationUsd: await this._textReservationUsd(
+          attempt.providerId,
+          attempt.modelId,
+          input,
+          options?.maxTokens,
+          options?.maxOutputTokens,
+        ),
+      });
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
@@ -2097,6 +2184,8 @@ export class AIModelProvider {
         orgId,
         attempt,
         budgetCheck.reservationId,
+        input,
+        options,
       );
     };
 
@@ -2181,7 +2270,15 @@ export class AIModelProvider {
       const result = await this._withDeferredFallback(
         config,
         async (attempt) => {
-          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+            reservationUsd: await this._textReservationUsd(
+              attempt.providerId,
+              attempt.modelId,
+              input,
+              options?.maxTokens,
+              options?.maxOutputTokens,
+            ),
+          });
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
@@ -2258,7 +2355,15 @@ export class AIModelProvider {
       this._withDeferredFallback(
         config,
         async (attempt) => {
-          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId, {
+            reservationUsd: await this._textReservationUsd(
+              attempt.providerId,
+              attempt.modelId,
+              input,
+              options?.maxTokens,
+              options?.maxOutputTokens,
+            ),
+          });
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
@@ -2280,6 +2385,8 @@ export class AIModelProvider {
             orgId,
             attempt,
             budgetCheck.reservationId,
+            input,
+            options,
           );
         },
         scope,
@@ -2303,48 +2410,85 @@ export class AIModelProvider {
     orgId: string | undefined,
     config: ResolvedConfig,
     reservationId?: string,
+    input?: any,
+    options?: any,
   ): AsyncIterable<any> {
+    const signal: AbortSignal | undefined =
+      options && typeof options === 'object' ? options.signal : undefined;
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
         let streamCompleted = false;
+        let streamErrored = false;
         let retainReservation = false;
+        let forwardedText = '';
+        const recordCancelled = async () => {
+          const recorded = await this._recordLangchainCancelledUsage(
+            input,
+            forwardedText,
+            span,
+            scope,
+            orgId,
+            config,
+            reservationId,
+          );
+          retainReservation = !recorded;
+        };
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
+            forwardedText += this._langchainChunkText(chunk);
             yield chunk;
           }
           streamCompleted = true;
-          const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
-          // Record through even when usage is missing so the lease is released.
-          const recorded = await this._recordUsage({
-            usage: usage
-              ? {
-                  inputTokens: usage.input_tokens ?? usage.inputTokens,
-                  outputTokens: usage.output_tokens ?? usage.outputTokens,
-                }
-              : undefined,
-            span,
-            orgId,
-            providerId: config.providerId,
-            modelId: config.modelId,
-            scope,
-            reservationId,
-          });
-          retainReservation = !recorded;
-          this._recordDeferredSuccess(config, orgId);
+          if (signal?.aborted) {
+            // The iterator can end cleanly after the caller's signal fired;
+            // treat that as a cancellation, never a provider success.
+            await recordCancelled();
+          } else {
+            const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
+            // Record through even when usage is missing so the lease is released.
+            const recorded = await this._recordUsage({
+              usage: usage
+                ? {
+                    inputTokens: usage.input_tokens ?? usage.inputTokens,
+                    outputTokens: usage.output_tokens ?? usage.outputTokens,
+                  }
+                : undefined,
+              span,
+              orgId,
+              providerId: config.providerId,
+              modelId: config.modelId,
+              scope,
+              reservationId,
+            });
+            retainReservation = !recorded;
+            this._recordDeferredSuccess(config, orgId);
+          }
         } catch (err) {
           // A mid-stream provider failure is a real outage. Consumer
           // cancellation (`break`/`return`) completes the generator without an
-          // error, so it never reaches this branch.
+          // error, so it never reaches this branch. LangChain may surface a
+          // caller abort as ModelAbortError, a plain Error('AbortError'), or
+          // another error while the caller's signal is aborted.
+          streamErrored = true;
           if (!streamCompleted) {
-            this._recordDeferredFailure(err, config, orgId);
+            if (signal?.aborted || isCallerCancellation(err)) {
+              await recordCancelled();
+            } else {
+              this._recordDeferredFailure(err, config, orgId);
+            }
           }
           throw err;
         } finally {
           // Runs on normal completion, a provider error, and when the consumer
-          // stops early (`break`/`return` closes the generator). Keep the lease
-          // when a completed call's spend row could not be persisted.
+          // stops early (`break`/`return` closes the generator). Consumer
+          // cancellation still bills the prompt and generated output, so record
+          // an estimate before settling the lease (KAN-2725). Keep the lease
+          // when a spend row could not be persisted.
+          if (!streamCompleted && !streamErrored) {
+            await recordCancelled();
+          }
           if (!retainReservation) {
             await this._budget.releaseReservation(reservationId);
           }
@@ -2437,9 +2581,91 @@ export class AIModelProvider {
     }
   }
 
+  // Fallback only: BudgetService prices text spend by provider + model through
+  // @reaatech/agent-budget-pricing. This provider-level rate applies only when
+  // the pricing engine has no entry for the model.
   private _estimateCost(inputTokens: number, outputTokens: number, providerId?: string): number {
     const pricing = PROVIDER_PRICING[providerId || ''] || PROVIDER_PRICING.openai;
     return (inputTokens * pricing.inputPer1K + outputTokens * pricing.outputPer1K) / 1000;
+  }
+
+  // Rough token count from the text carried by a prompt/message payload. Counts
+  // only textual content (never inline file bytes/URLs) using the same ~4 chars
+  // per token heuristic as _enforceContextWindow.
+  private _estimateInputTokens(input: unknown): number {
+    let chars = 0;
+    const seen = new Set<object>();
+    const visit = (value: unknown, depth: number): void => {
+      if (value == null || depth > 8) return;
+      if (typeof value === 'string') {
+        chars += value.length;
+        return;
+      }
+      if (typeof value === 'number' || typeof value === 'boolean') {
+        chars += String(value).length;
+        return;
+      }
+      if (typeof value !== 'object') return;
+      if (seen.has(value)) return;
+      seen.add(value);
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item, depth + 1);
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      const type = typeof record.type === 'string' ? record.type : '';
+      if (type === 'file' || type === 'image' || type === 'audio' || type === 'video') return;
+      for (const [key, child] of Object.entries(record)) {
+        // Skip binary/image payloads and opaque references; only text-like
+        // fields contribute to the prompt's token estimate.
+        if (/^(data|url|image|imageUrl|source|mediaType|mimeType|type|role|id|toolCallId|finishReason)$/i.test(key)) {
+          continue;
+        }
+        visit(child, depth + 1);
+      }
+    };
+    visit(input, 0);
+    return Math.max(1, Math.ceil(chars / 4));
+  }
+
+  private _reservationOutputTokens(...values: unknown[]): number {
+    for (const value of values) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed);
+    }
+    return DEFAULT_RESERVATION_OUTPUT_TOKENS;
+  }
+
+  private async _tokenReservationUsd(
+    providerId: string,
+    modelId: string,
+    input: unknown,
+    outputTokens: number,
+  ): Promise<number> {
+    const inputTokens = this._estimateInputTokens(input);
+    const engineCost = await this._budget.estimateCost({
+      provider: providerId,
+      model: modelId,
+      inputTokens,
+      outputTokens,
+    });
+    const cost =
+      engineCost ?? this._estimateCost(inputTokens, outputTokens, providerId);
+    return Math.max(cost, MIN_RESERVATION_USD);
+  }
+
+  private async _textReservationUsd(
+    providerId: string,
+    modelId: string,
+    input: unknown,
+    ...outputTokenBudgets: unknown[]
+  ): Promise<number> {
+    return this._tokenReservationUsd(
+      providerId,
+      modelId,
+      input,
+      this._reservationOutputTokens(...outputTokenBudgets),
+    );
   }
 
   private _extractText(result: any): string {
@@ -2505,6 +2731,7 @@ export class AIModelProvider {
     args.span.setAttribute(TelemetryService.ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, completionTokens);
 
     const estimated = this._estimateCost(promptTokens, completionTokens, args.providerId);
+    const fallbackCostUsd = Number.isFinite(estimated) ? estimated : 0;
     // Every retry of one call's spend write must reuse the same charge id: a
     // post-commit failure retries the write, and the duplicate-key path
     // reconciles it as the same charge instead of inserting a second row
@@ -2521,7 +2748,11 @@ export class AIModelProvider {
           scope: args.scope,
           inputTokens: promptTokens,
           outputTokens: completionTokens,
-          costUsd: Number.isFinite(estimated) ? estimated : 0,
+          // Let BudgetService._resolveCost price by provider + model. The flat
+          // per-provider estimate is only used if the pricing engine has no
+          // entry for this model.
+          costUsd: 0,
+          fallbackCostUsd,
           reservationId: args.reservationId,
         });
         return true;
@@ -2615,7 +2846,13 @@ export class AIModelProvider {
 
     const generated = await this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId, {
+          reservationUsd: await this._textReservationUsd(
+            config.providerId,
+            config.modelId,
+            [systemPrompt, checkedPrompt],
+          ),
+        });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
@@ -2702,7 +2939,13 @@ export class AIModelProvider {
 
     return this._withFallback(
       async (config) => {
-        const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId);
+        const budgetCheck = await this._budget.checkBudget(scope, options?.orgId, config.providerId, {
+          reservationUsd: await this._textReservationUsd(
+            config.providerId,
+            config.modelId,
+            [systemPrompt, checkedPrompt],
+          ),
+        });
         if (!budgetCheck.allowed) {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
@@ -2824,7 +3067,14 @@ export class AIModelProvider {
         span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, effectiveModel);
         if (orgId) span.setAttribute('ai.organizationId', orgId);
 
-        const check = await this._budget.checkBudget('utility', orgId, providerId);
+        const check = await this._budget.checkBudget('utility', orgId, providerId, {
+          reservationUsd: await this._textReservationUsd(
+            providerId,
+            effectiveModel,
+            [args.system, args.messages ?? args.prompt],
+            args.maxTokens,
+          ),
+        });
         if (!check.allowed) {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
@@ -2961,7 +3211,13 @@ export class AIModelProvider {
         span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, effectiveModel);
         if (orgId) span.setAttribute('ai.organizationId', orgId);
 
-        const check = await this._budget.checkBudget('utility', orgId, providerId);
+        const check = await this._budget.checkBudget('utility', orgId, providerId, {
+          reservationUsd: await this._textReservationUsd(
+            providerId,
+            effectiveModel,
+            [args.system, args.messages ?? args.prompt],
+          ),
+        });
         if (!check.allowed) {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
@@ -3105,6 +3361,105 @@ export class AIModelProvider {
         updated.text = checkedOutput;
       }
       return updated;
+    });
+  }
+
+  private _estimateTokensFromText(text: string): number {
+    if (!text) return 0;
+    return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  private _estimatePromptTokens(prompt: unknown): number {
+    const fragments: string[] = [];
+    const visit = (value: unknown, depth: number): void => {
+      if (depth > 8 || value == null) return;
+      if (typeof value === 'string') {
+        if (value) fragments.push(value);
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item, depth + 1);
+        return;
+      }
+      if (typeof value !== 'object') {
+        fragments.push(String(value));
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      // LangChain messages expose `.content` and a `.text` getter that renders
+      // the same content; prefer content so message text is counted once.
+      if (typeof record.content === 'string') {
+        if (record.content) fragments.push(record.content);
+      } else if (record.content !== undefined && record.content !== null) {
+        visit(record.content, depth + 1);
+      } else if (typeof record.text === 'string' && record.text) {
+        fragments.push(record.text);
+      }
+      if (typeof record.value === 'string') fragments.push(record.value);
+      else if (record.value !== undefined) visit(record.value, depth + 1);
+      if (record.output !== undefined) visit(record.output, depth + 1);
+      for (const key of ['input', 'messages', 'prompt'] as const) {
+        if (record[key] !== undefined) visit(record[key], depth + 1);
+      }
+      if (record.args !== undefined) {
+        try {
+          fragments.push(JSON.stringify(record.args));
+        } catch {
+          // Best-effort estimation only.
+        }
+      }
+      if (record.result !== undefined) {
+        try {
+          fragments.push(JSON.stringify(record.result));
+        } catch {
+          // Best-effort estimation only.
+        }
+      }
+    };
+    visit(prompt, 0);
+    return this._estimateTokensFromText(fragments.join('\n'));
+  }
+
+  private _streamPartDeltaText(value: any): string {
+    if (!value || typeof value !== 'object') return '';
+    if (typeof value.delta === 'string') return value.delta;
+    if (typeof value.textDelta === 'string') return value.textDelta;
+    return '';
+  }
+
+  private _langchainChunkText(chunk: any): string {
+    const content = chunk?.content;
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .map((part: any) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .join('');
+  }
+
+  private async _recordLangchainCancelledUsage(
+    input: any,
+    forwardedText: string,
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
+    config: ResolvedConfig,
+    reservationId?: string,
+  ): Promise<boolean> {
+    return this._recordUsage({
+      usage: {
+        inputTokens: this._estimatePromptTokens(input),
+        outputTokens: this._estimateTokensFromText(forwardedText),
+      },
+      span,
+      orgId,
+      providerId: config.providerId,
+      modelId: config.modelId,
+      scope,
+      reservationId,
     });
   }
 

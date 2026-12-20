@@ -565,6 +565,61 @@ describe('MetaCallbacksService', () => {
       expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     });
 
+    it('does not probe for or report Facebook-login accounts on a tenant-signed request', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-fb', organizationId: 'org-1', identifier: 'facebook', clientSecret: 'enc:org-fb-secret' },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign('org-fb-secret', { user_id: 'fbuser-1', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed?.scopes).toEqual([
+        { organizationId: 'org-1', providerConfigId: 'cfg-fb', family: 'facebook' },
+      ]);
+      integrationRepository.findByMetaUser.mockResolvedValue([
+        integration({ id: 'int-1', organizationId: 'org-1', providerConfigId: 'cfg-fb' }),
+      ]);
+      usersRepository.getUserByProvider.mockResolvedValue({ id: 'user-9' });
+
+      const result = await service.requestDeletion(
+        parsed!.family,
+        parsed!.payload.user_id,
+        parsed!.scopes,
+      );
+
+      expect(usersRepository.getUserByProvider).not.toHaveBeenCalled();
+      expect(result.status).toMatchObject({ status: 'completed', channels: 1 });
+      expect(result.status.notes ?? []).toEqual([]);
+      expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({
+        status: 'completed',
+        channels: 1,
+      });
+    });
+
+    it('writes no status record when a tenant-signed request matches no channel', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-fb', organizationId: 'org-1', identifier: 'facebook', clientSecret: 'enc:org-fb-secret' },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign('org-fb-secret', { user_id: 'fbuser-1', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed?.scopes).toHaveLength(1);
+      integrationRepository.findByMetaUser.mockResolvedValue([]);
+      usersRepository.getUserByProvider.mockResolvedValue({ id: 'user-9' });
+      vi.mocked(ioRedis.set).mockClear();
+
+      const result = await service.requestDeletion(
+        parsed!.family,
+        parsed!.payload.user_id,
+        parsed!.scopes,
+      );
+
+      expect(result.status).toMatchObject({ status: 'completed', channels: 0 });
+      expect(usersRepository.getUserByProvider).not.toHaveBeenCalled();
+      expect(ioRedis.set).not.toHaveBeenCalled();
+      expect(redisStore.size).toBe(0);
+      expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({ status: 'unknown' });
+    });
+
     it('does not let org A secret purge org B channel bound to a different config', async () => {
       prisma.orgProviderConfiguration.findMany.mockResolvedValue([
         { id: 'cfg-a', organizationId: 'org-a', identifier: 'instagram-standalone', clientSecret: 'enc:org-a-secret' },

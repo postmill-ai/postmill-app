@@ -60,6 +60,9 @@ export const Toaster = () => {
   // sticky notice currently owns the single toast slot.
   const activeRef = useRef<ActiveToast | null>(null);
   const queueRef = useRef<ActiveToast[]>([]);
+  // A warning that takes the slot for its full timeout while a sticky notice
+  // waits behind it. Restored by showNext when the warning auto-hides.
+  const suspendedStickyRef = useRef<ActiveToast | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current) {
@@ -77,6 +80,12 @@ export const Toaster = () => {
     setActive(next);
   }, []);
   const showNext = useCallback(() => {
+    if (suspendedStickyRef.current) {
+      const restore = suspendedStickyRef.current;
+      suspendedStickyRef.current = null;
+      applyActive(restore);
+      return;
+    }
     const next = queueRef.current.shift() ?? null;
     applyActive(next);
     if (next && !next.sticky) {
@@ -98,7 +107,7 @@ export const Toaster = () => {
       };
       const visible = activeRef.current;
       if (next.sticky) {
-        if (visible?.sticky) {
+        if (visible?.sticky || suspendedStickyRef.current) {
           // A second durable notice (e.g. another late batch) must not discard
           // the first one's destination. Show it after the first is dismissed.
           queueRef.current = [
@@ -122,9 +131,26 @@ export const Toaster = () => {
         applyActive(next);
         return;
       }
+      if (visible?.sticky && next.type !== 'success') {
+        // A warning/error must not be hidden behind a durable notice: show it
+        // now for its full timeout, then restore the sticky notice.
+        suspendedStickyRef.current = visible;
+        clearHideTimer();
+        applyActive(next);
+        startHideTimer();
+        return;
+      }
+      if (suspendedStickyRef.current) {
+        // A transient notice is already displaying over a suspended sticky
+        // notice; let the newer transient stay while keeping the sticky pending.
+        clearHideTimer();
+        applyActive(next);
+        startHideTimer();
+        return;
+      }
       if (visible?.sticky) {
-        // Never overwrite a notice the user still needs to read. Queue the
-        // transient and show it once the sticky notice is dismissed.
+        // Never overwrite a notice the user still needs to read. Queue a
+        // success transient and show it once the sticky notice is dismissed.
         queueRef.current = [
           ...queueRef.current.slice(-(MAX_QUEUED_TOASTS - 1)),
           next,

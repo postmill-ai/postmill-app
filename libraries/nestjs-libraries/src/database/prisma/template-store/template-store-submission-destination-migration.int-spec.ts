@@ -16,7 +16,7 @@ import { TemplateStoreSubmissionService } from './template-store-submission.serv
 const MIGRATION_SQL = readFileSync(
   path.join(
     __dirname,
-    '../migrations/20261212120003_template_store_submission_destination/migration.sql',
+    '../migrations/20261220000018_template_store_submission_destination/migration.sql',
   ),
   'utf8',
 );

@@ -14,11 +14,14 @@ import {
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
+  isRefreshTokenError,
   PostDetails,
   PostResponse,
+  SocialCommentAmbiguousError,
   SocialCommentDTO,
   SocialPublishedPost,
   SocialProvider,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
 import sharp from 'sharp';
@@ -809,7 +812,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         ...(token ? { pagination_token: token } : {}),
       });
 
-      allTweets.push(...tweets.data.data);
+      allTweets.push(...(tweets.data?.data ?? []));
       pages++;
 
       // meta.next_token is the authoritative signal that another timeline
@@ -1312,6 +1315,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    const ambiguousMessage =
+      'X did not confirm whether the reply was posted. Check the comment on X before trying again.';
+
+    let tweetResponse: Response;
     try {
       const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
       const appKey = clientInformation?.client_id || '';
@@ -1323,7 +1330,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         reply: { in_reply_to_tweet_id: parentCommentId },
       };
 
-      const tweetResponse = await this.fetch(tweetUrl, {
+      tweetResponse = await this.fetch(tweetUrl, {
         method: 'POST',
         headers: {
           Authorization: this.signOAuth1('POST', tweetUrl, accessTokenSplit, accessSecretSplit, appKey, appSecret),
@@ -1331,36 +1338,61 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         },
         body: JSON.stringify(tweetBody),
       });
-
-      const { data } = (await tweetResponse.json()) as { data: { id: string } };
-
-      return {
-        platformCommentId: data.id,
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: id,
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
     } catch (err) {
       this.logger.error(
         `X replyToComment error: ${(err as Error)?.message || 'unknown'}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx can arrive after X accepted the reply.
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        // A definite 4xx rejection or a pre-dispatch failure did not create
+        // the reply, so keep the provider's own failure intact.
+        throw err;
+      }
+      // A lost response or malformed body may have happened after X accepted
+      // the reply.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
     }
+
+    let body: { data?: { id?: string } } | undefined;
+    try {
+      body = await tweetResponse.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    const platformCommentId =
+      typeof body?.data?.id === 'string' ? body.data.id.trim() : '';
+    if (!platformCommentId) {
+      // The POST may have created the reply but did not return its id.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    return {
+      platformCommentId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: id,
+        name: '',
+        username: '',
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async likeComment(

@@ -13,6 +13,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { ProfileComponent } from '@postmill-ai/frontend/components/settings/profile.component';
 import MetricComponent from '@postmill-ai/frontend/components/settings/metric.component';
 import ChangePasswordComponent from '@postmill-ai/frontend/components/settings/change-password.component';
+import EmailVerificationComponent from '@postmill-ai/frontend/components/settings/email-verification.component';
 import { NotificationPreferencesPanel } from '@postmill-ai/frontend/components/settings/notifications/notification-preferences.panel';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { useParams, useRouter } from 'next/navigation';
@@ -96,6 +97,7 @@ export default function ProfilePage() {
 
       {tab === 'security' && (
         <>
+          <EmailVerificationComponent />
           <ChangePasswordComponent />
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] mt-[16px] flex flex-col gap-[24px]">
             <h4 className="text-[16px] font-[600]">{t('active_sessions', 'Active sessions')}</h4>
@@ -111,12 +113,12 @@ export default function ProfilePage() {
                 if (confirmed) {
                   await fetch('/user/sessions/revoke-all', { method: 'POST' });
                   await fetch('/user/logout', { method: 'POST' });
-                  window.location.href = '/login';
+                  window.location.href = '/auth/login';
                 }
               }}
               className="bg-red/10 border border-red/30 text-red rounded-[6px] px-[16px] py-[10px] text-[13px] font-[500] w-fit cursor-pointer hover:bg-red/20 transition-colors"
             >
-              {t('logout_all_devices', 'Log out all other sessions')}
+              {t('logout_all', 'Log out all devices')}
             </button>
           </div>
         </>

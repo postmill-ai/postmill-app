@@ -800,6 +800,45 @@ export class BudgetService {
     return this._pricingEngine || null;
   }
 
+  // Price provider/model token usage with the pricing engine. Returns null when
+  // the engine is unavailable, has no entry for the model, or fails, so callers
+  // can fall back to their own estimate.
+  private async _computeEngineCost(data: {
+    provider: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+  }): Promise<number | null> {
+    const engine = await this._getPricingEngine();
+    if (!engine) return null;
+    try {
+      const computed = engine.computeCost(
+        data.inputTokens ?? 0,
+        data.outputTokens ?? 0,
+        data.model,
+        data.provider,
+      );
+      return typeof computed === 'number' && computed >= 0 ? computed : null;
+    } catch (err) {
+      this._logger.warn(`Pricing computeCost failed for ${data.provider}/${data.model}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Price an admission lease with the same provider/model pricing engine
+   * `recordSpend` uses. Returns null when the engine has no entry, signalling
+   * the caller to use its flat fallback rate.
+   */
+  async estimateCost(data: {
+    provider: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+  }): Promise<number | null> {
+    return this._computeEngineCost(data);
+  }
+
   // Authoritative cost = caller-supplied costUsd when present; otherwise derive it from
   // tokens via the pricing engine (§6.1). Returns the input unchanged on any failure.
   // 0.2.0's PricingEngine throws BudgetError (NotFound) for models missing from its table;
@@ -813,20 +852,8 @@ export class BudgetService {
     costUsd: number;
   }): Promise<number> {
     if (data.costUsd && data.costUsd > 0) return data.costUsd;
-    const engine = await this._getPricingEngine();
-    if (!engine) return data.costUsd;
-    try {
-      const computed = engine.computeCost(
-        data.inputTokens ?? 0,
-        data.outputTokens ?? 0,
-        data.model,
-        data.provider,
-      );
-      return typeof computed === 'number' && computed >= 0 ? computed : data.costUsd;
-    } catch (err) {
-      this._logger.warn(`Pricing computeCost failed for ${data.provider}/${data.model}: ${(err as Error).message}`);
-      return data.costUsd;
-    }
+    const computed = await this._computeEngineCost(data);
+    return computed ?? data.costUsd;
   }
 
   /** Drop a lease when a provider call fails before it can record real spend. */
@@ -1046,13 +1073,23 @@ export class BudgetService {
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
+    /**
+     * Caller estimate used only when `costUsd` is 0 and the pricing engine has
+     * no entry for the provider/model (e.g. a newly released or unpriced model).
+     */
+    fallbackCostUsd?: number;
     reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
+    const { reservationId, fallbackCostUsd, ...unresolved } = data;
+    const resolvedCostUsd = await this._resolveCost(unresolved);
+    const costUsd =
+      resolvedCostUsd === 0 && fallbackCostUsd && fallbackCostUsd > 0
+        ? fallbackCostUsd
+        : resolvedCostUsd;
     const spend = {
       ...unresolved,
       reservationId,
-      costUsd: await this._resolveCost(unresolved),
+      costUsd,
     };
     await this._persistSpend(spend);
     data = spend;

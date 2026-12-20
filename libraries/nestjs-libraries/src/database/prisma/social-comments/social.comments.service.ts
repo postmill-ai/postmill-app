@@ -72,6 +72,19 @@ export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentSt
 // surfacing the server's English text (KAN-925).
 export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
 
+// A provider rejected the access token before any reply write, and the forced
+// refresh after that rejection failed. It is a typed 400 so the reply
+// idempotency layer recognizes it as a definite pre-dispatch failure and
+// releases the key for a same-key retry after reconnecting.
+export class ChannelReconnectRequiredException extends BadRequestException {
+  constructor(
+    message = 'Token expired — please reconnect this channel'
+  ) {
+    super(message);
+    this.name = 'ChannelReconnectRequiredException';
+  }
+}
+
 // A provider result without a platform id cannot prove the outward reply was
 // not created. Tell the person to check the channel before retrying instead of
 // inviting a retry that could publish a duplicate.
@@ -357,6 +370,7 @@ export class SocialCommentsService {
 
   private _isDefinitePreDispatchFailure(err: unknown): boolean {
     if (
+      err instanceof ChannelReconnectRequiredException ||
       err instanceof SocialRateLimitError ||
       err instanceof RefreshToken ||
       err instanceof NotEnoughScopes
@@ -732,12 +746,23 @@ export class SocialCommentsService {
       forceRefresh ||
       (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs()))
     ) {
-      const refreshed = await this._runWithChannelEgress(integration, () =>
-        this._refreshIntegrationService.refresh(integration)
-      );
+      let refreshed: Awaited<ReturnType<RefreshIntegrationService['refresh']>>;
+      try {
+        refreshed = await this._runWithChannelEgress(integration, () =>
+          this._refreshIntegrationService.refresh(integration)
+        );
+      } catch (err) {
+        if (!forceRefresh) {
+          throw err;
+        }
+        // The provider rejected the token before any write, and the forced
+        // refresh after that rejection also failed. Keep the failure definite
+        // so the reply idempotency claim is released.
+        throw new ChannelReconnectRequiredException();
+      }
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
-        throw new BadRequestException('Token expired — please reconnect this channel');
+        throw new ChannelReconnectRequiredException();
       }
       token = refreshed.accessToken;
       if (provider.refreshWait) {
@@ -1486,15 +1511,25 @@ export class SocialCommentsService {
    * app every org shares one bot (and therefore one cursor), which is why a
    * drain dispatches comments across organizations — see `_syncQueuedComments`.
    */
+  private _queuedBotToken(
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
+  ): string | undefined {
+    return (
+      clientInformation?.client_id ||
+      clientInformation?.token ||
+      fallbackIdentity ||
+      undefined
+    );
+  }
+
   private _commentUpdateCursorKey(
     providerIdentifier: string,
     clientInformation?: ClientInformation,
     fallbackIdentity?: string
   ): string {
     const botIdentity =
-      clientInformation?.client_id ||
-      clientInformation?.token ||
-      fallbackIdentity ||
+      this._queuedBotToken(clientInformation, fallbackIdentity) ||
       '__missing-credential__';
     const digest = createHash('sha256')
       .update(botIdentity)
@@ -1536,7 +1571,7 @@ export class SocialCommentsService {
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
     clientInformation?: ClientInformation,
-    providerConfigId?: string | null,
+    _providerConfigId?: string | null,
     fallbackIdentity?: string
   ): Promise<void> {
     const cursorKey = this._commentUpdateCursorKey(
@@ -1549,7 +1584,12 @@ export class SocialCommentsService {
       updates,
       nextCursor,
       cursorKey,
-      { providerConfigId }
+      {
+        providerToken: this._queuedBotToken(
+          clientInformation,
+          fallbackIdentity
+        ),
+      }
     );
   }
 
@@ -1662,7 +1702,7 @@ export class SocialCommentsService {
           {
             fallbackIntegrationId: post.integrationId ?? post.integration.id,
             newCommentOrgId: orgId,
-            providerConfigId: post.integration.providerConfigId ?? null,
+            providerToken: this._queuedBotToken(clientInformation),
           }
         );
       },
@@ -1720,7 +1760,7 @@ export class SocialCommentsService {
     options: {
       fallbackIntegrationId?: string;
       newCommentOrgId?: string;
-      providerConfigId?: string | null;
+      providerToken?: string;
     } = {}
   ): Promise<string[]> {
     const newCommentIds: string[] = [];
@@ -1733,14 +1773,14 @@ export class SocialCommentsService {
 
     const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
     const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
-    // Scope both target lookups to the integrations that share the drained
-    // bot credential. The env app is shared by every unbound integration
-    // (providerConfigId null, across orgs); a BYO config only powers its bound
-    // integrations. Unknown scope stays unscoped (undefined).
+    // Scope both target lookups to every integration whose resolved bot token
+    // is the drained token: integrations bound to any config row holding the
+    // same decrypted clientId, plus unbound integrations when it is the env
+    // token. Unknown token stays unscoped (undefined).
     const candidateIntegrationIds =
       await this._socialCommentsRepository.getCommentQueueIntegrationIds(
         providerIdentifier,
-        options.providerConfigId
+        options.providerToken
       );
     const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
       providerIdentifier,

@@ -310,7 +310,16 @@ describe('IntegrationService.refreshTokens', () => {
       'x',
       'new-a',
       'new-r',
-      3600
+      3600,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'i-ok'
     );
   });
 

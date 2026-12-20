@@ -109,10 +109,11 @@ export class UsersController {
     const impersonate = req.cookies.impersonate || req.headers.impersonate;
     const profile = await this._userService.getProfileByUserId(user.id);
     const org = organization as any;
+    const billingIsEnabled = billingEnabled();
     // The request-scoped org.subscription select is intentionally narrow (no
     // extra*/limitOverrides) — fetch the full row so the effective channel
     // limit includes add-ons and super-admin overrides.
-    const subscription = !billingEnabled()
+    const subscription = !billingIsEnabled
       ? null
       : await this._subscriptionService.getSubscriptionByOrganizationId(
           organization.id
@@ -123,9 +124,14 @@ export class UsersController {
     const liveSubscription = isSubscriptionLive(subscription)
       ? subscription
       : null;
-    const tier = !billingEnabled()
+    const tier = !billingIsEnabled
       ? org?.subscription?.subscriptionTier || SELF_HOST_PLAN
       : liveSubscription?.subscriptionTier || 'STARTER';
+    // The first-purchase paywall keys on this rather than on `tier`: with
+    // billing on, an org with no live Subscription row still reports the
+    // STARTER fallback (the server quota gates depend on it) but has no plan.
+    // Billing off is the self-hosted case and never gates the workspace.
+    const hasLivePlan = !billingIsEnabled || !!liveSubscription;
     // @ts-ignore
     return {
       ...user,
@@ -139,6 +145,7 @@ export class UsersController {
           ).channel,
       // @ts-ignore
       tier,
+      hasLivePlan,
       // @ts-ignore
       role: org?.users[0]?.roleId,
       // @ts-ignore
@@ -239,6 +246,12 @@ export class UsersController {
   ) {
     await this._userService.changePreferredLanguage(user.id, body.preferredLanguage);
     return { success: true, preferredLanguage: body.preferredLanguage };
+  }
+
+  @Post('/email-verification')
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  async requestEmailVerification(@GetActorFromRequest() actor: User) {
+    return this._authService.requestEmailVerification(actor);
   }
 
   @Post('/change-password')
