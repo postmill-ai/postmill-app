@@ -7853,7 +7853,8 @@ describe('AiDesignerComposerService subject knockouts', () => {
       src: '/uploads/cut.png',
       fileId: 'cut-file',
       fitMode: 'contain',
-      originalSrc: 'https://cdn.example.test/photo.jpg',
+      originalSrc: '/uploads/cut.png',
+      originalFileId: 'cut-file',
     });
     expect(aiDefaults.imageBgRemove).toHaveBeenCalledWith(
       'org-1',
@@ -8063,7 +8064,8 @@ describe('AiDesignerComposerService subject knockouts', () => {
       expect(img.src).toBe('/uploads/cut.png');
       expect(img.fileId).toBe('cut-file');
       expect(img.fitMode).toBe('contain');
-      expect(img.originalSrc).toBe('https://example.com/i.png');
+      expect(img.originalSrc).toBe('/uploads/cut.png');
+      expect(img.originalFileId).toBe('cut-file');
     }
   });
 
