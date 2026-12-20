@@ -84,6 +84,22 @@ describe('PostActivity.claimForPublish (0.7)', () => {
   });
 });
 
+describe('PostActivity.claimChildForPublish (KAN-2817)', () => {
+  it('delegates the child claim to the repository and returns the count', async () => {
+    const claimChildForPublish = vi.fn().mockResolvedValue(1);
+    const { activity } = build({ _postsRepository: { claimChildForPublish } });
+
+    const result = await activity.claimChildForPublish('child-1', 'org-1', 'run-1');
+
+    expect(claimChildForPublish).toHaveBeenCalledWith(
+      'child-1',
+      'org-1',
+      'run-1'
+    );
+    expect(result).toBe(1);
+  });
+});
+
 describe('PostActivity.markPublishAttempt (KAN-948)', () => {
   it('delegates the attempt stamp to the repository', async () => {
     const markPublishAttempt = vi.fn().mockResolvedValue(1);
