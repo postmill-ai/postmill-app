@@ -76,6 +76,19 @@ vi.mock('@postmill-ai/react/helpers/mantine.wrapper', () => ({
   MantineWrapper: ({ children }: any) => children,
 }));
 
+const variableState = vi.hoisted(() => ({
+  billingEnabled: false,
+  isGeneral: true,
+}));
+
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => variableState,
+}));
+
+vi.mock('@postmill-ai/frontend/components/billing/first.billing.component', () => ({
+  FirstBillingComponent: () => <div data-testid="first-billing-gate" />,
+}));
+
 vi.mock('@postmill-ai/frontend/components/setup/setup-guide', () => ({
   SetupGuideButton: () => <div data-testid="setup-guide" />,
   SetupGuideProvider: ({ children }: any) => children,
@@ -102,6 +115,8 @@ describe('SetupShell /user/self loading', () => {
     vi.clearAllMocks();
     mockSwrOptions.current = undefined;
     mockMutate.mockResolvedValue(undefined);
+    variableState.billingEnabled = false;
+    variableState.isGeneral = true;
   });
 
   it('renders its children once /user/self succeeds', async () => {
@@ -201,6 +216,43 @@ describe('SetupShell /user/self loading', () => {
     const retry = await screen.findByRole('button', { name: 'Retry' });
     fireEvent.click(retry);
     expect(mockMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the first-purchase gate instead of setup when billing is on and the workspace has no live plan', async () => {
+    variableState.billingEnabled = true;
+    mockFetch.mockResolvedValue(
+      success({ ...okUser, hasLivePlan: false, setupCompleted: false })
+    );
+
+    render(
+      <SetupShell>
+        <div>Setup wizard child</div>
+      </SetupShell>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('first-billing-gate')).toBeDefined();
+    });
+    expect(screen.queryByText('Setup wizard child')).toBeNull();
+    expect(screen.queryByTestId('avatar')).toBeNull();
+  });
+
+  it('keeps setup reachable once the workspace has a live plan or billing is off', async () => {
+    variableState.billingEnabled = true;
+    mockFetch.mockResolvedValue(
+      success({ ...okUser, hasLivePlan: true, setupCompleted: false })
+    );
+
+    render(
+      <SetupShell>
+        <div>Setup wizard child</div>
+      </SetupShell>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Setup wizard child')).toBeDefined();
+    });
+    expect(screen.queryByTestId('first-billing-gate')).toBeNull();
   });
 
   it('retries for long enough to ride out a backend restart and revalidates on reconnect', () => {
