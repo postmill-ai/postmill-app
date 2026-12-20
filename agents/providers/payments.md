@@ -225,8 +225,8 @@ env table and `docs/operations-guide/subscriptions.md`.
   that is renewed while the vendor/write-through sequence runs and ownership-checked before side
   effects and immediately before each local write (customer binding and add-on quantities), so a
   stale owner that lost the lock never completes the write-through. Stripe `upsertAddon` charges
-  increases immediately with `proration_behavior: 'always_invoice'` and defers decreases to period
-  end with `proration_behavior: 'create_prorations'`. Stripe creates
+  increases immediately with `proration_behavior: 'always_invoice'` and applies decreases with
+  `proration_behavior: 'none'` — no credit is issued for the unused time (KAN-2795). Stripe creates
   carry a purchase-generation idempotency key derived from the latest terminal or incomplete add-on
   subscription, so a retry after lock expiry (including replacing an incomplete add-on that the
   first attempt canceled) dedupes against the first create while a re-purchase after cancellation

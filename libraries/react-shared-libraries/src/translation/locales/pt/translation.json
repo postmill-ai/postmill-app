@@ -7605,7 +7605,7 @@
   "delete_folder_unfile_contents": "Excluir a pasta e mover o conteúdo de volta para Sem pasta?",
   "delete_folder_unfile_contents_all_files": "Excluir a pasta e mover o conteúdo para Todos os arquivos?",
   "delete_post_group_scope": "Esta publicação está agendada em vários canais — excluí-la a remove de todos eles. Tem certeza?",
-  "delete_role_confirm": "Tem certeza de que deseja excluir esta função? Os membros atribuídos a ela precisarão de uma nova função.",
+  "delete_role_confirm": "Tem certeza de que deseja excluir esta função? Você só pode excluir uma função que não tenha membros atribuídos.",
   "delete_session": "Excluir sessão",
   "delete_session_confirm": "Excluir esta sessão?",
   "delete_share": "Excluir compartilhamento",

@@ -9,8 +9,7 @@ import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oaut
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
+import { checkAssistantAccess } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
@@ -29,7 +28,6 @@ import {
   authorizeMediaMcpRequest,
 } from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 import {
   DEFAULT_MCP_SCOPES,
@@ -116,38 +114,13 @@ function noteRedisFallback(err: unknown) {
   );
 }
 
-// Exported for the subscription-liveness unit tests (same precedent as
-// mcpRateLimitKey below); not part of the HTTP surface.
-export async function checkMcpAccess(
-  subscriptionService: SubscriptionService,
-  organizationId: string
-): Promise<{ allowed: boolean; reason?: string }> {
-  if (!billingEnabled()) {
-    return { allowed: true };
-  }
-  const subscription =
-    await subscriptionService.getSubscriptionByOrganizationId(organizationId);
-  // A soft-deleted, grace-lapsed or past-cancelAt row is no longer an
-  // entitlement (KAN-1353): downgrade it to STARTER exactly like the dashboard
-  // gates and PublicAuthMiddleware instead of reading its raw paid tier.
-  const effective = isSubscriptionLive(subscription) ? subscription : null;
-  // Reached only when Stripe IS configured (self-host returned above), so a
-  // subscription-less hosted org must fail closed to STARTER (mcp:false) — mirrors
-  // permissions.service.ts and users.controller.ts. Do NOT fall back to SELF_HOST_PLAN
-  // here or every subscription-less hosted org would get free AGENCY-tier MCP access.
-  const tier = effective?.subscriptionTier || 'STARTER';
-  const plan = pricing[tier];
-  if (!plan) {
-    return { allowed: false, reason: 'Unknown subscription tier' };
-  }
-  if (!plan.mcp) {
-    return {
-      allowed: false,
-      reason: 'AI-assistant access is not included in this plan. Please upgrade.',
-    };
-  }
-  return { allowed: true };
-}
+// Backward-compatible re-exports for existing MCP callers/specs; the shared
+// entitlement check now lives in subscriptions/assistant-access.ts. Not part of
+// the HTTP surface.
+export {
+  checkAssistantAccess,
+  checkAssistantAccess as checkMcpAccess,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 
 // ── Rate limiter (Redis-backed with in-memory fallback) ──
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -659,7 +632,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -755,7 +728,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -850,7 +823,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -943,7 +916,7 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const mcpAccess = await checkMcpAccess(subscriptionService, req.auth.org.id);
+    const mcpAccess = await checkAssistantAccess(subscriptionService, req.auth.org.id);
     if (!mcpAccess.allowed) {
       res.status(402).json({
         statusCode: 402,
@@ -1134,7 +1107,7 @@ export const startMcp = async (app: INestApplication) => {
               return;
             }
 
-            const mcpAccess = await checkMcpAccess(subscriptionService, resolved.org.id);
+            const mcpAccess = await checkAssistantAccess(subscriptionService, resolved.org.id);
             if (!mcpAccess.allowed) {
               res.status(402).json({
                 statusCode: 402,

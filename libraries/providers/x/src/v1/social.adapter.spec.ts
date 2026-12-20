@@ -45,7 +45,15 @@ describe('XProvider analytics pagination', () => {
     process.env = originalEnv;
   });
 
-  function mockClient(pages: Array<{ data: { data: Array<{ id: string }> }; meta: { next_token?: string } }>) {
+  type MockTimelinePage = {
+    data?: {
+      data?: Array<{ id: string; created_at?: string }>;
+      meta?: { result_count?: number; next_token?: string };
+    };
+    meta?: { result_count?: number; next_token?: string };
+  };
+
+  function mockClient(pages: MockTimelinePage[]) {
     let callIndex = 0;
     const client = {
       v2: {
@@ -360,6 +368,62 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
+  });
+
+  it('emits a zero-filled window when the first timeline page has no data array', async () => {
+    const provider = new XProvider();
+    const client = mockClient([
+      { data: { meta: { result_count: 0, next_token: 'tok-next' } } },
+    ]);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(1);
+    expect(client.v2.tweets).not.toHaveBeenCalled();
+    expect(result.complete).not.toBe(false);
+    expect(result).toHaveLength(6);
+    for (const entry of result) {
+      expect(entry.data).toHaveLength(8);
+      expect(entry.data.every((point) => point.total === '0')).toBe(true);
+    }
+  });
+
+  it('keeps earlier pages when a later timeline page has no data array', async () => {
+    const provider = new XProvider();
+    const client = mockClient([
+      {
+        data: {
+          data: [{ id: 'tweet-1', created_at: new Date().toISOString() }],
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      { data: { meta: { result_count: 0, next_token: 'tok-2' } } },
+    ]);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(2);
+    expect(client.v2.userTimeline).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.objectContaining({ pagination_token: 'tok-1' })
+    );
+    expect(result.complete).not.toBe(false);
+    expect(result).toHaveLength(6);
+    const impressions = result.find((entry) => entry.label === 'IMPRESSION');
+    expect(
+      impressions!.data.reduce(
+        (sum, point) => sum + Number(point.total),
+        0
+      )
+    ).toBe(1);
   });
 
   it('does not install the VPN transport when no dispatcher is active', async () => {

@@ -1177,12 +1177,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
-        // Charge an increase immediately so added capacity is paid up front;
-        // a reduction is credited on the next invoice (deferred to period end).
+        // Charge an increase immediately so added capacity is paid up front.
+        // A reduction takes effect without proration: no credit is issued for
+        // the unused time, so packs cannot be raised, consumed and lowered for
+        // a prorated refund on the next invoice (KAN-2795).
         ...(quantity > currentQuantity
           ? { proration_behavior: 'always_invoice' as const }
           : quantity < currentQuantity
-            ? { proration_behavior: 'create_prorations' as const }
+            ? { proration_behavior: 'none' as const }
             : {}),
       });
       return;
