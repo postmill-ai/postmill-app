@@ -7605,7 +7605,7 @@
   "delete_folder_unfile_contents": "Supprimer le dossier et renvoyer son contenu vers Aucun dossier ?",
   "delete_folder_unfile_contents_all_files": "Supprimer le dossier et déplacer son contenu vers Tous les fichiers ?",
   "delete_post_group_scope": "Cette publication est planifiée sur plusieurs canaux — la supprimer la retire de tous. Voulez-vous continuer ?",
-  "delete_role_confirm": "Voulez-vous vraiment supprimer ce rôle ? Les membres qui y sont associés devront recevoir un nouveau rôle.",
+  "delete_role_confirm": "Voulez-vous vraiment supprimer ce rôle ? Vous ne pouvez supprimer qu'un rôle auquel aucun membre n'est associé.",
   "delete_session": "Supprimer la session",
   "delete_session_confirm": "Supprimer cette session ?",
   "delete_share": "Supprimer le partage",
@@ -7670,6 +7670,7 @@
   "designer_copy_promotion": "Texte promotionnel",
   "designer_copy_type": "Type de texte",
   "designer_couldnt_read_layer": "Impossible de lire les pixels de ce calque",
+  "designer_layer_save_failed": "Impossible d'enregistrer ce calque. Il est peut-être manquant, verrouillé ou figé.",
   "designer_create_clipping_mask": "Créer un masque d'écrêtage",
   "designer_creating_drafts_ellipsis": "Création des brouillons...",
   "designer_curves_editor": "Éditeur de courbes",
@@ -7742,6 +7743,7 @@
   "designer_filter_wind": "Vent",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Impossible d'appliquer ce filtre",
+  "designer_layer_cleanup_failed": "Impossible d’enregistrer ce calque et de supprimer la copie téléversée. Elle reste stockée.",
   "designer_fit_to_canvas": "Ajuster au canevas",
   "designer_fit_to_frame": "Ajuster au cadre",
   "designer_fitted_to": "ajusté à {{size}} px",
@@ -9142,5 +9144,11 @@
   "verify_email_address": "Vérifier l'adresse e-mail",
 "re_enable_member": "Réactiver le membre",
   "re_enable_team_member_failed": "Impossible de réactiver le membre de l’équipe",
-  "team_member_reenabled": "Membre de l’équipe réactivé"
+  "team_member_reenabled": "Membre de l’équipe réactivé",
+  "billing_payment_failed_title": "Le paiement a échoué",
+  "billing_payment_failed_grace": "Nous n'avons pas pu débiter votre moyen de paiement. Mettez-le à jour avant le {{date}} pour conserver votre forfait.",
+  "billing_payment_failed_lapsed": "Nous n'avons pas pu débiter votre moyen de paiement. Mettez-le à jour pour restaurer votre forfait.",
+  "billing_subscription_ended_title": "Abonnement terminé",
+  "billing_subscription_ended_description": "Votre abonnement est terminé. Mettez à jour votre moyen de paiement ou choisissez un nouveau forfait pour continuer.",
+  "billing_update_payment_method": "Mettre à jour le moyen de paiement"
 }

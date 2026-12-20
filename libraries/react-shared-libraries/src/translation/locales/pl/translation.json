@@ -7730,7 +7730,7 @@
   "delete_folder_unfile_contents": "Usunąć folder i przenieść jego zawartość z powrotem do Brak folderu?",
   "delete_folder_unfile_contents_all_files": "Usunąć folder i przenieść zawartość do Wszystkich plików?",
   "delete_post_group_scope": "Ten post jest zaplanowany w wielu kanałach — usunięcie go spowoduje usunięcie go ze wszystkich. Czy na pewno?",
-  "delete_role_confirm": "Czy na pewno chcesz usunąć tę rolę? Przypisani do niej członkowie będą potrzebować nowej roli.",
+  "delete_role_confirm": "Czy na pewno chcesz usunąć tę rolę? Możesz usunąć tylko rolę, do której nie są przypisani żadni członkowie.",
   "delete_session": "Usuń sesję",
   "delete_session_confirm": "Usunąć tę sesję?",
   "delete_share": "Usuń udostępnianie",
@@ -7795,6 +7795,7 @@
   "designer_copy_promotion": "Tekst promocyjny",
   "designer_copy_type": "Typ tekstu",
   "designer_couldnt_read_layer": "Nie udało się odczytać pikseli tej warstwy",
+  "designer_layer_save_failed": "Nie udało się zapisać tej warstwy. Może być nieobecna, zablokowana lub zamrożona.",
   "designer_create_clipping_mask": "Utwórz maskę przycinającą",
   "designer_creating_drafts_ellipsis": "Tworzenie szkiców...",
   "designer_curves_editor": "Edytor krzywych",
@@ -7869,6 +7870,7 @@
   "designer_filter_wind": "Wiatr",
   "designer_filter_zigzag": "Zygzak",
   "designer_filter_failed": "Nie udało się zastosować tego filtra",
+  "designer_layer_cleanup_failed": "Nie udało się zapisać tej warstwy ani usunąć przesłanej kopii. Kopia pozostaje zapisana.",
   "designer_fit_to_canvas": "Dopasuj do kanwy",
   "designer_fit_to_frame": "Dopasuj do ramki",
   "designer_fitted_to": "dopasowano do {{size}} px",
@@ -9314,5 +9316,11 @@
   "verify_email_address": "Zweryfikuj adres e-mail",
 "re_enable_member": "Ponownie włącz członka",
   "re_enable_team_member_failed": "Nie udało się ponownie włączyć członka zespołu",
-  "team_member_reenabled": "Członek zespołu został ponownie włączony"
+  "team_member_reenabled": "Członek zespołu został ponownie włączony",
+  "billing_payment_failed_title": "Płatność nie powiodła się",
+  "billing_payment_failed_grace": "Nie udało się obciążyć Twojej metody płatności. Zaktualizuj ją przed {{date}}, aby zachować plan.",
+  "billing_payment_failed_lapsed": "Nie udało się obciążyć Twojej metody płatności. Zaktualizuj ją, aby przywrócić plan.",
+  "billing_subscription_ended_title": "Subskrypcja zakończona",
+  "billing_subscription_ended_description": "Twoja subskrypcja zakończyła się. Zaktualizuj metodę płatności lub wybierz nowy plan, aby kontynuować.",
+  "billing_update_payment_method": "Zaktualizuj metodę płatności"
 }

@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Klasör silinsin ve içeriği Klasör Yok'a geri taşınsın mı?",
   "delete_folder_unfile_contents_all_files": "Klasör silinsin ve içeriği Tüm Dosyalar'a taşınsın mı?",
   "delete_post_group_scope": "Bu gönderi birden fazla kanal için planlanmış — silmek onu tüm kanallardan kaldırır. Emin misiniz?",
-  "delete_role_confirm": "Bu rolü silmek istediğinizden emin misiniz? Bu role atanmış üyelerin yeni bir role ihtiyacı olacak.",
+  "delete_role_confirm": "Bu rolü silmek istediğinizden emin misiniz? Yalnızca atanmış üyesi olmayan bir rolü silebilirsiniz.",
   "delete_session": "Oturumu sil",
   "delete_session_confirm": "Bu oturum silinsin mi?",
   "delete_share": "Paylaşımı sil",
@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Tanıtım metni",
   "designer_copy_type": "Metin türü",
   "designer_couldnt_read_layer": "Bu katmanın pikselleri okunamadı",
+  "designer_layer_save_failed": "Bu katman kaydedilemedi. Katman eksik, kilitli veya dondurulmuş olabilir.",
   "designer_create_clipping_mask": "Kırpma Maskesi Oluştur",
   "designer_creating_drafts_ellipsis": "Taslaklar oluşturuluyor...",
   "designer_curves_editor": "Eğri düzenleyici",
@@ -7735,6 +7736,7 @@
   "designer_filter_wind": "Rüzgar",
   "designer_filter_zigzag": "Zikzak",
   "designer_filter_failed": "Bu filtre uygulanamadı",
+  "designer_layer_cleanup_failed": "Bu katman kaydedilemedi ve yüklenen kopya silinemedi. Kopya depolanmış olarak kalıyor.",
   "designer_fit_to_canvas": "Tuvale sığdır",
   "designer_fit_to_frame": "Çerçeveye sığdır",
   "designer_fitted_to": "{{size}}px'e sığdırıldı",
@@ -9134,5 +9136,11 @@
   "verify_email_address": "E-posta adresini doğrula",
 "re_enable_member": "Üyeyi yeniden etkinleştir",
   "re_enable_team_member_failed": "Ekip üyesi yeniden etkinleştirilemedi",
-  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi"
+  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi",
+  "billing_payment_failed_title": "Ödeme başarısız",
+  "billing_payment_failed_grace": "Ödeme yönteminizden tahsilat yapamadık. Planınızı korumak için {{date}} tarihinden önce güncelleyin.",
+  "billing_payment_failed_lapsed": "Ödeme yönteminizden tahsilat yapamadık. Planınızı geri yüklemek için güncelleyin.",
+  "billing_subscription_ended_title": "Abonelik sona erdi",
+  "billing_subscription_ended_description": "Aboneliğiniz sona erdi. Devam etmek için ödeme yönteminizi güncelleyin veya yeni bir plan seçin.",
+  "billing_update_payment_method": "Ödeme Yöntemini Güncelle"
 }

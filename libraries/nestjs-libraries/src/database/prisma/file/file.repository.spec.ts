@@ -412,6 +412,18 @@ describe('FileRepository — storage reference tracking', () => {
               equals: '/uploads/org-1/export.png?x=1',
             },
           },
+          {
+            metadata: {
+              path: ['originalTiffPath'],
+              equals: '/uploads/org-1/export.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['originalTiffPath'],
+              equals: '/uploads/org-1/export.png?x=1',
+            },
+          },
         ],
       },
       select: { id: true },
@@ -1423,7 +1435,7 @@ describe('FileRepository — design metadata backfill', () => {
     });
     expect(data.storageIdentityKeys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
         'key:org-1:2026/01/15/poster.jpg',
         'path:https://cdn.example.com/org-1/clip.mp4',
@@ -1945,7 +1957,7 @@ describe('FileRepository — referenced storage paths', () => {
 });
 
 describe('FileRepository — storage identity metadata fail-closed (KAN-2486)', () => {
-  it('persists the unresolved guard without the v4 marker when config metadata lookup rejects', async () => {
+  it('persists the unresolved guard without the v5 marker when config metadata lookup rejects', async () => {
     const model = makeModel();
     const storageRepository = {
       findByOrg: vi.fn().mockRejectedValue(new Error('metadata unavailable')),

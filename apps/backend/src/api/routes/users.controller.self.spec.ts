@@ -96,6 +96,7 @@ describe('UsersController /user/self effective tier', () => {
     await expect(result).resolves.toMatchObject({
       tier: 'STARTER',
       totalChannels: pricing.STARTER.channel,
+      hasLivePlan: false,
     });
   });
 
@@ -112,6 +113,7 @@ describe('UsersController /user/self effective tier', () => {
     await expect(result).resolves.toMatchObject({
       tier: 'STARTER',
       totalChannels: pricing.STARTER.channel,
+      hasLivePlan: false,
     });
   });
 
@@ -128,6 +130,7 @@ describe('UsersController /user/self effective tier', () => {
     await expect(result).resolves.toMatchObject({
       tier: 'PRO',
       totalChannels: 15,
+      hasLivePlan: true,
     });
   });
 
@@ -144,25 +147,37 @@ describe('UsersController /user/self effective tier', () => {
     await expect(result).resolves.toMatchObject({
       tier: 'PRO',
       totalChannels: 42,
+      hasLivePlan: true,
     });
   });
 
-  it('returns STARTER when the org has no subscription', async () => {
+  it('returns STARTER without a live plan when the org has no subscription', async () => {
     const { result } = getSelf(null);
 
     await expect(result).resolves.toMatchObject({
       tier: 'STARTER',
       totalChannels: pricing.STARTER.channel,
+      hasLivePlan: false,
     });
   });
 
-  it('keeps the unlimited self-hosted cap when billing is disabled', async () => {
+  it('returns a live plan for a live STARTER subscription', async () => {
+    const { result } = getSelf(subscriptionFixture('STARTER'), 'STARTER');
+
+    await expect(result).resolves.toMatchObject({
+      tier: 'STARTER',
+      hasLivePlan: true,
+    });
+  });
+
+  it('keeps the unlimited self-hosted cap and a live plan when billing is disabled', async () => {
     delete process.env.STRIPE_PUBLISHABLE_KEY;
     const { result, subscriptionService } = getSelf(null, 'PRO');
 
     await expect(result).resolves.toMatchObject({
       tier: 'PRO',
       totalChannels: 10000,
+      hasLivePlan: true,
     });
     expect(subscriptionService.getSubscriptionByOrganizationId).not.toHaveBeenCalled();
   });

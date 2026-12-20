@@ -103,7 +103,8 @@ catalog on first use (`Postmill PRO MONTHLY`, `… TRIAL`, …), so nothing need
 Setup: [developer.paypal.com](https://developer.paypal.com) → **Apps & Credentials** → create a
 REST app (a sandbox app for testing, a live app for production) → copy the client id and secret →
 **Webhooks** → add `https://<your-domain>/payments/webhooks/paypal` subscribed to
-`BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED` → copy the **Webhook ID**. For sandbox
+`BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`
+and `CUSTOMER.DISPUTE.CREATED` → copy the **Webhook ID**. For sandbox
 testing create a business and a personal sandbox account under **Sandbox → Accounts** and set
 `PAYPAL_ENV=sandbox`.
 
@@ -272,6 +273,24 @@ merge. The endpoint requires super-admin authentication: the admin app sends the
 user's JWT in the custom `auth` header (`auth: <jwt>`) — CSRF is skipped for header auth, and
 there is no API-key path.
 
+### Releasing a stuck deletion claim
+
+When an organization or account erasure cancels the payment-vendor subscription and then fails
+locally, the durable `OrganizationDeletionIntent` keeps `vendorCanceledAt` set so a retry can
+finish erasing the organization. While that claim exists, new invites and member adds are refused
+with "Organization is being deleted". The intent records the cancelled subscription binding; the
+claim is released automatically only once the organization has a live subscription with a new
+binding (for example the owner resubscribes or an operator grants a plan), not while the
+just-cancelled local row is still present for teardown. An operator can also release it without a
+new subscription:
+
+```
+DELETE /admin/orgs/:orgId/deletion-claim
+```
+
+This uses the same super-admin authentication as the limit-override endpoint and returns
+`{ "id": "<orgId>", "released": true|false }`.
+
 ## Self-hosted default
 
 If no payment provider is configured (no `STRIPE_PUBLISHABLE_KEY`, `PAYPAL_CLIENT_ID`, `APPLE_IAP_BUNDLE_ID` or `GOOGLE_PLAY_PACKAGE_NAME`):
@@ -314,9 +333,12 @@ are inspected through their subscription or payment intent). Events are recorded
 payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
 redeliveries of the same `event.id` are ignored.
 
-A full `charge.refunded` or an opened `charge.dispute.created` for a Postmill-owned charge
-immediately cancels the organization's subscription and falls back to the Starter limits; a partial
-`charge.refunded` leaves the subscription active for an operator to judge. When the refund came
+A full `charge.refunded` or an opened `charge.dispute.created` immediately cancels the
+organization's subscription and falls back to the Starter limits only when that charge paid for the
+live base subscription. A charge for an add-on, a cancelled duplicate or previous subscription, or
+one whose subscription cannot be resolved leaves the live plan untouched and raises an operator
+alert instead; a partial `charge.refunded` also leaves the subscription active for an operator to
+judge. When the refund came
 from `POST /billing/refund-charges`, the endpoint records that choice before calling Stripe, so the
 resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
 in flight: `false` keeps the subscription active, while the default `true` path recognizes that the

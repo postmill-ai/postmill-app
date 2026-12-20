@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "폴더를 삭제하고 내용을 폴더 없음으로 되돌릴까요?",
   "delete_folder_unfile_contents_all_files": "폴더를 삭제하고 내용을 모든 파일로 이동할까요?",
   "delete_post_group_scope": "이 게시물은 여러 채널에 예약되어 있습니다. 삭제하면 모든 채널에서 제거됩니다. 계속하시겠습니까?",
-  "delete_role_confirm": "이 역할을 삭제하시겠습니까? 이 역할이 할당된 멤버는 새 역할이 필요합니다.",
+  "delete_role_confirm": "이 역할을 삭제하시겠습니까? 멤버가 할당되지 않은 역할만 삭제할 수 있습니다.",
   "delete_session": "세션 삭제",
   "delete_session_confirm": "이 세션을 삭제할까요?",
   "delete_share": "공유 삭제",
@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "홍보 문구",
   "designer_copy_type": "카피 유형",
   "designer_couldnt_read_layer": "해당 레이어의 픽셀을 읽을 수 없습니다",
+  "designer_layer_save_failed": "해당 레이어를 저장할 수 없습니다. 레이어가 없거나 잠겨 있거나 고정되어 있을 수 있습니다.",
   "designer_create_clipping_mask": "클리핑 마스크 만들기",
   "designer_creating_drafts_ellipsis": "초안 생성 중...",
   "designer_curves_editor": "곡선 편집기",
@@ -7735,6 +7736,7 @@
   "designer_filter_wind": "바람",
   "designer_filter_zigzag": "지그재그",
   "designer_filter_failed": "해당 필터를 적용할 수 없습니다",
+  "designer_layer_cleanup_failed": "레이어를 저장하지 못했고 업로드된 사본도 삭제하지 못했습니다. 사본은 계속 저장되어 있습니다.",
   "designer_fit_to_canvas": "캔버스에 맞추기",
   "designer_fit_to_frame": "프레임에 맞추기",
   "designer_fitted_to": "{{size}}px에 맞춤",
@@ -9134,5 +9136,11 @@
   "verify_email_address": "이메일 주소 인증",
 "re_enable_member": "멤버 다시 활성화",
   "re_enable_team_member_failed": "팀 멤버를 다시 활성화하지 못했습니다",
-  "team_member_reenabled": "팀 멤버가 다시 활성화되었습니다"
+  "team_member_reenabled": "팀 멤버가 다시 활성화되었습니다",
+  "billing_payment_failed_title": "결제 실패",
+  "billing_payment_failed_grace": "결제 수단에서 요금을 청구하지 못했습니다. 플랜을 유지하려면 {{date}} 전에 결제 수단을 업데이트하세요.",
+  "billing_payment_failed_lapsed": "결제 수단에서 요금을 청구하지 못했습니다. 플랜을 복원하려면 결제 수단을 업데이트하세요.",
+  "billing_subscription_ended_title": "구독 종료됨",
+  "billing_subscription_ended_description": "구독이 종료되었습니다. 계속하려면 결제 수단을 업데이트하거나 새 플랜을 선택하세요.",
+  "billing_update_payment_method": "결제 수단 업데이트"
 }

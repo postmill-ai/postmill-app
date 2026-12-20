@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Xóa thư mục và chuyển nội dung về Không có thư mục?",
   "delete_folder_unfile_contents_all_files": "Xóa thư mục và chuyển nội dung vào Tất cả tệp?",
   "delete_post_group_scope": "Bài đăng này được lên lịch cho nhiều kênh — xóa sẽ xóa khỏi tất cả. Bạn có chắc chắn?",
-  "delete_role_confirm": "Bạn có chắc chắn muốn xóa vai trò này? Các thành viên được gán sẽ cần vai trò mới.",
+  "delete_role_confirm": "Bạn có chắc chắn muốn xóa vai trò này? Bạn chỉ có thể xóa vai trò không có thành viên nào được gán.",
   "delete_session": "Xóa phiên",
   "delete_session_confirm": "Xóa phiên này?",
   "delete_share": "Xóa chia sẻ",
@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Nội dung quảng bá",
   "designer_copy_type": "Loại nội dung",
   "designer_couldnt_read_layer": "Không đọc được điểm ảnh của lớp đó",
+  "designer_layer_save_failed": "Không thể lưu lớp đó. Lớp có thể đã bị xóa, bị khóa hoặc bị đóng băng.",
   "designer_create_clipping_mask": "Tạo mặt nạ cắt",
   "designer_creating_drafts_ellipsis": "Đang tạo bản nháp...",
   "designer_curves_editor": "Trình chỉnh đường cong",
@@ -7735,6 +7736,7 @@
   "designer_filter_wind": "Gió",
   "designer_filter_zigzag": "Zích zắc",
   "designer_filter_failed": "Không thể áp dụng bộ lọc đó",
+  "designer_layer_cleanup_failed": "Không thể lưu lớp đó và không thể xóa bản sao đã tải lên. Bản sao vẫn được lưu trữ.",
   "designer_fit_to_canvas": "Khớp với khung vẽ",
   "designer_fit_to_frame": "Khớp với khung",
   "designer_fitted_to": "đã khớp với {{size}}px",
@@ -9134,5 +9136,11 @@
   "verify_email_address": "Xác minh địa chỉ email",
 "re_enable_member": "Kích hoạt lại thành viên",
   "re_enable_team_member_failed": "Không thể kích hoạt lại thành viên nhóm",
-  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại"
+  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại",
+  "billing_payment_failed_title": "Thanh toán thất bại",
+  "billing_payment_failed_grace": "Chúng tôi không thể thu tiền từ phương thức thanh toán của bạn. Hãy cập nhật trước ngày {{date}} để giữ gói của bạn.",
+  "billing_payment_failed_lapsed": "Chúng tôi không thể thu tiền từ phương thức thanh toán của bạn. Hãy cập nhật để khôi phục gói của bạn.",
+  "billing_subscription_ended_title": "Gói đăng ký đã kết thúc",
+  "billing_subscription_ended_description": "Gói đăng ký của bạn đã kết thúc. Hãy cập nhật phương thức thanh toán hoặc chọn gói mới để tiếp tục.",
+  "billing_update_payment_method": "Cập nhật phương thức thanh toán"
 }

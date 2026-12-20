@@ -40,6 +40,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 
 export interface NotifyOptions {
   orgId: string;
@@ -290,6 +291,16 @@ export class NotificationService {
     const email = await this._preferenceService.getUserEmail(userId);
     if (!email) return;
 
+    // Placeholder login addresses can never be mailed. Delete any claimed
+    // batch (including rows written by an older replica during a rolling
+    // deploy) rather than passing it to the provider and retaining it forever.
+    const unmailableRecipient = isPlaceholderLoginEmail(email);
+    if (unmailableRecipient) {
+      new Logger(NotificationService.name).warn(
+        'Discarding pending digest batches: recipient address is a placeholder login address'
+      );
+    }
+
     const subject = `[Postmill] ${
       cadence === 'weekly' ? 'Weekly' : 'Daily'
     } digest`;
@@ -313,6 +324,16 @@ export class NotificationService {
         }
         if (!claimToken) {
           throw new Error('Claimed digest batch is missing its claim token');
+        }
+
+        if (unmailableRecipient) {
+          try {
+            await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+          } catch (err) {
+            await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+            throw err;
+          }
+          continue;
         }
 
         if (!pending[0].deliveryEnqueuedAt) {
@@ -347,10 +368,24 @@ export class NotificationService {
               await this._releaseDigestClaimQuietly(deliveryId, claimToken);
               throw err;
             }
-            // A skipped send releases the claim while keeping the batch rows
-            // for the retry or the next sweep; stop instead of re-claiming the
-            // same batch forever.
             if (result?.status !== 'sent') {
+              if (result === undefined) {
+                // sendEmailSync returns undefined only for a permanently
+                // unmailable recipient (e.g. a placeholder login address) or
+                // missing sender identity. Retaining the batch would keep it
+                // at the head of the queue forever and block later rows, so
+                // delete it and continue draining the remaining batches.
+                try {
+                  await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+                } catch (err) {
+                  await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+                  throw err;
+                }
+                continue;
+              }
+              // A skipped send releases the claim while keeping the batch rows
+              // for the retry or the next sweep; stop instead of re-claiming the
+              // same batch forever.
               await this._releaseDigestClaimQuietly(deliveryId, claimToken);
               break;
             }
@@ -453,7 +488,11 @@ export class NotificationService {
       if (allowedUserIds && !allowedUserIds.has(user.id)) continue;
       const prefs = prefsMap[user.id];
 
-      if (channels.email && this._channelEnabled(prefs, category, 'email', override)) {
+      if (
+        channels.email &&
+        this._channelEnabled(prefs, category, 'email', override) &&
+        !isPlaceholderLoginEmail(user.email)
+      ) {
         emailRecipients.push({ userId: user.id, email: user.email });
       }
 
@@ -485,13 +524,24 @@ export class NotificationService {
     }
 
     // Email channel: respect per-user digest frequency for digest-eligible items.
+    // The in-app row above is already committed; a throwing email step (lock
+    // timeout, transient event/email API error) must not fail notify(), or an
+    // Inngest step retry would insert another in-app row for every member.
+    // Push and comms already swallow delivery failures the same way.
     if (emailRecipients.length > 0) {
-      if (digest) {
-        await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
-      } else {
-        for (const recipient of emailRecipients) {
-          await this._sendNotificationEmail(recipient.email, title, message, html);
+      try {
+        if (digest) {
+          await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
+        } else {
+          for (const recipient of emailRecipients) {
+            await this._sendNotificationEmail(recipient.email, title, message, html);
+          }
         }
+      } catch (error) {
+        new Logger(NotificationService.name).error(
+          `Failed to deliver notification email for org ${orgId} (${category})`,
+          error as Error
+        );
       }
     }
 
@@ -584,6 +634,19 @@ export class NotificationService {
     recipients: { userId: string; email: string }[],
     html?: string
   ): Promise<void> {
+    // Without a configured email provider there is no way to deliver a digest
+    // (or an instant email). Queuing rows would only strand them at the head of
+    // the user's digest queue, blocking later rows if mail is configured later.
+    if (!this.hasEmailProvider()) return;
+
+    // Placeholder login addresses (wallet/Farcaster ids with no `@`, and the
+    // synthetic `@<provider>.login.postmill.local` addresses) can never be
+    // mailed. Never enqueue or attempt an immediate send for them.
+    const mailableRecipients = recipients.filter(
+      (recipient) => !isPlaceholderLoginEmail(recipient.email)
+    );
+    if (mailableRecipients.length === 0) return;
+
     const instantRecipients: string[] = [];
 
     // Read the frequency and enqueue under the same per-user advisory lock as
@@ -593,18 +656,18 @@ export class NotificationService {
     // → never discards it). Instant sends happen after the lock so the
     // transaction never wraps provider I/O.
     await this._preferenceService.withUserLocks(
-      recipients.map((r) => r.userId),
+      mailableRecipients.map((r) => r.userId),
       async (client) => {
         // Both the frequency read and the queue insert run on the transaction
         // client that holds the lock, so a routing pass never borrows a second
         // pooled connection while it waits.
         const frequencies = await this._preferenceService.getDigestFrequencies(
-          recipients.map((r) => r.userId),
+          mailableRecipients.map((r) => r.userId),
           client
         );
         const queuedRecipients: string[] = [];
 
-        for (const recipient of recipients) {
+        for (const recipient of mailableRecipients) {
           const frequency = frequencies[recipient.userId] ?? 'instant';
           if (frequency === 'never') continue;
           if (frequency === 'instant') {

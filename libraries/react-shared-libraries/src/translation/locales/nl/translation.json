@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Map verwijderen en de inhoud terugzetten naar Geen map?",
   "delete_folder_unfile_contents_all_files": "Map verwijderen en inhoud naar Alle bestanden verplaatsen?",
   "delete_post_group_scope": "Dit bericht is voor meerdere kanalen ingepland — als je het verwijdert, wordt het uit al die kanalen verwijderd. Weet je het zeker?",
-  "delete_role_confirm": "Weet je zeker dat je deze rol wilt verwijderen? Leden die eraan zijn toegewezen, hebben een nieuwe rol nodig.",
+  "delete_role_confirm": "Weet je zeker dat je deze rol wilt verwijderen? Je kunt alleen een rol verwijderen waaraan geen leden zijn toegewezen.",
   "delete_session": "Sessie verwijderen",
   "delete_session_confirm": "Deze sessie verwijderen?",
   "delete_share": "Delen verwijderen",
@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Promotietekst",
   "designer_copy_type": "Soort tekst",
   "designer_couldnt_read_layer": "Kan de pixels van die laag niet lezen",
+  "designer_layer_save_failed": "Kan die laag niet opslaan. Mogelijk ontbreekt hij, is hij vergrendeld of vastgezet.",
   "designer_create_clipping_mask": "Uitsnijdingsmasker maken",
   "designer_creating_drafts_ellipsis": "Concepten maken...",
   "designer_curves_editor": "Curveneditor",
@@ -7735,6 +7736,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Kan dat filter niet toepassen",
+  "designer_layer_cleanup_failed": "De laag kon niet worden opgeslagen en de geüploade kopie kon niet worden verwijderd. Deze blijft opgeslagen.",
   "designer_fit_to_canvas": "Aanpassen aan canvas",
   "designer_fit_to_frame": "Aanpassen aan kader",
   "designer_fitted_to": "aangepast aan {{size}} px",
@@ -9134,5 +9136,11 @@
   "verify_email_address": "E-mailadres verifiëren",
 "re_enable_member": "Lid opnieuw inschakelen",
   "re_enable_team_member_failed": "Kan teamlid niet opnieuw inschakelen",
-  "team_member_reenabled": "Teamlid opnieuw ingeschakeld"
+  "team_member_reenabled": "Teamlid opnieuw ingeschakeld",
+  "billing_payment_failed_title": "Betaling mislukt",
+  "billing_payment_failed_grace": "We konden uw betaalmethode niet belasten. Werk deze vóór {{date}} bij om uw abonnement te behouden.",
+  "billing_payment_failed_lapsed": "We konden uw betaalmethode niet belasten. Werk deze bij om uw abonnement te herstellen.",
+  "billing_subscription_ended_title": "Abonnement beëindigd",
+  "billing_subscription_ended_description": "Uw abonnement is beëindigd. Werk uw betaalmethode bij of kies een nieuw abonnement om verder te gaan.",
+  "billing_update_payment_method": "Betaalmethode bijwerken"
 }

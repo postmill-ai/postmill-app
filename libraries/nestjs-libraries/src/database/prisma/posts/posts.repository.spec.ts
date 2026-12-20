@@ -96,6 +96,60 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('claimChildForPublish (KAN-2817)', () => {
+    it('accepts QUEUE, DRAFT and ERROR children while keeping the root/tenant guards', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      const count = await repository.claimChildForPublish(
+        'child-1',
+        'org-1',
+        'run-1'
+      );
+
+      expect(count).toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'child-1',
+          organizationId: 'org-1',
+          organization: { pausedAt: null },
+          parentPostId: { not: null },
+          state: { in: ['QUEUE', 'DRAFT', 'ERROR'] },
+          pausedAt: null,
+          deletedAt: null,
+          publishDate: { not: null },
+          integrationId: { not: null },
+        },
+        data: {
+          state: 'PUBLISHING',
+          publishClaimedAt: expect.any(Date),
+          publishAttemptedAt: null,
+          publishRunId: 'run-1',
+        },
+      });
+    });
+
+    it('never claims PUBLISHING or PUBLISHED rows (owned by another run / repost rule)', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      expect(await repository.claimChildForPublish('child-1', 'org-1')).toBe(0);
+
+      const where = updateMany.mock.calls[0][0].where;
+      expect(where.parentPostId).toEqual({ not: null });
+      expect(where.state).toEqual({ in: ['QUEUE', 'DRAFT', 'ERROR'] });
+      expect(where.state.in).not.toContain('PUBLISHING');
+      expect(where.state.in).not.toContain('PUBLISHED');
+      expect(updateMany.mock.calls[0][0].data).toEqual({
+        state: 'PUBLISHING',
+        publishClaimedAt: expect.any(Date),
+        publishAttemptedAt: null,
+      });
+    });
+  });
+
   describe('repeat execution claims', () => {
     it('claims only the active generation and a later unclaimed occurrence', async () => {
       const updateMany = vi.fn().mockResolvedValue({ count: 1 });
@@ -185,6 +239,26 @@ describe('PostsRepository', () => {
           deletedAt: null,
         },
         data: { state: 'QUEUE' },
+      });
+    });
+
+    it('writes a bumped publishDate when re-queueing (KAN-2821)', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+      const publishDate = new Date('2026-12-20T12:01:00.000Z');
+
+      await expect(
+        repository.changePostStatus('post-1', 'QUEUE', 'org-1', publishDate)
+      ).resolves.toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: { in: ['DRAFT', 'QUEUE', 'ERROR'] },
+          deletedAt: null,
+        },
+        data: { state: 'QUEUE', publishDate },
       });
     });
   });

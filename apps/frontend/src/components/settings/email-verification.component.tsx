@@ -1,6 +1,7 @@
 'use client';
 
-import React, { FC, useCallback, useState } from 'react';
+import React, { FC, useCallback, useEffect, useState } from 'react';
+import { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
@@ -15,6 +16,7 @@ export const EmailVerificationComponent: FC = () => {
   const [sent, setSent] = useState(false);
   const [locallyVerified, setLocallyVerified] = useState(false);
   const [error, setError] = useState('');
+  const { mutate } = useSWRConfig();
 
   const send = useCallback(async () => {
     setError('');
@@ -57,12 +59,29 @@ export const EmailVerificationComponent: FC = () => {
     }
   }, [fetch, t]);
 
+  const impersonating = user?.impersonate === true;
+  const verified =
+    user?.emailVerified === true || (!impersonating && locallyVerified);
+
+  // The confirmation link opens in another tab, while this shell's /user/self
+  // cache disables focus revalidation. Revalidate it when the window comes back
+  // so a confirmed address flips the badge without a hard reload.
+  useEffect(() => {
+    if (!sent || verified || impersonating) {
+      return;
+    }
+    const onFocus = () => {
+      void mutate('/user/self');
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [impersonating, mutate, sent, verified]);
+
   if (!user) {
     return null;
   }
 
   const email = user.email || '';
-  const verified = user.emailVerified === true || locallyVerified;
   const verifiable = !!email && !isPlaceholderLoginEmail(email);
 
   return (
@@ -104,7 +123,7 @@ export const EmailVerificationComponent: FC = () => {
         </p>
       </div>
 
-      {!verified && verifiable && (
+      {!impersonating && !verified && verifiable && (
         <div className="flex flex-col gap-[8px]">
           {sent ? (
             <p role="status" className="text-[13px] text-green-700 dark:text-green-400">

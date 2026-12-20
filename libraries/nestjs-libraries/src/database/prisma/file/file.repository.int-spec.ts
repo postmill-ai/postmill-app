@@ -488,7 +488,7 @@ describe('FileRepository refusal reference lookup (integration)', () => {
       });
       expect(reconciled?.storageIdentityKeys).toEqual(
         expect.arrayContaining([
-          'storage-identity:v4',
+          'storage-identity:v5',
           `path:${canonicalPoster}`,
           `key:${org}:2026/01/15/poster.jpg`,
         ]),
@@ -504,6 +504,71 @@ describe('FileRepository refusal reference lookup (integration)', () => {
           rawPaths: [`https://app.example.com/uploads/${org}/missing.png`],
         }),
       ).resolves.toBeNull();
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('fails closed on a v4-marked converted TIFF row missing its original-TIFF identity and reconciles it to v5', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `v4-tiff-org-${suffix}`;
+    const fileId = `v4-tiff-file-${suffix}`;
+    const tiffPath = `https://app.example.com/uploads/${org}/scan.tif`;
+    const pngPath = `https://app.example.com/uploads/${org}/scan.png`;
+    const v4Keys = storedFileStorageIdentityKeys(org, pngPath, null).map(
+      (key) => (key === 'storage-identity:v5' ? 'storage-identity:v4' : key),
+    );
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'V4 TIFF org' } });
+      await prisma.file.create({
+        data: {
+          id: fileId,
+          organizationId: org,
+          name: 'scan.png',
+          path: pngPath,
+          metadata: { originalTiffPath: tiffPath },
+          storageIdentityKeys: v4Keys,
+        },
+      });
+
+      const candidate = {
+        identityKeys: [`path:${tiffPath}`],
+        rawPaths: [tiffPath],
+      };
+
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: fileId,
+        matched: false,
+        guard: 'stale-identity',
+      });
+
+      await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(
+        prisma,
+      );
+
+      const reconciled = await prisma.file.findUnique({
+        where: { id: fileId },
+        select: { storageIdentityKeys: true },
+      });
+      expect(reconciled?.storageIdentityKeys).toEqual(
+        expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${pngPath}`,
+          `path:${tiffPath}`,
+        ]),
+      );
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: fileId,
+        matched: true,
+      });
     } finally {
       await prisma.organization.deleteMany({ where: { id: org } });
       await prisma.$disconnect();
@@ -669,7 +734,7 @@ describe('FileRepository guard scoping (integration)', () => {
             organizationId: orgA,
             name: 'blocker.png',
             path: pathA,
-            storageIdentityKeys: ['storage-identity:v4', 'unresolved'],
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
           },
           {
             id: fileB,
@@ -785,7 +850,7 @@ describe('FileRepository guard scoping (integration)', () => {
             name: 'ambiguous.png',
             path: pathA,
             storageProviderId: configA,
-            storageIdentityKeys: ['storage-identity:v4', 'unresolved'],
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
           },
           {
             id: fileB,
@@ -903,7 +968,7 @@ describe('FileRepository guard scoping (integration)', () => {
             name: 'ambiguous.png',
             path: pathA,
             storageProviderId: null,
-            storageIdentityKeys: ['storage-identity:v4', 'unresolved'],
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
           },
           {
             id: fileB,

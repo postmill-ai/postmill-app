@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "Hapus folder dan pindahkan isinya kembali ke Tanpa folder?",
   "delete_folder_unfile_contents_all_files": "Hapus folder dan pindahkan isinya ke Semua file?",
   "delete_post_group_scope": "Postingan ini dijadwalkan ke beberapa kanal — menghapusnya akan menghapusnya dari semua kanal tersebut. Apakah Anda yakin?",
-  "delete_role_confirm": "Apakah Anda yakin ingin menghapus peran ini? Anggota yang ditetapkan ke peran ini akan memerlukan peran baru.",
+  "delete_role_confirm": "Apakah Anda yakin ingin menghapus peran ini? Anda hanya dapat menghapus peran yang tidak memiliki anggota yang ditetapkan.",
   "delete_session": "Hapus sesi",
   "delete_session_confirm": "Hapus sesi ini?",
   "delete_share": "Hapus berbagi",
@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Teks promosi",
   "designer_copy_type": "Jenis teks",
   "designer_couldnt_read_layer": "Tidak dapat membaca piksel lapisan tersebut",
+  "designer_layer_save_failed": "Tidak dapat menyimpan lapisan itu. Lapisan mungkin hilang, terkunci, atau dibekukan.",
   "designer_create_clipping_mask": "Buat masker kliping",
   "designer_creating_drafts_ellipsis": "Membuat draf...",
   "designer_curves_editor": "Editor kurva",
@@ -7735,6 +7736,7 @@
   "designer_filter_wind": "Angin",
   "designer_filter_zigzag": "ZigZag",
   "designer_filter_failed": "Tidak dapat menerapkan filter tersebut",
+  "designer_layer_cleanup_failed": "Tidak dapat menyimpan lapisan tersebut, dan salinan yang diunggah tidak dapat dihapus. Salinan itu tetap tersimpan.",
   "designer_fit_to_canvas": "Sesuaikan ke kanvas",
   "designer_fit_to_frame": "Sesuaikan ke bingkai",
   "designer_fitted_to": "disesuaikan ke {{size}}px",
@@ -9134,5 +9136,11 @@
   "verify_email_address": "Verifikasi alamat email",
 "re_enable_member": "Aktifkan kembali anggota",
   "re_enable_team_member_failed": "Gagal mengaktifkan kembali anggota tim",
-  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali"
+  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali",
+  "billing_payment_failed_title": "Pembayaran gagal",
+  "billing_payment_failed_grace": "Kami tidak dapat menagih metode pembayaran Anda. Perbarui sebelum {{date}} untuk mempertahankan paket Anda.",
+  "billing_payment_failed_lapsed": "Kami tidak dapat menagih metode pembayaran Anda. Perbarui untuk memulihkan paket Anda.",
+  "billing_subscription_ended_title": "Langganan berakhir",
+  "billing_subscription_ended_description": "Langganan Anda telah berakhir. Perbarui metode pembayaran Anda atau pilih paket baru untuk melanjutkan.",
+  "billing_update_payment_method": "Perbarui Metode Pembayaran"
 }

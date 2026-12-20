@@ -91,6 +91,20 @@ describe('SubscriptionRepository.deleteSubscriptionByCustomerId', () => {
     expect(deleteMany).toHaveBeenCalledWith({
       where: {
         organization: { paymentId: 'cus_1', paymentProvider: 'stripe' },
+        provider: 'stripe',
+        isLifetime: false,
+      },
+    });
+  });
+
+  it('does not constrain the row provider when no provider is given', async () => {
+    const { repository, deleteMany } = build();
+
+    await repository.deleteSubscriptionByCustomerId('cus_1');
+
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        organization: { paymentId: 'cus_1' },
         isLifetime: false,
       },
     });

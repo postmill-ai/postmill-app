@@ -11,8 +11,10 @@ import {
   ensureBuffer,
   getBuffer,
   commitBuffer,
+  discardCommit,
   captureLayerPixels,
   reconcileBuffersWithDoc,
+  type CommitResult,
 } from './raster-layers';
 import {
   fullMask,
@@ -129,6 +131,33 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     (key: string, controller: AbortController): boolean =>
       rebakeRuns.current.get(key) === controller,
     []
+  );
+
+  /** Remove an upload whose write was refused and tell the user the layer was not saved. */
+  /**
+   * Remove an upload that will not be used. `refusedWrite` marks a write the
+   * store refused (target missing, locked or frozen): the user is told the
+   * layer was not saved (KAN-2787). Superseded or stale bakes stay silent
+   * unless the delete fails (KAN-2830).
+   */
+  const discardRefusedCommit = useCallback(
+    async (result: CommitResult | null, refusedWrite = false) => {
+      const discarded = await discardCommit(result, fetchFn);
+      if (discarded && !refusedWrite) return;
+      toaster.show(
+        discarded
+          ? t(
+              'designer_layer_save_failed',
+              "Couldn't save that layer. It may be missing, locked, or frozen."
+            )
+          : t(
+              'designer_layer_cleanup_failed',
+              "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+            ),
+        'warning'
+      );
+    },
+    [fetchFn, toaster, t]
   );
 
   // Unmount cancels everything in flight — a completion landing after the
@@ -321,9 +350,10 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         return true;
       }
       reconcileBuffersWithDoc(store.getState().doc);
+      await discardRefusedCommit(result);
       return false;
     },
-    [resolveTarget, coverageFor, fetchFn, store, toaster, t]
+    [resolveTarget, coverageFor, fetchFn, store, toaster, t, discardRefusedCommit]
   );
 
   // ── Edit ▸ Fill / Stroke ─────────────────────────────────────────────────
@@ -427,7 +457,15 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = activeChildren(store).find((c) => c.id === elementId);
+      const startState = store.getState();
+      const target = {
+        outputIndex: startState.currentOutput,
+        pageIndex: startState.currentPage,
+      };
+      const startOutput = startState.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+      const el = startOutput
+        ? pageChildren(startOutput, target.pageIndex).find((c) => c.id === elementId)
+        : undefined;
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -435,7 +473,10 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         const result = await rebakeSmartFilters(el, fetchFn, { signal: run.signal });
         // A newer bake owns the layer now — its pixels, not these, describe
         // the current recipe.
-        if (!isCurrentRun(elementId, run)) return;
+        if (!isCurrentRun(elementId, run)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         if (!result) {
           toaster.show(
             t('designer_filter_failed', "Couldn't apply that filter"),
@@ -444,18 +485,25 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           return;
         }
         const state = store.getState();
-        const accepted = state.updateElement(elementId, {
-          src: result.src,
-          fileId: result.fileId,
-          qr: el.qr,
-        });
+        const accepted = state.updateElementsSilent(
+          [elementId],
+          {
+            src: result.src,
+            fileId: result.fileId,
+            qr: el.qr,
+          },
+          target
+        );
         if (accepted) state.pushHistory();
-        else reconcileBuffersWithDoc(state.doc);
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          await discardRefusedCommit(result, true);
+        }
       } finally {
         if (isCurrentRun(elementId, run)) setBaking(null);
       }
     },
-    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun]
+    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun, discardRefusedCommit]
   );
 
   /** Re-bake a clip's stack, the clip-shaped twin of `rebake`. */
@@ -486,30 +534,39 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           fetchFn,
           { signal: run.signal }
         );
-        if (!isCurrentRun(sel.clipId, run)) return;
+        if (!isCurrentRun(sel.clipId, run)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         const current = (store.getState().doc.outputs[sel.outputIndex] as { tracks?: VideoTrack[] } | undefined)?.tracks
           ?.find((track) => track.id === sel.trackId)
           ?.clips.find((candidate) => candidate.id === sel.clipId);
-        if (!clipMediaSourceMatches(clip, current)) return;
+        if (!clipMediaSourceMatches(clip, current)) {
+          await discardRefusedCommit(result);
+          return;
+        }
         if (!result) {
           toaster.show(t('designer_filter_failed', "Couldn't apply that filter"), 'warning');
           return;
         }
-        const landed = store
-          .getState()
-          .updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
-            src: result.src,
-            fileId: result.fileId,
-            qr: clip.qr,
-          });
+        const state = store.getState();
+        const landed = state.updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
+          src: result.src,
+          fileId: result.fileId,
+          qr: clip.qr,
+        });
         // The stack patch and its bake share one history entry; a refused
         // write (track locked while the bake ran) adds none.
-        if (landed) store.getState().pushHistory();
+        if (landed) state.pushHistory();
+        else {
+          reconcileBuffersWithDoc(state.doc);
+          await discardRefusedCommit(result, true);
+        }
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);
       }
     },
-    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun]
+    [store, fetchFn, toaster, t, beginRebakeRun, isCurrentRun, discardRefusedCommit]
   );
 
   const applyFilterById = useCallback(
