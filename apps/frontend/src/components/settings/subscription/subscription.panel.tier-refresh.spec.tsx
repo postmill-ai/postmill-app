@@ -113,7 +113,12 @@ beforeEach(() => {
       };
     }
     if (url === '/billing/') {
-      return { ok: true, json: async () => currentSubscription() };
+      const subscription = currentSubscription();
+      return {
+        ok: true,
+        json: async () => subscription,
+        text: async () => JSON.stringify(subscription),
+      };
     }
     if (url === '/dashboard/usage') {
       return { ok: true, json: async () => ({ billingEnabled: true }) };

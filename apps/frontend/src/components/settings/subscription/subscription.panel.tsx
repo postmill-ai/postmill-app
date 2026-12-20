@@ -342,7 +342,11 @@ export const SubscriptionPanel: React.FC = () => {
           const res = await fetch('/billing/');
           if (token !== subscriptionConfirmationToken.current) return;
           if (res.ok) {
-            const row = (await res.json()) as Subscription;
+            const text = await res.text();
+            if (token !== subscriptionConfirmationToken.current) return;
+            const row = text.trim()
+              ? (JSON.parse(text) as Subscription)
+              : null;
             if (token !== subscriptionConfirmationToken.current) return;
             if (row?.subscriptionTier === tier) {
               await mutate(SUBSCRIPTION_KEY, row, { revalidate: false });
