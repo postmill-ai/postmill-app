@@ -4286,6 +4286,8 @@ describe('refund and dispute webhook events', () => {
     type: 'payment.refunded' as const,
     customerRef: 'cus_1',
     providerChargeRef: 'ch_1',
+    providerSubscriptionRef: 'sub_live',
+    isAddon: false,
     amountCents: 2900,
     currency: 'usd',
     fullRefund: true,
@@ -4295,6 +4297,8 @@ describe('refund and dispute webhook events', () => {
     type: 'payment.disputed' as const,
     customerRef: 'cus_1',
     providerChargeRef: 'ch_1',
+    providerSubscriptionRef: 'sub_live',
+    isAddon: false,
     providerDisputeRef: 'dp_1',
     amountCents: 2900,
     currency: 'usd',
@@ -4307,6 +4311,7 @@ describe('refund and dispute webhook events', () => {
     const { service, capability, subscriptionService, notificationService, audit } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'stripe',
+      providerSubscriptionRef: 'sub_live',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });
@@ -4350,6 +4355,7 @@ describe('refund and dispute webhook events', () => {
     const { service, capability, subscriptionService, notificationService, audit } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'stripe',
+      providerSubscriptionRef: 'sub_live',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });
@@ -4370,6 +4376,112 @@ describe('refund and dispute webhook events', () => {
         action: 'billing.charge.refunded',
         metadata: expect.objectContaining({ autoRevoked: false, fullRefund: false }),
       })
+    );
+  });
+
+  it.each([
+    [
+      'cancelled duplicate subscription',
+      { providerSubscriptionRef: 'sub_duplicate', isAddon: false },
+    ],
+    ['add-on invoice', { providerSubscriptionRef: 'sub_live', isAddon: true }],
+    [
+      'previous replaced subscription',
+      { providerSubscriptionRef: 'sub_previous', isAddon: false },
+    ],
+    ['unresolved subscription', { providerSubscriptionRef: undefined, isAddon: false }],
+  ])(
+    'leaves the live subscription untouched and alerts the operator on a full refund of a %s charge',
+    async (_label, overrides) => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+      const { service, capability, subscriptionService, notificationService, audit } = build();
+      subscriptionService.getSubscription.mockResolvedValue({
+        provider: 'stripe',
+        providerSubscriptionRef: 'sub_live',
+        subscriptionTier: 'TEAM',
+        deletedAt: null,
+      });
+
+      await expect(service.applyEvent('stripe', chargeEvent(overrides))).resolves.toEqual({
+        ok: true,
+        revoked: false,
+      });
+
+      expect(capability.cancelNow).not.toHaveBeenCalled();
+      expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.subscription.changed' })
+      );
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.charge.refunded',
+          metadata: expect.objectContaining({ autoRevoked: false, chargeId: 'ch_1' }),
+        })
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'ops@example.com',
+        expect.stringMatching(/Billing alert: refund/),
+        expect.stringContaining('ch_1')
+      );
+    }
+  );
+
+  it.each([
+    [
+      'cancelled duplicate subscription',
+      { providerSubscriptionRef: 'sub_duplicate', isAddon: false },
+    ],
+    ['add-on invoice', { providerSubscriptionRef: 'sub_live', isAddon: true }],
+    ['unresolved subscription', { providerSubscriptionRef: undefined, isAddon: false }],
+  ])(
+    'leaves the live subscription untouched and alerts the operator on a dispute of a %s charge',
+    async (_label, overrides) => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+      const { service, capability, subscriptionService, notificationService } = build();
+      subscriptionService.getSubscription.mockResolvedValue({
+        provider: 'stripe',
+        providerSubscriptionRef: 'sub_live',
+        subscriptionTier: 'TEAM',
+        deletedAt: null,
+      });
+
+      await expect(service.applyEvent('stripe', disputeEvent(overrides))).resolves.toEqual({
+        ok: true,
+        revoked: false,
+      });
+
+      expect(capability.cancelNow).not.toHaveBeenCalled();
+      expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'ops@example.com',
+        expect.stringMatching(/chargeback dispute/),
+        expect.stringContaining('ch_1')
+      );
+    }
+  );
+
+  it('does not auto-revoke a legacy live row whose vendor subscription ref is unknown', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: null,
+      identifier: 'purchase_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    });
+
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: false,
+    });
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/Billing alert: refund/),
+      expect.stringContaining('ch_1')
     );
   });
 
@@ -4894,6 +5006,7 @@ describe('refund and dispute webhook events', () => {
     const { service, capability, subscriptionService, notificationService, audit } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'stripe',
+      providerSubscriptionRef: 'sub_live',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });
@@ -4939,6 +5052,7 @@ describe('refund and dispute webhook events', () => {
     const { service, capability, subscriptionService, notificationService, audit } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'stripe',
+      providerSubscriptionRef: 'sub_live',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });
@@ -4991,6 +5105,7 @@ describe('refund and dispute webhook events', () => {
     const { service, capability, notificationService, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       provider: 'stripe',
+      providerSubscriptionRef: 'sub_live',
       subscriptionTier: 'TEAM',
       deletedAt: null,
     });

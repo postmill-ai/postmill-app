@@ -314,9 +314,12 @@ are inspected through their subscription or payment intent). Events are recorded
 payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
 redeliveries of the same `event.id` are ignored.
 
-A full `charge.refunded` or an opened `charge.dispute.created` for a Postmill-owned charge
-immediately cancels the organization's subscription and falls back to the Starter limits; a partial
-`charge.refunded` leaves the subscription active for an operator to judge. When the refund came
+A full `charge.refunded` or an opened `charge.dispute.created` immediately cancels the
+organization's subscription and falls back to the Starter limits only when that charge paid for the
+live base subscription. A charge for an add-on, a cancelled duplicate or previous subscription, or
+one whose subscription cannot be resolved leaves the live plan untouched and raises an operator
+alert instead; a partial `charge.refunded` also leaves the subscription active for an operator to
+judge. When the refund came
 from `POST /billing/refund-charges`, the endpoint records that choice before calling Stripe, so the
 resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
 in flight: `false` keeps the subscription active, while the default `true` path recognizes that the

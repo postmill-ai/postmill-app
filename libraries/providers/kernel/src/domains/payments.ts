@@ -177,6 +177,15 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.refunded';
       providerChargeRef?: string;
+      /**
+       * Subscription the refunded charge paid for (omitted when the vendor
+       * cannot resolve one). Auto-revocation is scoped to the live base
+       * subscription so refunding a cancelled duplicate, add-on, or replaced
+       * subscription's charge cannot tear down the live plan.
+       */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
       amountCents?: number;
       currency?: string;
       /** True when the vendor reports the whole charge refunded (not a partial refund). */
@@ -185,6 +194,10 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.disputed';
       providerChargeRef?: string;
+      /** Subscription the disputed charge paid for (omitted when unresolved). */
+      providerSubscriptionRef?: string;
+      /** True when the charge paid for an add-on subscription rather than the base plan. */
+      isAddon?: boolean;
       providerDisputeRef?: string;
       amountCents?: number;
       currency?: string;
