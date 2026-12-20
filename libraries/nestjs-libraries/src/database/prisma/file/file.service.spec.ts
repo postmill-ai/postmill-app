@@ -11,6 +11,7 @@ import { FileService, storagePathVariants } from './file.service';
 import {
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
@@ -154,7 +155,8 @@ function mockStorageReferenceRows(
     const match = rows.find((row) => {
       if (row.id && row.id === excludeId) return false;
       const poster = generatedPosterUrlFromMetadata(row.metadata);
-      const references = [row.path, row.thumbnail, poster].filter(
+      const originalTiff = originalTiffPathFromMetadata(row.metadata);
+      const references = [row.path, row.thumbnail, poster, originalTiff].filter(
         (value): value is string => typeof value === 'string' && !!value
       );
       if (references.some((reference) => rawPaths.has(reference))) {
@@ -172,7 +174,8 @@ function mockStorageReferenceRows(
           ...(row.storageConfig !== undefined
             ? { storageConfig: row.storageConfig }
             : {}),
-        }
+        },
+        originalTiff
       );
       return keys.some((key) => identityKeys.has(key));
     });
@@ -934,6 +937,74 @@ describe('FileService — trashed file lifecycle', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
   });
 
+  it('removes the retained original TIFF when a converted legacy TIFF row is deleted', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-tiff-1',
+      folderId: null,
+      path: '/uploads/org/scan.png',
+      thumbnail: null,
+      metadata: {
+        mimeType: 'image/png',
+        originalTiffPath: '/uploads/org/scan.tif',
+      },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-tiff-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-tiff-1')).resolves.toEqual({
+      id: 'file-tiff-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/scan.png');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/scan.tif');
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a retained original TIFF referenced by another converted row', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-other',
+      folderId: null,
+      path: '/uploads/org/scan.tif',
+      thumbnail: null,
+      metadata: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-other' });
+    mockStorageReferenceRows(model, [
+      {
+        id: 'file-tiff-1',
+        organizationId: 'org-1',
+        path: '/uploads/org/scan.png',
+        thumbnail: null,
+        metadata: {
+          mimeType: 'image/png',
+          originalTiffPath: '/uploads/org/scan.tif',
+        },
+      },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-other')).resolves.toEqual({
+      id: 'file-other',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['absent', null],
     ['non-object', 'not-an-object'],
@@ -1295,6 +1366,33 @@ describe('FileService — retention hard-purge', () => {
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes a retained original TIFF during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/scan.png',
+          metadata: {
+            mimeType: 'image/png',
+            originalTiffPath: '/uploads/org/scan.tif',
+          },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(2);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/scan.png');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/scan.tif');
     expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
   });
 
@@ -2601,6 +2699,75 @@ describe('FileService — media information thumbnail validation', () => {
 
     expect(model.file.findFirst).not.toHaveBeenCalled();
     expect(model.file.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a changed thumbnail outside the organization storage prefixes', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn.example.com/org-1/a.png',
+      thumbnail: 'https://old.example.com/uploads/org-1/legacy-thumb.png',
+      metadata: null,
+      storageProviderId: null,
+    });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.saveMediaInformation('org-1', {
+        id: 'file-1',
+        alt: 'Updated alt text',
+        thumbnail: 'https://cdn.example.com/org-2/other.png',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unchanged out-of-prefix thumbnail as stored when saving alt text', async () => {
+    const { fileRepo, model } = makeRepo();
+    const storedThumbnail =
+      'https://old.example.com/uploads/org-1/legacy-thumb.png?sig=old';
+    const row = {
+      id: 'file-1',
+      path: 'https://cdn.example.com/org-1/a.png',
+      thumbnail: storedThumbnail,
+      metadata: null,
+      storageProviderId: null,
+      storageIdentityKeys: [],
+    };
+    model.file.findUnique.mockResolvedValue(row);
+    model.file.findFirst.mockResolvedValue(row);
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.saveMediaInformation('org-1', {
+        id: 'file-1',
+        alt: 'Updated alt text',
+        thumbnail: storedThumbnail,
+      }),
+    ).resolves.toEqual({ id: 'file-1' });
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data.alt).toBe('Updated alt text');
+    // Prisma omits undefined fields, leaving the stored thumbnail untouched.
+    expect(data.thumbnail).toBeUndefined();
+    expect(data.storageIdentityKeys).toContain(STORAGE_IDENTITY_KEYS_SCHEMA_KEY);
+    expect(
+      data.storageIdentityKeys.some((key: string) =>
+        key.includes('old.example.com'),
+      ),
+    ).toBe(false);
+    expect(data.storageIdentityKeys).not.toContain('unresolved');
   });
 
   it('canonicalizes a tenant thumbnail path before writing identities', async () => {

@@ -28,7 +28,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
-  user: { updateMany: ReturnType<typeof vi.fn> };
+  user: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   userOrganization: {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -111,11 +114,16 @@ type Tx = {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
+  notificationDigestQueue: { deleteMany: ReturnType<typeof vi.fn> };
+  notificationDigestDelivery: { deleteMany: ReturnType<typeof vi.fn> };
 };
 
 const makeTx = (): Tx => ({
   appRole: { findMany: vi.fn().mockResolvedValue([]) },
-  user: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+  user: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   userOrganization: {
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
@@ -191,9 +199,11 @@ const makeTx = (): Tx => ({
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
+  notificationDigestQueue: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+  notificationDigestDelivery: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
 });
 
-const makeService = (tx: Tx) => {
+const makeService = (tx: Tx, ledger?: unknown) => {
   // One-time steps that do slow per-row work run on the client directly (no
   // interactive transaction); the others still receive `tx` as their callback
   // argument. Give the client its own empty delegates so per-test fixtures on
@@ -218,7 +228,7 @@ const makeService = (tx: Tx) => {
     file: { ...emptyDelegate(), update: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
-  return new BackfillService(prisma as never);
+  return new BackfillService(prisma as never, ledger as never);
 };
 
 describe('BackfillService — blank provider identity reconciliation (KAN-2740)', () => {
@@ -547,6 +557,24 @@ describe('BackfillService — Pinterest pin click rate percent migration', () =>
     expect(calls[3].sql).toContain('"updatedAt" <');
   });
 
+  it('records the cutoff before earlier boot steps run and uses it for the conversion', async () => {
+    const tx = makeTx();
+    const { db, run } = runBackfill(tx);
+
+    await run();
+
+    expect(db.migrationLedger.createMany).toHaveBeenCalledTimes(1);
+    expect(db.migrationLedger.createMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.appRole.findMany.mock.invocationCallOrder[0],
+    );
+    expect(db.migrationLedger.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.appRole.findMany.mock.invocationCallOrder[0],
+    );
+    for (const [sql] of tx.$executeRaw.mock.calls) {
+      expect(valuesOf(sql)).toEqual([cutoff]);
+    }
+  });
+
   it('uses the first-attempt cutoff row instead of a later now() so v2 rows are not rescaled', async () => {
     const tx = makeTx();
     const { db, run } = runBackfill(tx, makeLedger(), {
@@ -663,6 +691,56 @@ describe('BackfillService — template store cleanup errors', () => {
     await makeService(tx).backfill();
 
     expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — digest rows for placeholder recipients (KAN-2791)', () => {
+  it('deletes queued and staged rows only for placeholder login addresses and is ledger-gated', async () => {
+    const tx = makeTx();
+    tx.user.findMany
+      .mockResolvedValueOnce([
+        { id: 'u-1', email: 'jane@acme.com' },
+        { id: 'u-2', email: 'wallet_abc' },
+        { id: 'u-3', email: 'farcaster_1' },
+        { id: 'u-4', email: 'fb_1@facebook.login.postmill.local' },
+      ])
+      .mockResolvedValueOnce([]);
+    tx.notificationDigestQueue.deleteMany.mockResolvedValue({ count: 2 });
+    tx.notificationDigestDelivery.deleteMany.mockResolvedValue({ count: 1 });
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await makeService(tx, ledger).backfill();
+
+    expect(tx.notificationDigestQueue.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['u-2', 'u-3', 'u-4'] } },
+    });
+    expect(tx.notificationDigestDelivery.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ['u-2', 'u-3', 'u-4'] } },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:digest rows for placeholder recipients',
+    );
+  });
+
+  it('does not rescan once the cleanup marker is applied', async () => {
+    const tx = makeTx();
+    const ledger = {
+      wasApplied: vi.fn(async (key: string) =>
+        key === 'backfill:digest rows for placeholder recipients'
+      ),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await makeService(tx, ledger).backfill();
+
+    expect(tx.user.findMany).not.toHaveBeenCalled();
+    expect(tx.notificationDigestQueue.deleteMany).not.toHaveBeenCalled();
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(
+      'backfill:digest rows for placeholder recipients',
+    );
   });
 });
 
@@ -1741,9 +1819,25 @@ describe('BackfillService — TIFF media rows', () => {
 
   const makeFileDelegate = (data: Row[]) => {
     const findMany = vi.fn(async (args: any) => {
+      const excludesSkipped =
+        Array.isArray(args.where.OR) &&
+        args.where.OR.some(
+          (clause: any) =>
+            clause?.metadata?.path?.[0] === 'tiffBackfillSkipped',
+        );
       let matching = data
         .filter((row) => row.type === args.where.type)
         .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .filter(
+          (row) =>
+            !excludesSkipped ||
+            !(
+              row.metadata &&
+              typeof row.metadata === 'object' &&
+              (row.metadata as Record<string, unknown>).tiffBackfillSkipped ===
+                true
+            ),
+        )
         .sort((a, b) => a.id.localeCompare(b.id));
       if (args.where.id?.gt) {
         matching = matching.filter((row) => row.id > args.where.id.gt);
@@ -1873,6 +1967,7 @@ describe('BackfillService — TIFF media rows', () => {
         mimeType: 'image/png',
         width: 37,
         height: 21,
+        originalTiffPath: '/uploads/scan.tif',
       },
       organizationId: 'org-1',
       folderId: null,
@@ -1880,6 +1975,9 @@ describe('BackfillService — TIFF media rows', () => {
       fileSize: written[0].buffer.length,
       storageIdentityKeys: expect.any(Array),
     });
+    expect(data[0].storageIdentityKeys).toEqual(
+      expect.arrayContaining(['path:/uploads/scan.tif']),
+    );
     // The original TIFF object is kept so the customer's bytes stay recoverable.
     expect(removed).toEqual([]);
     expect(objects.has('/uploads/scan.tif')).toBe(true);
@@ -1887,7 +1985,7 @@ describe('BackfillService — TIFF media rows', () => {
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
   });
 
-  it('leaves a multi-page TIFF untouched as a document', async () => {
+  it('leaves a multi-page TIFF untouched as a document and does not re-read it on the next run', async () => {
     const objects = new Map([['/uploads/scan.tif', MULTI_PAGE_TIFF]]);
     const { storage, written, removed, adapter } = makeStorage(objects);
     const { tx, data } = makeFileTx([
@@ -1904,10 +2002,19 @@ describe('BackfillService — TIFF media rows', () => {
     expect(adapter.readFileStream).toHaveBeenCalledWith('/uploads/scan.tif');
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    // The deterministic skip is stamped so the next boot excludes the row.
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[0].type).toBe('document');
     expect(data[0].path).toBe('/uploads/scan.tif');
     expect(objects.get('/uploads/scan.tif')).toBe(MULTI_PAGE_TIFF);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].path).toBe('/uploads/scan.tif');
   });
 
   it('skips a file above the size cap before reading it', async () => {
@@ -1930,7 +2037,8 @@ describe('BackfillService — TIFF media rows', () => {
     expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[0].type).toBe('document');
     expect(objects.has('/uploads/huge.tif')).toBe(true);
   });
@@ -1978,8 +2086,13 @@ describe('BackfillService — TIFF media rows', () => {
     );
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
     expect(data.map((row) => row.type)).toEqual(['document', 'document']);
+    expect(data[0].metadata).toMatchObject({
+      fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+      tiffBackfillSkipped: true,
+    });
+    expect(data[1].metadata).toMatchObject({ tiffBackfillSkipped: true });
     expect(oversized.get('/uploads/meta-huge.tif')).toBe(tiff);
     expect(oversized.get('/uploads/stream-huge.tif')).toBe(tiff);
   });
@@ -2069,7 +2182,9 @@ describe('BackfillService — TIFF media rows', () => {
     await runStep(tx, storage);
 
     expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[1].metadata?.mimeType).toBe('image/png');
+    expect(data[1].metadata?.originalTiffPath).toBe('/uploads/good.tif');
     expect(written).toHaveLength(1);
     expect(removed).toEqual([]);
     expect(objects.has('/uploads/good.tif')).toBe(true);
@@ -2366,9 +2481,25 @@ describe('BackfillService — inline TIFF design assets', () => {
 
   const makeFileDelegate = (data: Row[]) => ({
     findMany: vi.fn(async (args: any) => {
+      const excludesSkipped =
+        Array.isArray(args.where.OR) &&
+        args.where.OR.some(
+          (clause: any) =>
+            clause?.metadata?.path?.[0] === 'tiffBackfillSkipped',
+        );
       let matching = data
         .filter((row) => row.type === args.where.type)
         .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .filter(
+          (row) =>
+            !excludesSkipped ||
+            !(
+              row.metadata &&
+              typeof row.metadata === 'object' &&
+              (row.metadata as Record<string, unknown>).tiffBackfillSkipped ===
+                true
+            ),
+        )
         .sort((a, b) => a.id.localeCompare(b.id));
       if (args.where.id?.gt) {
         matching = matching.filter((row) => row.id > args.where.id.gt);
@@ -2558,9 +2689,19 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(data[0]).toMatchObject({ id: 'file-1', path: oldPath });
+    expect(data[0]).toMatchObject({
+      id: 'file-1',
+      path: oldPath,
+      metadata: { tiffBackfillSkipped: true },
+    });
     expect(docData.design[0].doc).toEqual(designDoc(oldPath));
     expect(objects.has(oldPath)).toBe(true);
+
+    await runStep(db, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(data[0].path).toBe(oldPath);
   });
 
   it('converts a stored inline TIFF to PNG and repoints design references', async () => {
@@ -2608,8 +2749,12 @@ describe('BackfillService — inline TIFF design assets', () => {
           .createHash('sha256')
           .update(written[0].buffer)
           .digest('hex'),
+        originalTiffPath: oldPath,
       },
     });
+    expect(data[0].storageIdentityKeys).toEqual(
+      expect.arrayContaining([`path:${oldPath}`]),
+    );
     for (const doc of [
       ...docData.design,
       ...docData.designVersion,
@@ -2762,7 +2907,11 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(data[0]).toMatchObject({
       type: 'image',
       path: oldPath,
-      metadata: { source: 'designer-inline', mime: 'image/tiff' },
+      metadata: {
+        source: 'designer-inline',
+        mime: 'image/tiff',
+        tiffBackfillSkipped: true,
+      },
     });
     expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-bad'));
     expect(objects.has(oldPath)).toBe(true);
@@ -3459,10 +3608,24 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
 
 describe('BackfillService — file storage provenance reconciliation (KAN-1171/KAN-2743)', () => {
   const originalFrontend = process.env.FRONTEND_URL;
+  const originalStorageProvider = process.env.STORAGE_PROVIDER;
+  const originalS3Env = {
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+    S3_BUCKET: process.env.S3_BUCKET,
+    S3_REGION: process.env.S3_REGION,
+    S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+  };
 
   afterEach(() => {
     if (originalFrontend === undefined) delete process.env.FRONTEND_URL;
     else process.env.FRONTEND_URL = originalFrontend;
+    if (originalStorageProvider === undefined) delete process.env.STORAGE_PROVIDER;
+    else process.env.STORAGE_PROVIDER = originalStorageProvider;
+    for (const [key, value] of Object.entries(originalS3Env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   it('reconciles NULL rows from the stored path and leaves populated rows untouched', async () => {
@@ -3514,9 +3677,17 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
 
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
+    expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ endpoint: true }),
+      }),
+    );
     expect(tx.file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { storageProviderId: null },
+        where: {
+          storageProviderId: null,
+          organizationId: { in: ['org-1'] },
+        },
         orderBy: { id: 'asc' },
       }),
     );
@@ -3657,11 +3828,13 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
       },
     };
     const ledger = {
-      // Simulate a deployment where the old one-time marker is already applied.
+      // Simulate a deployment where the one-time markers are already applied.
       wasApplied: vi
         .fn()
         .mockImplementation(
-          async (key: string) => key === 'backfill:file storage provenance',
+          async (key: string) =>
+            key === 'backfill:file storage provenance' ||
+            key === 'backfill:file storage provenance repair',
         ),
       markApplied: vi.fn().mockResolvedValue(undefined),
     };
@@ -3678,7 +3851,10 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     const provenanceCall = prisma.file.findMany.mock.calls.find(
       (call) => call[0]?.select?.storageProviderId,
     );
-    expect(provenanceCall?.[0]?.where).toEqual({ storageProviderId: null });
+    expect(provenanceCall?.[0]?.where).toEqual({
+      storageProviderId: null,
+      organizationId: { in: ['org-1'] },
+    });
     expect(provenanceCall?.[0]?.where).not.toHaveProperty('deletedAt');
   });
 
@@ -3781,6 +3957,192 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     expect(rows.find((row) => row.id === 'late')?.storageProviderId).toBe('r2-1');
     expect(rows.find((row) => row.id === 'ok')?.storageProviderId).toBeNull();
   });
+
+  it('repairs wrong non-NULL provenance from the path and leaves ambiguous prefixes untouched', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+      },
+      {
+        // Nested under r2's public URL: the longest prefix resolves this path
+        // to a different owner, but it also matches r2's own prefix.
+        id: 'nested-1',
+        organizationId: 'org-1',
+        type: 'S3_COMPATIBLE',
+        publicUrl: 'https://cdn.r2.example.com/nested',
+        bucket: 'nested-bucket',
+        region: 'us-east-1',
+        endpoint: null,
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // Folder-derived BYO id, but its bytes live on platform storage.
+        {
+          id: 'wrong',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: 'r2-1',
+        },
+        // Already correct: path matches the current provider.
+        {
+          id: 'correct',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/correct.png',
+          storageProviderId: 'r2-1',
+        },
+        // Ambiguous: matches both r2's prefix and the nested config's prefix.
+        {
+          id: 'ambiguous',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/nested/maybe.png',
+          storageProviderId: 'r2-1',
+        },
+        // Unmatched path: keep the current value.
+        {
+          id: 'unmatched',
+          organizationId: 'org-1',
+          path: 'https://unknown.example.com/u.png',
+          storageProviderId: 'r2-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).repairFileStorageProvenance(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          storageProviderId: { not: null },
+          organizationId: { in: ['org-1'] },
+        },
+        orderBy: { id: 'asc' },
+      }),
+    );
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'wrong', storageProviderId: 'r2-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves LOCAL-config provenance untouched under an S3 platform base while repairing a wrong BYO row', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'platform-bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://platform-bucket.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'local-1',
+        organizationId: 'org-1',
+        type: 'LOCAL',
+        publicUrl: null,
+        bucket: null,
+        region: null,
+        endpoint: null,
+      },
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+        endpoint: null,
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // LOCAL provenance on a LOCAL /uploads path is a distinct backend when
+        // the platform base is S3: keep the LOCAL id.
+        {
+          id: 'local-row',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/local.png',
+          storageProviderId: 'local-1',
+        },
+        {
+          id: 'local-bare-row',
+          organizationId: 'org-1',
+          path: '/uploads/org-1/local.png',
+          storageProviderId: 'local-1',
+        },
+        // Folder-derived BYO id whose bytes live on platform storage: repair it.
+        {
+          id: 'wrong-byo',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: 'r2-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).repairFileStorageProvenance(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'wrong-byo', storageProviderId: 'r2-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not scan File on boot for a platform-only deployment', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    const fileFindMany = vi.fn(async () => []);
+    const fileUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const prisma = {
+      ...tx,
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      storageProviderConfig: {
+        findMany: vi.fn(async (args: any) => {
+          // The secret re-encryption scan selects credentials; keep it empty
+          // so this stub only feeds the provenance context.
+          if (args?.select?.credentials) return [];
+          return [
+            {
+              id: 'local-1',
+              organizationId: 'org-1',
+              type: 'LOCAL',
+              publicUrl: null,
+              bucket: null,
+              region: null,
+              endpoint: null,
+            },
+          ];
+        }),
+      },
+      file: {
+        findMany: fileFindMany,
+        updateMany: fileUpdateMany,
+        update: vi.fn(),
+      },
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    const provenanceScans = fileFindMany.mock.calls.filter(
+      (call) => (call[0] as any)?.select?.storageProviderId,
+    );
+    expect(provenanceScans).toHaveLength(0);
+    expect(fileUpdateMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('BackfillService — storage identity key reconciliation (KAN-2307)', () => {
@@ -3808,11 +4170,11 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'legacy-poster-row',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: {
         storageIdentityKeys: expect.arrayContaining([
-          'storage-identity:v4',
+          'storage-identity:v5',
           'path:https://app.example.com/uploads/org-1/video.mp4',
           'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
           'key:org-1:2026/01/15/poster.jpg',
@@ -3844,7 +4206,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
         },
         orderBy: { id: 'asc' },
       }),
@@ -3853,12 +4215,45 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
       expect.objectContaining({
         data: {
           storageIdentityKeys: expect.arrayContaining([
-            'storage-identity:v4',
+            'storage-identity:v5',
             'path:https://app.example.com/uploads/org-1/empty.png',
           ]),
         },
       }),
     );
+  });
+
+  it('reconciles a v4-marked converted TIFF row with the v5 marker and original-TIFF identity', async () => {
+    const pngPath = 'https://app.example.com/uploads/org-1/scan.png';
+    const tiffPath = 'https://app.example.com/uploads/org-1/scan.tif';
+    const queryRaw = vi.fn().mockResolvedValueOnce([
+      {
+        id: 'converted-tiff-row',
+        organizationId: 'org-1',
+        path: pngPath,
+        thumbnail: null,
+        metadata: { originalTiffPath: tiffPath },
+        storageProviderId: null,
+      },
+    ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const db = { file, $queryRaw: queryRaw };
+
+    await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'converted-tiff-row',
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
+      },
+      data: {
+        storageIdentityKeys: expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${pngPath}`,
+          `path:${tiffPath}`,
+        ]),
+      },
+    });
   });
 });
 
@@ -3893,7 +4288,7 @@ describe('BackfillService — periodic storage identity reconciliation (KAN-2716
     expect(data).not.toContain('unresolved');
     expect(data).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://pub-x.r2.dev/abc.png',
       ]),
     );
@@ -3932,7 +4327,7 @@ describe('BackfillService — storage identity reconciliation metadata failures 
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'row-1',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: { storageIdentityKeys: ['unresolved'] },
     });

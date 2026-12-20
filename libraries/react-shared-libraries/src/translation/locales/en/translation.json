@@ -7737,6 +7737,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "ZigZag",
   "designer_filter_failed": "Couldn't apply that filter",
+  "designer_layer_cleanup_failed": "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored.",
   "designer_fit_to_canvas": "Fit to canvas",
   "designer_fit_to_frame": "Fit to frame",
   "designer_fitted_to": "fitted to {{size}}px",

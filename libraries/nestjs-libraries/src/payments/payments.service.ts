@@ -88,11 +88,20 @@ interface Binding {
   customerRef: string | null;
 }
 
+export interface OrganizationDeletionSubscriptionIdentity {
+  id: string | null;
+  provider: string | null;
+  providerSubscriptionRef: string | null;
+  identifier: string | null;
+}
+
 export interface OrganizationDeletionCancellationPlan {
   organizationId: string;
   providerId: string;
   customerRef: string;
   capability: PaymentsCapability;
+  /** Local row binding captured before the vendor cancellation. */
+  subscription: OrganizationDeletionSubscriptionIdentity;
 }
 
 interface AddonLease {
@@ -810,14 +819,14 @@ export class PaymentsService {
       );
     }
 
-    const liveState = await this._vendorSubscriptionStateForDeletion(
+    const vendorState = await this._vendorSubscriptionStateForDeletion(
       subscription,
       providerId,
       customerRef,
       capability
     );
-    if (liveState !== 'live') {
-      if (liveState === 'canceled') {
+    if (vendorState.status !== 'live') {
+      if (vendorState.status === 'canceled') {
         this._logger.warn(
           `Vendor ${providerId} reports no live subscription for org ${organizationId}; the stale local row can be erased without a vendor cancellation`
         );
@@ -827,13 +836,32 @@ export class PaymentsService {
 
     if (!capability.cancelNow) {
       // Store subscriptions are billed by the store; only the customer can turn
-      // them off, and auto-renew off still reads as live until expiry.
+      // them off. Auto-renew off still reports a live state until expiry, but
+      // `cancelAt` proves no further charge will be attempted, so the local row
+      // can be erased safely.
+      if (vendorState.cancelAt) {
+        this._logger.log(
+          `Store subscription for org ${organizationId} has auto-renew off (ends ${vendorState.cancelAt.toISOString()}); erasing without a vendor cancellation`
+        );
+        return null;
+      }
       throw new BadRequestException(
         `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings before deleting the organization.`
       );
     }
 
-    return { organizationId, providerId, customerRef, capability };
+    return {
+      organizationId,
+      providerId,
+      customerRef,
+      capability,
+      subscription: {
+        id: subscription.id ?? null,
+        provider: subscription.provider ?? null,
+        providerSubscriptionRef: subscription.providerSubscriptionRef ?? null,
+        identifier: subscription.identifier ?? null,
+      },
+    };
   }
 
   /**
@@ -900,9 +928,15 @@ export class PaymentsService {
     providerId: string,
     customerRef: string,
     capability: PaymentsCapability
-  ): Promise<'live' | 'canceled' | 'none'> {
+  ): Promise<{
+    status: 'live' | 'canceled' | 'none';
+    cancelAt: Date | null;
+  }> {
     if (!capability.fetchSubscriptionState) {
-      return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+      return {
+        status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+        cancelAt: null,
+      };
     }
     let state: NormalizedSubscriptionState | null;
     try {
@@ -920,9 +954,15 @@ export class PaymentsService {
       );
     }
     if (state) {
-      return state.status === 'canceled' ? 'canceled' : 'live';
+      return {
+        status: state.status === 'canceled' ? 'canceled' : 'live',
+        cancelAt: state.cancelAt ?? null,
+      };
     }
-    return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+    return {
+      status: this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none',
+      cancelAt: null,
+    };
   }
 
   /**
@@ -1699,19 +1739,33 @@ export class PaymentsService {
       return { ok: true };
     }
     const quantities = await cap.listAddonQuantities(customerRef);
+    const pastDueTypes = new Set(
+      (cap.listPastDueAddonTypes ? await cap.listPastDueAddonTypes(customerRef) : []).filter(
+        (type): type is AddonType => type in ADDONS
+      )
+    );
     const payload: Partial<Record<AddonExtraColumn, number>> = {};
     for (const type of Object.keys(ADDONS) as AddonType[]) {
+      if (pastDueTypes.has(type)) {
+        // Dunning: leave the previously paid packs and their extra column
+        // untouched. A failed renewal or declined increase (past_due) must not
+        // disable capacity; the add-on's final cancellation syncs the decrease.
+        continue;
+      }
       payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
     }
     // The vendor read is unbounded; if the lease expired or was taken over while
     // it ran, reject before persisting stale quantities.
     await lease?.assertHeld();
-    await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    if (Object.keys(payload).length > 0) {
+      await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    }
     // Prune on every pass instead of inferring a decrease from the pre-update
-    // snapshot: pruning is idempotent and re-reads the stored extras, so a
-    // retry after the quantity write commits and pruning fails still converges.
-    // A reduced add-on frees capacity immediately instead of waiting for a
-    // base-plan event.
+    // snapshot: pruning is idempotent and re-reads the stored extras, so a retry
+    // after the quantity write commits and pruning fails still converges. This
+    // also runs while an add-on is past_due: its column was preserved in the
+    // update above, so pruning leaves its paid capacity in place while still
+    // converging other changes and re-enabling seats after an increase.
     await this._subscriptionService.pruneToPlanLimits(org.id);
     return { ok: true };
   }
@@ -2153,7 +2207,7 @@ export class PaymentsService {
               cap,
               event.type,
               event.customerRef,
-              org.id,
+              org,
               state,
               dbSub!
             )
@@ -2410,7 +2464,7 @@ export class PaymentsService {
           await this._notifyPaymentFailed(
             providerId,
             event.customerRef,
-            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+            "We couldn't process your latest add-on payment. Your paid add-on capacity stays active while the payment is retried, so please update your billing details.",
             context,
             'notify.payment_failed.addon',
           );
@@ -2454,6 +2508,30 @@ export class PaymentsService {
             event.identifier
           );
           return { ok: false };
+        }
+        // Only a mid-period subscription-level cancellation (PayPal
+        // BILLING.SUBSCRIPTION.CANCELLED, marked preservePaidTime by its
+        // adapter) may defer teardown: when the live row for the same ref
+        // already has a future cancelAt, record the event and keep the paid
+        // access until the expiry sweep tears the row down at cancelAt.
+        // Refund/void/revoke/delete events from any provider tear down at once.
+        const sameSubscriptionRef =
+          !!dbSub &&
+          !!event.providerSubscriptionRef &&
+          (dbSub.providerSubscriptionRef
+            ? dbSub.providerSubscriptionRef === event.providerSubscriptionRef
+            : !!event.identifier && event.identifier === dbSub.identifier);
+        const cancelAt = dbSub?.cancelAt ? new Date(dbSub.cancelAt) : null;
+        if (
+          event.preservePaidTime === true &&
+          dbSub &&
+          isSubscriptionLive(dbSub) &&
+          sameSubscriptionRef &&
+          cancelAt &&
+          Number.isFinite(cancelAt.getTime()) &&
+          cancelAt.getTime() > Date.now()
+        ) {
+          return { ok: true };
         }
         // The BASE subscription ended (an add-on's own end arrives as
         // `addons.changed`). Cancel every remaining add-on too, or a
@@ -2989,7 +3067,7 @@ export class PaymentsService {
     cap: PaymentsCapability,
     eventType: string,
     customerRef: string,
-    orgId: string,
+    org: Organization,
     state: NormalizedSubscriptionState,
     subscription: { providerSubscriptionRef?: string | null; identifier?: string | null }
   ): Promise<boolean> {
@@ -3019,9 +3097,25 @@ export class PaymentsService {
     const result = await cap.cancelSubscription(customerRef, eventRef);
     this._logger.warn(
       result.canceled
-        ? `Cancelled duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${orgId} is on ${storedRef} — the extra subscription was cancelled`
-        : `Duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${orgId} is on ${storedRef}, but the vendor reported nothing left to cancel`
+        ? `Cancelled duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${org.id} is on ${storedRef} — the extra subscription was cancelled`
+        : `Duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${org.id} is on ${storedRef}, but the vendor reported nothing left to cancel`
     );
+    if (result.canceled) {
+      // The customer may already have been charged for the duplicate's first
+      // period. Cancelling the subscription stops future billing but does not
+      // return that money, so tell an operator (warning + audit + email) with
+      // the duplicate and kept subscription refs to inspect/refund by hand.
+      await this._notifyBillingOperator({
+        action: 'duplicate_cancelled',
+        providerId,
+        org,
+        customerRef,
+        duplicateSubscriptionRef: eventRef,
+        storedSubscriptionRef: storedRef,
+        eventType,
+        autoRevoked: false,
+      });
+    }
     return result.canceled;
   }
 
@@ -3290,13 +3384,14 @@ export class PaymentsService {
 
   /**
    * Operator-facing billing alert for async money movements that bypass the
-   * refund HTTP path (Stripe-dashboard refunds, chargebacks). Always logs a
-   * warning and records an audit row when the org resolves, and emails
+   * refund HTTP path (Stripe-dashboard refunds, chargebacks) and for cancelled
+   * duplicate subscriptions whose first charge was kept. Always logs a warning
+   * and records an audit row when the org resolves, and emails
    * ADMIN_NOTIFICATIONS_EMAIL when configured. Non-fatal by design: an alert
    * failure must not block the entitlement teardown or webhook acknowledgement.
    */
   private async _notifyBillingOperator(params: {
-    action: 'refunded' | 'disputed';
+    action: 'refunded' | 'disputed' | 'duplicate_cancelled';
     providerId: string;
     org: Organization | null;
     customerRef: string;
@@ -3306,24 +3401,40 @@ export class PaymentsService {
     currency?: string;
     fullRefund?: boolean;
     reason?: string;
+    duplicateSubscriptionRef?: string;
+    storedSubscriptionRef?: string;
+    eventType?: string;
     autoRevoked: boolean;
     operatorDecision?: 'keep' | 'cancelled';
     cancellationError?: string;
   }) {
-    const outcome = params.autoRevoked
-      ? 'subscription revoked immediately'
-      : params.cancellationError
-        ? `subscription NOT revoked: ${params.cancellationError}`
-        : params.operatorDecision === 'cancelled'
-          ? 'subscription already cancelled by the operator refund'
-          : params.operatorDecision === 'keep'
-            ? 'subscription kept active by operator refund decision'
-            : 'subscription left active; operator action required';
+    const isDuplicate = params.action === 'duplicate_cancelled';
+    const outcome = isDuplicate
+      ? `duplicate subscription ${params.duplicateSubscriptionRef ?? 'unknown'} cancelled; kept subscription ${
+          params.storedSubscriptionRef ?? 'unknown'
+        }; its charge was not refunded — operator action required`
+      : params.autoRevoked
+        ? 'subscription revoked immediately'
+        : params.cancellationError
+          ? `subscription NOT revoked: ${params.cancellationError}`
+          : params.operatorDecision === 'cancelled'
+            ? 'subscription already cancelled by the operator refund'
+            : params.operatorDecision === 'keep'
+              ? 'subscription kept active by operator refund decision'
+              : 'subscription left active; operator action required';
     this._logger.warn(
       `Billing operator alert (${params.action}) for ${params.providerId} customer ${
         params.customerRef
       }${params.org ? ` org ${params.org.id}` : ''}${
         params.chargeId ? ` charge ${params.chargeId}` : ''
+      }${
+        params.duplicateSubscriptionRef
+          ? ` duplicate subscription ${params.duplicateSubscriptionRef}`
+          : ''
+      }${
+        params.storedSubscriptionRef
+          ? ` kept subscription ${params.storedSubscriptionRef}`
+          : ''
       }${
         params.amountCents !== undefined
           ? ` amount ${params.amountCents} ${params.currency || ''}`.trimEnd()
@@ -3334,7 +3445,9 @@ export class PaymentsService {
       try {
         await this._audit.record({
           orgId: params.org.id,
-          action: `billing.charge.${params.action}`,
+          action: isDuplicate
+            ? 'billing.subscription.duplicate_cancelled'
+            : `billing.charge.${params.action}`,
           resource: 'subscription',
           resourceId: params.org.id,
           metadata: {
@@ -3347,6 +3460,14 @@ export class PaymentsService {
             fullRefund: params.fullRefund ?? null,
             reason: params.reason ?? null,
             autoRevoked: params.autoRevoked,
+            ...(params.duplicateSubscriptionRef
+              ? { duplicateSubscriptionRef: params.duplicateSubscriptionRef }
+              : {}),
+            ...(params.storedSubscriptionRef
+              ? { storedSubscriptionRef: params.storedSubscriptionRef }
+              : {}),
+            ...(params.eventType ? { eventType: params.eventType } : {}),
+            ...(isDuplicate ? { chargeRefunded: false } : {}),
             ...(params.operatorDecision
               ? { operatorDecision: params.operatorDecision }
               : {}),
@@ -3372,14 +3493,24 @@ export class PaymentsService {
         : 'unknown';
     const refundKind = params.fullRefund === false ? 'partial refund' : 'refund';
     const subject =
-      params.action === 'disputed'
-        ? `Billing alert: chargeback dispute for ${params.org?.name || params.customerRef}`
-        : `Billing alert: ${refundKind} for ${params.org?.name || params.customerRef}`;
+      params.action === 'duplicate_cancelled'
+        ? `Billing alert: duplicate subscription cancelled for ${params.org?.name || params.customerRef}`
+        : params.action === 'disputed'
+          ? `Billing alert: chargeback dispute for ${params.org?.name || params.customerRef}`
+          : `Billing alert: ${refundKind} for ${params.org?.name || params.customerRef}`;
     const html = `<ul>
   <li><strong>Provider:</strong> ${escapeHtml(params.providerId)}</li>
   <li><strong>Organization:</strong> ${orgLabel}</li>
   <li><strong>Customer:</strong> ${escapeHtml(params.customerRef)}</li>
-  ${params.chargeId ? `<li><strong>Charge:</strong> ${escapeHtml(params.chargeId)}</li>` : ''}
+  ${params.duplicateSubscriptionRef ? `<li><strong>Duplicate subscription:</strong> ${escapeHtml(params.duplicateSubscriptionRef)} (cancelled)</li>` : ''}
+  ${params.storedSubscriptionRef ? `<li><strong>Kept subscription:</strong> ${escapeHtml(params.storedSubscriptionRef)}</li>` : ''}
+  ${
+    params.chargeId
+      ? `<li><strong>Charge:</strong> ${escapeHtml(params.chargeId)}</li>`
+      : isDuplicate
+        ? `<li><strong>Charge:</strong> not recorded on the subscription webhook — inspect the duplicate subscription's charge and refund it if needed</li>`
+        : ''
+  }
   ${params.disputeId ? `<li><strong>Dispute:</strong> ${escapeHtml(params.disputeId)}</li>` : ''}
   <li><strong>Amount:</strong> ${escapeHtml(amountLabel)}</li>
   ${params.action === 'refunded' ? `<li><strong>Type:</strong> ${params.fullRefund ? 'full refund' : 'partial refund'}</li>` : ''}
@@ -3393,7 +3524,9 @@ export class PaymentsService {
           ? 'already cancelled by the operator refund'
           : params.operatorDecision === 'keep'
             ? 'kept active by operator refund decision (cancelSubscription=false)'
-            : 'left active — review and cancel if needed'
+            : isDuplicate
+              ? 'duplicate cancelled; kept subscription left active; duplicate charge kept — refund if needed'
+              : 'left active — review and cancel if needed'
   }</li>
   <li><strong>Time:</strong> ${new Date().toISOString()}</li>
 </ul>`;

@@ -217,6 +217,20 @@ describe('EmailService', () => {
     expect(mockAdapter.send).not.toHaveBeenCalled();
   });
 
+  it('KAN-2791: early-returns for synthetic login placeholder addresses', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue({
+      ...mockAdapter,
+      send: vi.fn().mockRejectedValue(new Error('provider rejected domain')),
+    });
+
+    await expect(
+      service.sendEmailSync('fb_1@facebook.login.postmill.local', 'S', '<p>H</p>')
+    ).resolves.toBeUndefined();
+
+    expect(mockCreateLog).not.toHaveBeenCalled();
+    expect(mockAdapter.send).not.toHaveBeenCalled();
+  });
+
   it('early-returns when EMAIL_FROM_ADDRESS is missing', async () => {
     delete process.env.EMAIL_FROM_ADDRESS;
     await service.sendEmailSync('a@b.com', 'S', '<p>H</p>');

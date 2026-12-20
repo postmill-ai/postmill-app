@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   HttpException,
   Param,
   Patch,
@@ -10,6 +11,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { User } from '@prisma/client';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { DeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/users/deletion.service';
 import { LimitOverridesDto } from '@postmill-ai/nestjs-libraries/dtos/billing/limit-overrides.dto';
 import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-admin.guard';
 
@@ -23,7 +25,8 @@ import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-a
 @UseGuards(SuperAdminGuard)
 export class AdminOrgsController {
   constructor(
-    private readonly _subscriptionService: SubscriptionService
+    private readonly _subscriptionService: SubscriptionService,
+    private readonly _deletionService: DeletionService
   ) {}
 
   private _assertSuperAdmin(user: User) {
@@ -46,5 +49,17 @@ export class AdminOrgsController {
       orgId,
       body.overrides as Record<string, number | null>
     );
+  }
+
+  // Release a vendor-cancelled OrganizationDeletionIntent that would otherwise
+  // block membership admission until the erasure retries. Backend-only,
+  // super-admin gated (same admin app contract as limit-overrides).
+  @Delete('/:orgId/deletion-claim')
+  releaseDeletionClaim(
+    @GetUserFromRequest() user: User,
+    @Param('orgId') orgId: string
+  ) {
+    this._assertSuperAdmin(user);
+    return this._deletionService.releaseOrganizationDeletionClaim(orgId);
   }
 }

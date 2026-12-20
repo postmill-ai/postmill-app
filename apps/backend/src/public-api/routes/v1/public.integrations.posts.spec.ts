@@ -300,6 +300,9 @@ describe('PublicIntegrationsController.changePostStatus — imported post guard'
       {} as any,
     );
     const startWorkflow = vi.spyOn(postsService, 'startWorkflow').mockResolvedValue(undefined);
+    const permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
     const ctrl = new PublicIntegrationsController(
       {} as any,
       postsService,
@@ -310,6 +313,7 @@ describe('PublicIntegrationsController.changePostStatus — imported post guard'
       {} as any,
       {} as any,
       {} as any,
+      permissionsService as any,
     );
 
     await expect(
@@ -351,6 +355,9 @@ describe('PublicIntegrationsController.changePostStatus — KAN-2754 public sche
     const validatePosts = vi
       .spyOn(postsService, 'validatePosts')
       .mockResolvedValue([]);
+    const permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
     const ctrl = new PublicIntegrationsController(
       {} as any,
       postsService,
@@ -361,6 +368,7 @@ describe('PublicIntegrationsController.changePostStatus — KAN-2754 public sche
       {} as any,
       {} as any,
       {} as any,
+      permissionsService as any,
     );
     return { ctrl, postRepository, startWorkflow, validatePosts };
   };
@@ -607,6 +615,7 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       {}, // storageService
       {}, // aiDefaults
       {}, // aiMediaService
+      {}, // permissionsService
       { resolve: vi.fn().mockResolvedValue(undefined) } // channelEgressService
     );
 
@@ -758,6 +767,7 @@ describe('PublicIntegrationsController.integration-trigger — channel VPN egres
       {}, // storageService
       {}, // aiDefaults
       {}, // aiMediaService
+      {}, // permissionsService
       channelEgressService
     );
     return { ctrl, seen: () => seen, channelEgressService };
@@ -1350,6 +1360,7 @@ describe('PublicIntegrationsController.integration-trigger channel egress', () =
       {},
       integrationManager,
       { refresh },
+      {},
       {},
       {},
       {},

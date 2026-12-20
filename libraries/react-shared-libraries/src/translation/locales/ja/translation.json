@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "風",
   "designer_filter_zigzag": "ジグザグ",
   "designer_filter_failed": "そのフィルターを適用できませんでした",
+  "designer_layer_cleanup_failed": "そのレイヤーを保存できず、アップロードされたコピーも削除できませんでした。コピーは保存されたままです。",
   "designer_fit_to_canvas": "キャンバスに合わせる",
   "designer_fit_to_frame": "フレームに合わせる",
   "designer_fitted_to": "{{size}}pxに合わせました",

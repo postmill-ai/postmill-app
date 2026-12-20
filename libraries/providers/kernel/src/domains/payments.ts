@@ -144,6 +144,15 @@ export type NormalizedPaymentEvent =
       providerSubscriptionRef?: string;
       /** App purchase id (`Subscription.identifier`); fallback matcher for legacy rows without a ref. */
       identifier?: string;
+      /**
+       * Set only on a mid-period cancellation the vendor applied immediately at
+       * the subscription level (PayPal `BILLING.SUBSCRIPTION.CANCELLED`) where
+       * paid time may still remain. The orchestrator honors it only when the
+       * live row for this same ref already carries a future `cancelAt`: the
+       * event is recorded and the expiry sweep tears the row down at `cancelAt`.
+       * Refund/void/revoke/delete events must NOT set this — they tear down now.
+       */
+      preservePaidTime?: boolean;
     })
   | (NormalizedEventBase & {
       type: 'payment.succeeded';
@@ -415,6 +424,12 @@ export interface PaymentsCapability {
   cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
+  /**
+   * Add-on types whose vendor subscription is `past_due` (in dunning). The
+   * orchestrator preserves their previously paid capacity during dunning instead
+   * of treating their absence from `listAddonQuantities` as a decrease.
+   */
+  listPastDueAddonTypes?(customerRef: string): Promise<string[]>;
 
   // ---- charges ----
   listCharges?(customerRef: string): Promise<PaymentsCharge[]>;
