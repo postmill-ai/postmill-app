@@ -187,6 +187,26 @@ describe('PostsRepository', () => {
         data: { state: 'QUEUE' },
       });
     });
+
+    it('writes a bumped publishDate when re-queueing (KAN-2821)', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+      const publishDate = new Date('2026-12-20T12:01:00.000Z');
+
+      await expect(
+        repository.changePostStatus('post-1', 'QUEUE', 'org-1', publishDate)
+      ).resolves.toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: { in: ['DRAFT', 'QUEUE', 'ERROR'] },
+          deletedAt: null,
+        },
+        data: { state: 'QUEUE', publishDate },
+      });
+    });
   });
 
   describe('markPublishAttempt (KAN-948)', () => {

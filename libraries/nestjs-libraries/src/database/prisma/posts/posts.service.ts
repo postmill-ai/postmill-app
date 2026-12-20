@@ -2423,7 +2423,22 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    const changed = await this._postRepository.changePostStatus(id, state, orgId);
+    // KAN-2821: re-queueing an ERROR or QUEUE row with a passed publishDate
+    // must bump it like retryPost does. Otherwise the hourly aged-out sweep
+    // can flip the freshly queued row back to ERROR before the worker claims
+    // it. DRAFT rows are already gated by assertPostReadyToSchedule above.
+    let publishDate: Date | undefined;
+    if (
+      state === State.QUEUE &&
+      (getPostById.state === State.ERROR || getPostById.state === State.QUEUE) &&
+      getPostById.publishDate &&
+      dayjs(getPostById.publishDate).isBefore(dayjs())
+    ) {
+      publishDate = dayjs().add(1, 'minute').toDate();
+    }
+    const changed = publishDate
+      ? await this._postRepository.changePostStatus(id, state, orgId, publishDate)
+      : await this._postRepository.changePostStatus(id, state, orgId);
     if (!changed) {
       throw new BadRequestException(
         'Only draft, queued, or failed posts can change status'

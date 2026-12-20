@@ -1865,7 +1865,12 @@ export class PostsRepository {
     }
   }
 
-  async changePostStatus(id: string, state: State, orgId: string) {
+  async changePostStatus(
+    id: string,
+    state: State,
+    orgId: string,
+    publishDate?: Date
+  ) {
     const { count } = await this._post.model.post.updateMany({
       where: {
         id,
@@ -1873,7 +1878,10 @@ export class PostsRepository {
         state: { in: [State.DRAFT, State.QUEUE, State.ERROR] },
         deletedAt: null,
       },
-      data: { state },
+      data: {
+        state,
+        ...(publishDate ? { publishDate } : {}),
+      },
     });
     return count;
   }
