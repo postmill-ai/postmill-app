@@ -7670,6 +7670,7 @@
   "designer_copy_promotion": "Texto promocional",
   "designer_copy_type": "Tipo de texto",
   "designer_couldnt_read_layer": "No se pudieron leer los píxeles de esa capa",
+  "designer_layer_save_failed": "No se pudo guardar esa capa. Puede que falte, esté bloqueada o congelada.",
   "designer_create_clipping_mask": "Crear máscara de recorte",
   "designer_creating_drafts_ellipsis": "Creando borradores...",
   "designer_curves_editor": "Editor de curvas",

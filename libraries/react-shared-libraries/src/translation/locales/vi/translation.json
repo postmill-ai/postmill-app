@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Nội dung quảng bá",
   "designer_copy_type": "Loại nội dung",
   "designer_couldnt_read_layer": "Không đọc được điểm ảnh của lớp đó",
+  "designer_layer_save_failed": "Không thể lưu lớp đó. Lớp có thể đã bị xóa, bị khóa hoặc bị đóng băng.",
   "designer_create_clipping_mask": "Tạo mặt nạ cắt",
   "designer_creating_drafts_ellipsis": "Đang tạo bản nháp...",
   "designer_curves_editor": "Trình chỉnh đường cong",

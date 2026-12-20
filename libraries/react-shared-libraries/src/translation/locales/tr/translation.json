@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Tanıtım metni",
   "designer_copy_type": "Metin türü",
   "designer_couldnt_read_layer": "Bu katmanın pikselleri okunamadı",
+  "designer_layer_save_failed": "Bu katman kaydedilemedi. Katman eksik, kilitli veya dondurulmuş olabilir.",
   "designer_create_clipping_mask": "Kırpma Maskesi Oluştur",
   "designer_creating_drafts_ellipsis": "Taslaklar oluşturuluyor...",
   "designer_curves_editor": "Eğri düzenleyici",

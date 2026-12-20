@@ -7670,6 +7670,7 @@
   "designer_copy_promotion": "Texte promotionnel",
   "designer_copy_type": "Type de texte",
   "designer_couldnt_read_layer": "Impossible de lire les pixels de ce calque",
+  "designer_layer_save_failed": "Impossible d'enregistrer ce calque. Il est peut-être manquant, verrouillé ou figé.",
   "designer_create_clipping_mask": "Créer un masque d'écrêtage",
   "designer_creating_drafts_ellipsis": "Création des brouillons...",
   "designer_curves_editor": "Éditeur de courbes",
