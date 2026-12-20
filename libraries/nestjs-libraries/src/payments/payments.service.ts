@@ -2622,11 +2622,25 @@ export class PaymentsService {
           (refundDecision.cancelled ||
             !canRevokeLocally ||
             (decisionIdentityRecorded && !cancelledSubscriptionMatches));
+        // A refund/dispute event carries the vendor subscription the charge
+        // paid for. Only a charge for the live base subscription may revoke
+        // the entitlement; a charge for an add-on, a cancelled duplicate or
+        // replaced subscription, or an unresolved one only alerts the operator.
+        const chargeSubscriptionRef =
+          refundEvent?.providerSubscriptionRef ?? disputeEvent?.providerSubscriptionRef;
+        const chargeIsAddon = refundEvent?.isAddon ?? disputeEvent?.isAddon ?? false;
+        const targetsLiveBaseSubscription =
+          !!dbSub &&
+          !chargeIsAddon &&
+          !!chargeSubscriptionRef &&
+          dbSub.providerSubscriptionRef === chargeSubscriptionRef;
         // Policy: a full refund or an opened dispute revokes the entitlement
         // immediately unless the operator refund path explicitly kept it
         // active; a partial refund only alerts an operator to decide.
         const shouldRevoke =
-          !operatorKeptActive && (isDisputed || refundEvent?.fullRefund === true);
+          !operatorKeptActive &&
+          targetsLiveBaseSubscription &&
+          (isDisputed || refundEvent?.fullRefund === true);
         const disputeId = disputeEvent?.providerDisputeRef;
         const amountCents = refundEvent?.amountCents ?? disputeEvent?.amountCents;
         const currency = refundEvent?.currency ?? disputeEvent?.currency;
