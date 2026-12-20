@@ -7861,6 +7861,7 @@
   "designer_filter_wind": "Ветер",
   "designer_filter_zigzag": "Зигзаг",
   "designer_filter_failed": "Не удалось применить этот фильтр",
+  "designer_layer_cleanup_failed": "Не удалось сохранить этот слой и удалить загруженную копию. Копия остаётся сохранённой.",
   "designer_fit_to_canvas": "Вписать в холст",
   "designer_fit_to_frame": "Вписать в рамку",
   "designer_fitted_to": "вписано в {{size}} px",

@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "바람",
   "designer_filter_zigzag": "지그재그",
   "designer_filter_failed": "해당 필터를 적용할 수 없습니다",
+  "designer_layer_cleanup_failed": "레이어를 저장하지 못했고 업로드된 사본도 삭제하지 못했습니다. 사본은 계속 저장되어 있습니다.",
   "designer_fit_to_canvas": "캔버스에 맞추기",
   "designer_fit_to_frame": "프레임에 맞추기",
   "designer_fitted_to": "{{size}}px에 맞춤",

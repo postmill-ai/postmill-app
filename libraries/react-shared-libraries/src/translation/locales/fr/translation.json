@@ -7742,6 +7742,7 @@
   "designer_filter_wind": "Vent",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Impossible d'appliquer ce filtre",
+  "designer_layer_cleanup_failed": "Impossible d’enregistrer ce calque et de supprimer la copie téléversée. Elle reste stockée.",
   "designer_fit_to_canvas": "Ajuster au canevas",
   "designer_fit_to_frame": "Ajuster au cadre",
   "designer_fitted_to": "ajusté à {{size}} px",

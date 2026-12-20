@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "Zickzack",
   "designer_filter_failed": "Der Filter konnte nicht angewendet werden",
+  "designer_layer_cleanup_failed": "Die Ebene konnte nicht gespeichert und die hochgeladene Kopie nicht gelöscht werden. Sie bleibt gespeichert.",
   "designer_fit_to_canvas": "An Canvas anpassen",
   "designer_fit_to_frame": "An Rahmen anpassen",
   "designer_fitted_to": "angepasst an {{size}} px",

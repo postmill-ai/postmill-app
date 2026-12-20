@@ -7742,6 +7742,7 @@
   "designer_filter_wind": "Vento",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Impossibile applicare quel filtro",
+  "designer_layer_cleanup_failed": "Impossibile salvare il livello e eliminare la copia caricata. Resta archiviata.",
   "designer_fit_to_canvas": "Adatta alla tela",
   "designer_fit_to_frame": "Adatta alla cornice",
   "designer_fitted_to": "adattato a {{size}} px",

@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Rüzgar",
   "designer_filter_zigzag": "Zikzak",
   "designer_filter_failed": "Bu filtre uygulanamadı",
+  "designer_layer_cleanup_failed": "Bu katman kaydedilemedi ve yüklenen kopya silinemedi. Kopya depolanmış olarak kalıyor.",
   "designer_fit_to_canvas": "Tuvale sığdır",
   "designer_fit_to_frame": "Çerçeveye sığdır",
   "designer_fitted_to": "{{size}}px'e sığdırıldı",

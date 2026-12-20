@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Wind",
   "designer_filter_zigzag": "Zigzag",
   "designer_filter_failed": "Kan dat filter niet toepassen",
+  "designer_layer_cleanup_failed": "De laag kon niet worden opgeslagen en de geüploade kopie kon niet worden verwijderd. Deze blijft opgeslagen.",
   "designer_fit_to_canvas": "Aanpassen aan canvas",
   "designer_fit_to_frame": "Aanpassen aan kader",
   "designer_fitted_to": "aangepast aan {{size}} px",

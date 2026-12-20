@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "风",
   "designer_filter_zigzag": "锯齿状",
   "designer_filter_failed": "无法应用该滤镜",
+  "designer_layer_cleanup_failed": "无法保存该图层，也无法删除上传的副本。副本仍保留在存储中。",
   "designer_fit_to_canvas": "适应画布",
   "designer_fit_to_frame": "适应画框",
   "designer_fitted_to": "已适配到 {{size}}px",
