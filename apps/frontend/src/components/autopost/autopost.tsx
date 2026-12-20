@@ -18,6 +18,7 @@ import { Slider } from '@postmill-ai/react/form/slider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { useIntegrationsList } from '@postmill-ai/frontend/components/shared/use-integrations-list';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -85,27 +86,7 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
   const syncLast = useWatch({ name: 'syncLast', control: form.control });
   const integrations = useWatch({ name: 'integrations', control: form.control });
 
-  const integration = useCallback(async () => {
-    const res = await fetch('/integrations/list');
-    // The shared fetch returns the response instead of throwing on 4xx/5xx.
-    // PickPlatforms calls integrations.filter(...), so an error envelope (or a
-    // 2xx without the integrations array) must not reach it as data.
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({} as any));
-      const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      throw Object.assign(
-        new Error(message || t('failed_loading_integrations', 'Failed to load integrations')),
-        { status: res.status }
-      );
-    }
-    const data = await res.json().catch(() => null);
-    return { integrations: Array.isArray(data?.integrations) ? data.integrations : [] };
-  }, [fetch, t]);
-  const { data: dataList, isLoading, error: integrationsError } = useSWR('integrations', integration, {
-    revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
-    revalidateOnMount: true, refreshWhenHidden: false, refreshWhenOffline: false,
-    shouldRetryOnError: shouldRetryReadError,
-  });
+  const { data: dataList, isLoading, error: integrationsError } = useIntegrationsList();
 
   const changeIntegration = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     const findValue = options.find((o) => o.value === e.target.value)!;
