@@ -27,6 +27,7 @@ describe('SaveMediaInformationDto thumbnail validation', () => {
 
   it.each([
     'https://cdn.example.com/org-1/thumb.jpg',
+    'http://localhost:4200/uploads/org-1/thumb.jpg',
     '/thumbs/thumb.jpg',
     'thumbs/thumb.jpg',
     'legacy/thumb.jpg',

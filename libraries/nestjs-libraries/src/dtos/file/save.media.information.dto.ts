@@ -21,7 +21,9 @@ const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
  */
 export function isMediaThumbnail(value: unknown): boolean {
   if (typeof value !== 'string' || !value) return false;
-  if (isURL(value)) return true;
+  // Local installs and self-hosted Compose services use bare hostnames such as
+  // http://localhost:4200 (see .env.example FRONTEND_URL).
+  if (isURL(value, { require_tld: false })) return true;
   if (URI_SCHEME.test(value) || value.startsWith('//')) return false;
   return canonicalizeStorageObjectPath(value) !== null;
 }
