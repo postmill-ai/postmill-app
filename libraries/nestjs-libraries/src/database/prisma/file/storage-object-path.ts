@@ -805,11 +805,11 @@ export function unresolvedStorageIdentityKey(): string {
 export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v4';
 
 /**
- * Identity keys persisted on each File row for its path, thumbnail and
- * metadata.generatedPosterUrl, plus the schema marker used to detect stale
- * rows. Computed from the stored strings at write time (and backfilled for
- * existing rows) so the refusal-cleanup reference guard is a bounded indexed
- * lookup instead of a scan over every File row.
+ * Identity keys persisted on each File row for its path, thumbnail,
+ * metadata.generatedPosterUrl and metadata.originalTiffPath, plus the schema
+ * marker used to detect stale rows. Computed from the stored strings at write
+ * time (and backfilled for existing rows) so the refusal-cleanup reference
+ * guard is a bounded indexed lookup instead of a scan over every File row.
  */
 export function generatedPosterUrlFromMetadata(
   metadata: unknown,
@@ -818,6 +818,22 @@ export function generatedPosterUrlFromMetadata(
     return null;
   }
   const value = (metadata as Record<string, unknown>).generatedPosterUrl;
+  return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * Legacy TIFF bytes retained after the boot backfill converted a row to PNG
+ * (KAN-2744 / KAN-2822). The original object stays owned by the row so file
+ * delete, retention purge, organization erasure and the storage-reference
+ * guard all keep tracking it.
+ */
+export function originalTiffPathFromMetadata(
+  metadata: unknown,
+): string | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return null;
+  }
+  const value = (metadata as Record<string, unknown>).originalTiffPath;
   return typeof value === 'string' && value ? value : null;
 }
 
@@ -926,6 +942,7 @@ export function storedFileStorageIdentityKeys(
   thumbnail?: string | null,
   generatedPosterUrl?: string | null,
   options: StoredStorageIdentityOptions = {},
+  originalTiffPath?: string | null,
 ): string[] {
   if (options.unresolved) {
     return [unresolvedStorageIdentityKey()];
@@ -938,6 +955,7 @@ export function storedFileStorageIdentityKeys(
     { value: path, secondary: false },
     { value: thumbnail, secondary: true },
     { value: generatedPosterUrl, secondary: true },
+    { value: originalTiffPath, secondary: true },
   ];
   for (const { value: candidate, secondary } of candidates) {
     if (!candidate) continue;

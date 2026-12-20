@@ -65,6 +65,7 @@ import {
 
 import {
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
   unresolvedStorageIdentityKey,
@@ -1174,8 +1175,13 @@ export class OrgImportService {
         const thumbnail =
           typeof row.thumbnail === 'string' ? row.thumbnail : null;
         const poster = generatedPosterUrlFromMetadata(row.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
         const secondaryPaths = [
-          ...new Set([thumbnail, poster].filter((path): path is string => !!path)),
+          ...new Set(
+            [thumbnail, poster, originalTiffPath].filter(
+              (path): path is string => !!path
+            )
+          ),
         ].filter((path) => path !== stage.path);
         let owners = new Map<string, string | null>();
         let unresolvedIdentity = false;
@@ -1202,7 +1208,7 @@ export class OrgImportService {
         };
         const providerIds = [
           ...new Set(
-            [stage.path, thumbnail, poster]
+            [stage.path, thumbnail, poster, originalTiffPath]
               .filter((path): path is string => typeof path === 'string' && !!path)
               .map((path) => entryProvider(path))
               .filter((id): id is string => typeof id === 'string' && !!id),
@@ -1289,6 +1295,7 @@ export class OrgImportService {
             thumbnail,
             poster,
             identityOptions,
+            originalTiffPath,
           );
         }
       }

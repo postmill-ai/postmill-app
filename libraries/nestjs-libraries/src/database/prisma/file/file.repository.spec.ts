@@ -412,6 +412,18 @@ describe('FileRepository — storage reference tracking', () => {
               equals: '/uploads/org-1/export.png?x=1',
             },
           },
+          {
+            metadata: {
+              path: ['originalTiffPath'],
+              equals: '/uploads/org-1/export.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['originalTiffPath'],
+              equals: '/uploads/org-1/export.png?x=1',
+            },
+          },
         ],
       },
       select: { id: true },

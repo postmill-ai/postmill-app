@@ -22,6 +22,7 @@ import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/uploa
 import {
   canonicalizeStoragePrefix,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storagePathForLog,
   storageProviderTypeUsesFlatKey,
   type StorageConfigIdentityMetadata,
@@ -1334,9 +1335,10 @@ export class StorageService {
         }
 
         const poster = generatedPosterUrlFromMetadata(media.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(media.metadata);
         const secondaryPaths = [
           ...new Set(
-            [media.thumbnail, poster].filter(
+            [media.thumbnail, poster, originalTiffPath].filter(
               (path): path is string => typeof path === 'string' && !!path
             )
           ),

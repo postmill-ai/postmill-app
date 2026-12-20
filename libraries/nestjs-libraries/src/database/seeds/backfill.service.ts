@@ -14,6 +14,7 @@ import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import {
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
@@ -36,7 +37,10 @@ import {
   getTiffPageCount,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import {
   pickPostCounters,
   POST_COUNTER_METRICS,
@@ -62,6 +66,9 @@ const TIFF_CONVERSION_CONCURRENCY = 4;
 // by default, overridable via UPLOAD_IMAGE_MAX_BYTES) so a huge scan cannot be
 // buffered into memory on every boot.
 const TIFF_BACKFILL_MAX_BYTES = UPLOAD_LIMITS.image.maxBytes;
+// KAN-2822: deterministic skips (over the cap, multi-page, undecodable) are
+// permanently marked so later boots and other instances do not re-download them.
+const TIFF_BACKFILL_SKIPPED_KEY = 'tiffBackfillSkipped';
 // A compare-and-set repoint can lose to a concurrent save or to another
 // worker converting a second inline asset in the same document. Re-read and
 // re-apply a bounded number of times before giving the row back for a later boot.
@@ -155,7 +162,7 @@ async function readStoredTiffCapped(
   }
   const buffer = await adapter.readFile(path);
   if (buffer.length > maxBytes) {
-    throw new Error(reason);
+    throw new CappedStreamError(reason);
   }
   return buffer;
 }
@@ -1400,6 +1407,20 @@ export class BackfillService {
           deletedAt: null,
           type: 'document',
           path: { contains: '.tif', mode: 'insensitive' },
+          OR: [
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: Prisma.AnyNull,
+              },
+            },
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: false,
+              },
+            },
+          ],
           // Keyset paging on the id, not a Prisma cursor: a converted row no
           // longer matches `type: 'document'`, so a cursor + skip would drop
           // the first unprocessed row of the page.
@@ -1461,6 +1482,7 @@ export class BackfillService {
           `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
           `conversion cap`,
       );
+      await this._markTiffRowSkipped(db, row, 'document');
       return 'failed';
     }
 
@@ -1477,19 +1499,34 @@ export class BackfillService {
       return 'failed';
     }
 
-    let png: ConvertedPng;
+    let tiff: Buffer;
     try {
-      const tiff = await readStoredTiffCapped(
+      tiff = await readStoredTiffCapped(
         adapter,
         row.path,
         TIFF_BACKFILL_MAX_BYTES,
       );
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      if (e instanceof CappedStreamError) {
+        await this._markTiffRowSkipped(db, row, 'document');
+      }
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
       const pages = await getTiffPageCount(tiff);
       if (pages > 1) {
         this._logger.warn(
           `TIFF media row ${row.id} left as a document: multi-page TIFF ` +
             `(${pages} pages) is not converted`,
         );
+        await this._markTiffRowSkipped(db, row, 'document');
         return 'failed';
       }
       png = await convertTiffToPng(tiff);
@@ -1499,6 +1536,7 @@ export class BackfillService {
           (e as Error).message.split('\n')[0]
         }`,
       );
+      await this._markTiffRowSkipped(db, row, 'document');
       return 'failed';
     }
 
@@ -1514,6 +1552,13 @@ export class BackfillService {
       return 'failed';
     }
 
+    const nextMetadata = {
+      ...metadataRecord(row.metadata),
+      mimeType: 'image/png',
+      width: png.width,
+      height: png.height,
+      originalTiffPath: row.path,
+    };
     let count = 0;
     try {
       const identityOptions = await this.storedFileIdentityOptions(
@@ -1521,7 +1566,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: row.metadata,
+          metadata: nextMetadata as Prisma.InputJsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,
@@ -1546,19 +1591,15 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
-            generatedPosterUrlFromMetadata(row.metadata),
+            generatedPosterUrlFromMetadata(nextMetadata),
             identityOptions,
+            originalTiffPathFromMetadata(nextMetadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
           fileSize: png.data.length,
-          metadata: {
-            ...metadataRecord(row.metadata),
-            mimeType: 'image/png',
-            width: png.width,
-            height: png.height,
-          } as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.InputJsonValue,
         },
       });
       count = result.count;
@@ -1584,6 +1625,46 @@ export class BackfillService {
     // so deleting the object would make the original bytes unrecoverable. Live
     // posts that still reference the old path keep working too.
     return 'converted';
+  }
+
+  /**
+   * KAN-2822: permanently mark a deterministic TIFF skip (over the cap,
+   * multi-page or undecodable) so later boots and other instances do not
+   * re-download it. Compare-and-set against the scanned row leaves a
+   * concurrently edited row retryable instead of clobbering it.
+   */
+  private async _markTiffRowSkipped(
+    db: Pick<PrismaService, 'file'>,
+    row: TiffBackfillRow,
+    type: 'document' | 'image',
+  ): Promise<void> {
+    try {
+      await db.file.updateMany({
+        where: {
+          id: row.id,
+          type,
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          metadata: {
+            ...metadataRecord(row.metadata),
+            [TIFF_BACKFILL_SKIPPED_KEY]: true,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id}: could not record the skipped marker (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+    }
   }
 
   private async _removeTiffObject(
@@ -1688,6 +1769,20 @@ export class BackfillService {
           deletedAt: null,
           type: 'image',
           path: { contains: '.tif', mode: 'insensitive' },
+          OR: [
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: Prisma.AnyNull,
+              },
+            },
+            {
+              metadata: {
+                path: [TIFF_BACKFILL_SKIPPED_KEY],
+                equals: false,
+              },
+            },
+          ],
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: {
@@ -1750,6 +1845,7 @@ export class BackfillService {
           `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
           `conversion cap`,
       );
+      await this._markTiffRowSkipped(db, row, 'image');
       return 'failed';
     }
 
@@ -1766,13 +1862,27 @@ export class BackfillService {
       return 'failed';
     }
 
-    let png: ConvertedPng;
+    let tiff: Buffer;
     try {
-      const tiff = await readStoredTiffCapped(
+      tiff = await readStoredTiffCapped(
         adapter,
         row.path,
         TIFF_BACKFILL_MAX_BYTES,
       );
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      if (e instanceof CappedStreamError) {
+        await this._markTiffRowSkipped(db, row, 'image');
+      }
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
       png = await convertTiffToPng(tiff);
     } catch (e) {
       this._logger.warn(
@@ -1780,6 +1890,7 @@ export class BackfillService {
           (e as Error).message.split('\n')[0]
         }`,
       );
+      await this._markTiffRowSkipped(db, row, 'image');
       return 'failed';
     }
 
@@ -1839,6 +1950,12 @@ export class BackfillService {
     // The converted row dedupes by its PNG hash from now on, matching #1839's
     // store-time path, rather than carrying the hash of the old TIFF bytes.
     const pngHash = createHash('sha256').update(png.data).digest('hex');
+    const nextMetadata = {
+      ...metadataRecord(row.metadata),
+      mime: 'image/png',
+      designerInlineSha256: pngHash,
+      originalTiffPath: row.path,
+    };
     let count = 0;
     try {
       const identityOptions = await this.storedFileIdentityOptions(
@@ -1846,7 +1963,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: row.metadata,
+          metadata: nextMetadata as Prisma.InputJsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,
@@ -1869,17 +1986,14 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
-            generatedPosterUrlFromMetadata(row.metadata),
+            generatedPosterUrlFromMetadata(nextMetadata),
             identityOptions,
+            originalTiffPathFromMetadata(nextMetadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
-          metadata: {
-            ...metadataRecord(row.metadata),
-            mime: 'image/png',
-            designerInlineSha256: pngHash,
-          } as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.InputJsonValue,
         },
       });
       count = result.count;
@@ -2271,9 +2385,10 @@ export class BackfillService {
   ): Promise<StoredStorageIdentityOptions> {
     const primaryProviderId = row.storageProviderId ?? null;
     const poster = generatedPosterUrlFromMetadata(row.metadata);
+    const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
     const secondaryPaths = [
       ...new Set(
-        [row.thumbnail, poster].filter(
+        [row.thumbnail, poster, originalTiffPath].filter(
           (path): path is string => typeof path === 'string' && !!path,
         ),
       ),
@@ -2303,7 +2418,7 @@ export class BackfillService {
     };
     const providerIds = [
       ...new Set(
-        [row.path, row.thumbnail, poster]
+        [row.path, row.thumbnail, poster, originalTiffPath]
           .filter((path): path is string => typeof path === 'string' && !!path)
           .map((path) => entryProvider(path))
           .filter((id): id is string => typeof id === 'string' && !!id),
@@ -2462,6 +2577,7 @@ export class BackfillService {
               row.thumbnail,
               generatedPosterUrlFromMetadata(row.metadata),
               identityOptions,
+              originalTiffPathFromMetadata(row.metadata),
             ),
           },
         });

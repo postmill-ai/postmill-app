@@ -5,6 +5,7 @@ import {
   canonicalizeStoragePrefix,
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   storedFileStorageIdentityKeys,
@@ -421,6 +422,28 @@ describe('storage-object-path — canonical identities', () => {
       { storagePrefixes: ['https://cdn.example.com/org-1/'] },
     );
     expect(malformedOwned).toContain('unresolved');
+  });
+
+  it('persists retained original TIFF identities and extracts the path from metadata', () => {
+    expect(
+      originalTiffPathFromMetadata({ originalTiffPath: '/uploads/org-1/scan.tif' })
+    ).toBe('/uploads/org-1/scan.tif');
+    expect(originalTiffPathFromMetadata({ originalTiffPath: '' })).toBeNull();
+    expect(originalTiffPathFromMetadata({ originalTiffPath: 42 })).toBeNull();
+    expect(originalTiffPathFromMetadata(null)).toBeNull();
+
+    const keys = new Set(
+      storedFileStorageIdentityKeys(
+        'org-1',
+        'https://app.example.com/uploads/org-1/scan.png',
+        null,
+        null,
+        {},
+        'https://app.example.com/uploads/org-1/./scan.tif'
+      )
+    );
+    expect(keys.has('path:https://app.example.com/uploads/org-1/scan.tif')).toBe(true);
+    expect(keys.has('key:org-1:scan.tif')).toBe(true);
   });
 
   it('persists generated poster identities alongside path and thumbnail', () => {
