@@ -84,6 +84,15 @@ describe('stripLinks', () => {
     expect(stripLinks('Read https://example.com/path now')).toBe('Read now');
   });
 
+  it('removes URLs with non-ASCII letters and CJK slugs', () => {
+    expect(stripLinks('Read https://de.wikipedia.org/wiki/München now')).toBe(
+      'Read now'
+    );
+    expect(stripLinks('Read https://zh.wikipedia.org/wiki/中文 now')).toBe(
+      'Read now'
+    );
+  });
+
   it('keeps non-ASCII text directly after a URL', () => {
     expect(
       stripLinks('詳細はhttps://example.com/pageをご覧ください')
@@ -95,6 +104,10 @@ describe('stripLinks', () => {
 
   it('keeps an emoji directly after a URL', () => {
     expect(stripLinks('Check https://example.com/page😀')).toBe('Check 😀');
+  });
+
+  it('keeps CJK punctuation directly after a URL', () => {
+    expect(stripLinks('詳細はhttps://example.com/page。次')).toBe('詳細は。次');
   });
 });
 
@@ -130,6 +143,17 @@ describe('extractLinks', () => {
       'https://example.com/page',
     ]);
   });
+
+  it('keeps non-ASCII letters and CJK slugs inside URLs', () => {
+    expect(
+      extractLinks(
+        'See https://de.wikipedia.org/wiki/München and https://zh.wikipedia.org/wiki/中文 now'
+      )
+    ).toEqual([
+      'https://de.wikipedia.org/wiki/München',
+      'https://zh.wikipedia.org/wiki/中文',
+    ]);
+  });
 });
 
 describe('replaceLinks', () => {
@@ -145,6 +169,15 @@ describe('linkRegex', () => {
     expect(
       'see https://example.technology/path?q=1 then'.match(linkRegex())?.[0]
     ).toBe('https://example.technology/path?q=1');
+  });
+
+  it.each([
+    'https://de.wikipedia.org/wiki/München',
+    'https://zh.wikipedia.org/wiki/中文',
+    'https://ja.wikipedia.org/wiki/東京_(city)',
+  ])('matches %s whole in both link patterns', (url) => {
+    expect(`see ${url} then`.match(linkRegex())?.[0]).toBe(url);
+    expect(`see ${url} then`.match(permissiveLinkRegex())?.[0]).toBe(url);
   });
 
   it('returns a fresh global regex on every call', () => {
@@ -210,6 +243,17 @@ describe('permissive links', () => {
     );
   });
 
+  it('keeps non-ASCII letters and CJK slugs inside URLs', () => {
+    expect(
+      extractPermissiveLinks(
+        'See https://de.wikipedia.org/wiki/München and https://zh.wikipedia.org/wiki/中文 now'
+      )
+    ).toEqual([
+      'https://de.wikipedia.org/wiki/München',
+      'https://zh.wikipedia.org/wiki/中文',
+    ]);
+  });
+
   it('returns a fresh global permissive regex on every call', () => {
     const first = permissiveLinkRegex();
     const second = permissiveLinkRegex();
@@ -225,6 +269,24 @@ describe('ReDoS safety', () => {
     const startedAt = Date.now();
 
     expect(extractLinks(adversarial)).toHaveLength(1);
+
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+  });
+
+  it('handles a large non-ASCII adversarial URL candidate without catastrophic backtracking', () => {
+    const adversarial =
+      'https://example.com/' +
+      '東'.repeat(50_000) +
+      '😀' +
+      'a'.repeat(100_000);
+    const startedAt = Date.now();
+
+    expect(extractLinks(adversarial)).toEqual([
+      'https://example.com/' + '東'.repeat(50_000),
+    ]);
+    expect(extractPermissiveLinks(adversarial)).toEqual([
+      'https://example.com/' + '東'.repeat(50_000),
+    ]);
 
     expect(Date.now() - startedAt).toBeLessThan(1000);
   });

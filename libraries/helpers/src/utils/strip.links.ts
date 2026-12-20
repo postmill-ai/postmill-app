@@ -1,16 +1,29 @@
 // Shared by the composer's link detection, the short-linking service, and the
 // post-publish text sanitizers so they all recognize the same destinations.
 //
-// The default pattern deliberately stops at whitespace, quotes, non-ASCII
-// characters (which cannot appear unescaped in a URL — CJK text and emoji
-// commonly follow a link without a space) and the punctuation that separates
-// adjacent text (`,` `;` `!`), then trims the punctuation that belongs to the
+// URLs may contain non-ASCII letters (for example `München` or a CJK slug),
+// but cannot contain unescaped emoji or CJK punctuation. CJK prose is often
+// glued directly to an ASCII URL without a space (`.../pageをご覧ください`), so
+// CJK letters only join the URL at a segment boundary (after an ASCII URL
+// delimiter or another CJK letter). That keeps `.../wiki/東京` whole while
+// stopping `.../pageをご覧ください` before the glued text. The default pattern
+// also stops at whitespace, quotes and the punctuation that separates adjacent
+// text (`,` `;` `!`), then trims the punctuation that belongs to the
 // surrounding sentence. That keeps balanced parentheses inside a URL
 // (Wikipedia-style links) while leaving an unbalanced closing bracket, full
-// stop, etc. in the text. It is also ReDoS-safe: the only quantifier is a
-// single greedy character class, and trimming is a linear scan of the matched
-// candidate.
-export const linkRegex = () => /https?:\/\/[^\s<>"',;!\u0080-\uFFFF]+/g;
+// stop, etc. in the text. It is also ReDoS-safe: every alternative consumes a
+// single code point and trimming is a linear scan of the matched candidate.
+const CJK_SCRIPT =
+  '[\\p{Script_Extensions=Han}\\p{Script_Extensions=Hiragana}\\p{Script_Extensions=Katakana}\\p{Script_Extensions=Hangul}]';
+const CJK_LETTER = `(?=[\\p{L}])${CJK_SCRIPT}`;
+const NON_CJK_LETTER = `(?:(?!${CJK_SCRIPT})\\p{L}|\\p{M})`;
+const ASCII_URL_CHAR = `[^\\s<>"',;!\\u0080-\\u{10FFFF}]`;
+const URL_CHAR = `(?:${ASCII_URL_CHAR}|${NON_CJK_LETTER})`;
+const URL_SEGMENT_BOUNDARY = `[/?=&#.:@%+,~_\\-]`;
+const CJK_URL_CHAR = `(?<=${URL_SEGMENT_BOUNDARY}|${CJK_SCRIPT})${CJK_LETTER}`;
+
+export const linkRegex = () =>
+  new RegExp(`https?:\\/\\/(?:${URL_CHAR}|${CJK_URL_CHAR})+`, 'gu');
 
 // Short-link providers must receive the complete destination URL: `,`, `;` and
 // `!` are valid inside paths and query strings (for example `?ids=1,2`). Keep
@@ -19,7 +32,10 @@ export const linkRegex = () => /https?:\/\/[^\s<>"',;!\u0080-\uFFFF]+/g;
 // consumes one character (or one separator plus a lookahead), so matching stays
 // linear and ReDoS-safe.
 export const permissiveLinkRegex = () =>
-  /https?:\/\/(?:[^\s<>"',;!\u0080-\uFFFF]|[,;!](?!https?:\/\/))+/g;
+  new RegExp(
+    `https?:\\/\\/(?:${URL_CHAR}|${CJK_URL_CHAR}|[,;!](?!https?:\\/\\/))+`,
+    'gu'
+  );
 
 const TRAILING_URL_PUNCTUATION = /[)\]}>.,;:!?'"<]$/;
 
