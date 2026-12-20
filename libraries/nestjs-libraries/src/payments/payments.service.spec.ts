@@ -1004,7 +1004,7 @@ describe('handleWebhook pipeline', () => {
     const subscriptionRepository = {
       getOrganizationByCustomerId: vi.fn().mockResolvedValue(ORG),
       getSubscriptionByCustomerId: vi.fn().mockResolvedValue(null),
-      getSubscription: vi.fn().mockResolvedValue({}),
+      getSubscription: vi.fn().mockResolvedValue({ provider: 'stripe' }),
       createOrUpdateSubscription: vi.fn().mockResolvedValue(undefined),
     };
     const integrationService = {
