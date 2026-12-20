@@ -23,7 +23,12 @@ export function isMediaThumbnail(value: unknown): boolean {
   if (typeof value !== 'string' || !value) return false;
   if (isURL(value)) return true;
   if (URI_SCHEME.test(value) || value.startsWith('//')) return false;
-  return canonicalizeStorageObjectPath(value) !== null;
+  const canonical = canonicalizeStorageObjectPath(value);
+  return (
+    canonical !== null &&
+    !URI_SCHEME.test(canonical) &&
+    !canonical.startsWith('//')
+  );
 }
 
 @ValidatorConstraint({ name: 'IsMediaThumbnail', async: false })

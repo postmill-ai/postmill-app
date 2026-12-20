@@ -38,6 +38,9 @@ describe('SaveMediaInformationDto thumbnail validation', () => {
 
   it.each([
     'javascript:alert(1)',
+    '%6aavascript:alert(1)',
+    'javascript%3Aalert(1)',
+    '%4Aavascript%3Aalert(1)',
     '//evil.example.com/thumb.jpg',
     '../secret.jpg',
     '/thumbs/../secret.jpg',
