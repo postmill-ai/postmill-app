@@ -122,6 +122,21 @@ describe('stripLinks', () => {
     );
   });
 
+  it('keeps glued Han and Hangul prose after URL trailing delimiters', () => {
+    expect(stripLinks('请看https://example.com/查看详情')).toBe(
+      '请看查看详情'
+    );
+    expect(stripLinks('请看https://example.com/?查看详情')).toBe(
+      '请看?查看详情'
+    );
+    expect(stripLinks('详细はhttps://example.com/詳細です')).toBe(
+      '详细は詳細です'
+    );
+    expect(stripLinks('자세한 내용 https://example.com/자세히')).toBe(
+      '자세한 내용 자세히'
+    );
+  });
+
   it('keeps glued CJK prose after a CJK slug', () => {
     expect(
       stripLinks('詳細はhttps://example.com/wiki/中文をご覧ください')
@@ -197,6 +212,30 @@ describe('extractLinks', () => {
     ).toEqual(['https://example.com/wiki/中文']);
   });
 
+  it('keeps glued Han and Hangul prose outside URLs', () => {
+    expect(extractLinks('请看https://example.com/查看详情')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractLinks('请看https://example.com/?查看详情')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractLinks('详细はhttps://example.com/詳細です')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractLinks('자세한 내용 https://example.com/자세히')).toEqual([
+      'https://example.com/',
+    ]);
+  });
+
+  it('keeps hiragana slugs and query values whole', () => {
+    expect(
+      extractLinks('See https://ja.wikipedia.org/wiki/お知らせ now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/お知らせ']);
+    expect(
+      extractLinks('See https://example.com/search?q=こんにちは now')
+    ).toEqual(['https://example.com/search?q=こんにちは']);
+  });
+
   it('keeps glued non-Latin prose outside URLs', () => {
     expect(extractLinks('https://example.com/pageподробнее')).toEqual([
       'https://example.com/page',
@@ -229,6 +268,8 @@ describe('linkRegex', () => {
     'https://de.wikipedia.org/wiki/München',
     'https://zh.wikipedia.org/wiki/中文',
     'https://ja.wikipedia.org/wiki/東京_(city)',
+    'https://ja.wikipedia.org/wiki/お知らせ',
+    'https://example.com/search?q=こんにちは',
   ])('matches %s whole in both link patterns', (url) => {
     expect(`see ${url} then`.match(linkRegex())?.[0]).toBe(url);
     expect(`see ${url} then`.match(permissiveLinkRegex())?.[0]).toBe(url);
@@ -325,6 +366,30 @@ describe('permissive links', () => {
     ).toEqual(['https://example.com/wiki/中文']);
   });
 
+  it('keeps glued Han and Hangul prose outside URLs', () => {
+    expect(extractPermissiveLinks('请看https://example.com/查看详情')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractPermissiveLinks('请看https://example.com/?查看详情')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(extractPermissiveLinks('详细はhttps://example.com/詳細です')).toEqual([
+      'https://example.com/',
+    ]);
+    expect(
+      extractPermissiveLinks('자세한 내용 https://example.com/자세히')
+    ).toEqual(['https://example.com/']);
+  });
+
+  it('keeps hiragana slugs and query values whole', () => {
+    expect(
+      extractPermissiveLinks('See https://ja.wikipedia.org/wiki/お知らせ now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/お知らせ']);
+    expect(
+      extractPermissiveLinks('See https://example.com/search?q=こんにちは now')
+    ).toEqual(['https://example.com/search?q=こんにちは']);
+  });
+
   it('keeps glued non-Latin prose outside URLs', () => {
     expect(
       extractPermissiveLinks('https://example.com/pageподробнее')
@@ -358,17 +423,17 @@ describe('ReDoS safety', () => {
 
   it('handles a large non-ASCII adversarial URL candidate without catastrophic backtracking', () => {
     const adversarial =
-      'https://example.com/' +
+      'https://example.com/wiki/' +
       '東'.repeat(50_000) +
       '😀' +
       'a'.repeat(100_000);
     const startedAt = Date.now();
 
     expect(extractLinks(adversarial)).toEqual([
-      'https://example.com/' + '東'.repeat(50_000),
+      'https://example.com/wiki/' + '東'.repeat(50_000),
     ]);
     expect(extractPermissiveLinks(adversarial)).toEqual([
-      'https://example.com/' + '東'.repeat(50_000),
+      'https://example.com/wiki/' + '東'.repeat(50_000),
     ]);
 
     expect(Date.now() - startedAt).toBeLessThan(1000);
