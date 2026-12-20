@@ -137,6 +137,27 @@ release's migrations (a Kubernetes `startupProbe`). With several replicas, roll 
 and scale up once it is healthy. Prisma lets only one replica apply migrations; the others exit when
 their advisory-lock wait times out and are restarted.
 
+Rolling upgrades are supported across v1.7.x and v2.0.0 without draining old writers first. The
+v2.0.0 notification recipient delivery is staged: new replicas write per-recipient rows to the
+additive `NotificationDelivery` table and never write unread rows to the legacy `NotificationRead`
+marker table, so v1.7.x replicas still count new notifications as unread and keep rendering them.
+New readers keep base-written notifications (including rows written during the transition)
+visible and unread through legacy-compatible predicates; per-recipient deletes on legacy rows
+stage a delivery tombstone rather than a legacy read marker. A repeatable boot reconciliation
+materializes delivery rows for legacy notifications (`recipientScoped = false`) and flips their `recipientScoped` flag; it
+runs on every backend start, so after old replicas are drained a restart of a v2.0.0 replica (or
+the next deploy) reconciles the transition rows before any can remain permanently legacy-shaped.
+See `agents/notifications.md` § Recipient-scoped in-app state for the full compatibility matrix.
+Digest delivery is staged the same way: a v2.0.0 claim moves the batch from
+`NotificationDigestQueue` into `NotificationDigestDelivery`, so v1.7.x digest workers cannot see or
+delete a claimed batch; stop old digest workers and drain their pending sends before the v2.0.0
+digest workers run to avoid a select-before-move duplicate.
+Lifetime-code receipts are preserved across the boundary too: a v2.0.0 organization teardown
+detaches legacy-visible `UsedCodes` rows (`orgId` becomes `NULL`) and a trigger turns direct or
+cascaded deletes of attached receipts into the same detach, while an insert trigger mirrors every
+receipt into `RedeemedLifetimeCode`, so v1.7.x replicas still see redeemed codes as used until
+they are drained and cleanup cannot free a code.
+
 ## Graceful shutdown
 
 On `SIGTERM`/`SIGINT` the backend stops accepting HTTP work, closes idle keep-alive and
@@ -161,14 +182,14 @@ broken traffic. Fatal (boot-blocking) issues:
   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION` or `S3_PUBLIC_URL` missing,
   or with a non-HTTP(S) `S3_PUBLIC_URL`/`S3_ENDPOINT`
 
-The exit fires when `NODE_ENV=production` (and `NOT_SECURED` is unset), or anywhere
-`CONFIG_CHECK_STRICT` is set. In local development without `CONFIG_CHECK_STRICT`, these are
-warnings and the backend still starts. All other configuration problems
+The exit fires when `NODE_ENV=production` (`NOT_SECURED` does not bypass it), or anywhere
+`CONFIG_CHECK_STRICT` is `true` or `1`. In local development without `CONFIG_CHECK_STRICT`,
+these are warnings and the backend still starts. All other configuration problems
 (unrecognized env vars, missing `ENCRYPTION_KEY`, etc.) remain non-fatal warnings.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CONFIG_CHECK_STRICT` | _(unset)_ | When set, fatal config issues exit the process **everywhere** (including dev), not just in production. |
+| `CONFIG_CHECK_STRICT` | _(unset)_ | Set to `true` or `1` to make fatal config issues exit the process **everywhere** (including dev), not just in production. `false` or `0` leaves it off. |
 
 ## OpenTelemetry tracing
 
@@ -185,4 +206,4 @@ When enabled, Node auto-instrumentations (HTTP, Express/Nest, Postgres, Redis, u
 are registered and traces are shut down cleanly on `SIGTERM`/`SIGINT` alongside the
 graceful-shutdown path.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

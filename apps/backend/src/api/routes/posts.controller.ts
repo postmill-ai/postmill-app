@@ -49,7 +49,9 @@ import { Throttle } from '@nestjs/throttler';
 import {
   AuthorizationActions,
   Sections,
+  SubscriptionException,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
@@ -63,8 +65,29 @@ export class PostsController {
     private _postPauseService: PostPauseService,
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService,
-    private _postDeletionService: PostDeletionService
+    private _postDeletionService: PostDeletionService,
+    private _permissionsService: PermissionsService
   ) {}
+
+  // Moves into the scheduled queue consume the monthly post allowance, but the
+  // status/date decorators run before the body or post state is available. The
+  // route policy uses the non-blocking Update action; a scheduled transition
+  // that would consume capacity (including re-queuing a failed post) re-checks
+  // Create here and answers the same 402 envelope as PoliciesGuard.
+  private async _assertPostScheduleAllowance(org: Organization) {
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      'USER',
+      [[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.POSTS_PER_MONTH)) {
+      throw new SubscriptionException({
+        section: Sections.POSTS_PER_MONTH,
+        action: AuthorizationActions.Create,
+      });
+    }
+  }
 
   @Get('/:id/statistics')
   async getStatistics(
@@ -386,6 +409,7 @@ export class PostsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async generatePosts(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GeneratorDto,
     @Req() req: Request,
     @Res({ passthrough: false }) res: Response
@@ -394,7 +418,7 @@ export class PostsController {
     // is a clean status code, not a truncated NDJSON body.
     let stream: AsyncIterable<unknown>;
     try {
-      stream = await this._agentGraphService.start(org.id, body);
+      stream = await this._agentGraphService.start(org.id, body, user.id);
     } catch (err: any) {
       // The org's own AI provider said no → the global filter answers 502
       // with the provider named, not a Postmill 500.
@@ -469,18 +493,20 @@ export class PostsController {
 
   @Put('/group/:group/date')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
-  changeGroupDate(
+  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  async changeGroupDate(
     @GetOrgFromRequest() org: Organization,
     @Param('group') group: string,
     @Body() body: ChangePostDateDto
   ) {
-    return this._postsService.changeGroupDate(
-      org.id,
-      group,
-      body.date,
-      body.action ?? 'schedule'
-    );
+    const action = body.action ?? 'schedule';
+    if (action === 'schedule') {
+      const posts = await this._postsService.getPostRootsByGroup(org.id, group);
+      if (posts.some((post) => post.state === 'ERROR')) {
+        await this._assertPostScheduleAllowance(org);
+      }
+    }
+    return this._postsService.changeGroupDate(org.id, group, body.date, action);
   }
 
   @Put('/:id/metadata')
@@ -495,18 +521,20 @@ export class PostsController {
 
   @Put('/:id/date')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
-  changeDate(
+  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  async changeDate(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string,
     @Body() body: ChangePostDateDto
   ) {
-    return this._postsService.changeDate(
-      org.id,
-      id,
-      body.date,
-      body.action ?? 'schedule'
-    );
+    const action = body.action ?? 'schedule';
+    if (action === 'schedule') {
+      const post = await this._postsService.getPostById(id, org.id);
+      if (post?.state === 'ERROR') {
+        await this._assertPostScheduleAllowance(org);
+      }
+    }
+    return this._postsService.changeDate(org.id, id, body.date, action);
   }
 
   // In-app status changes (post details) stay on the session-authenticated
@@ -514,12 +542,15 @@ export class PostsController {
   // orgs do not have, so the UI must never depend on it.
   @Put('/:id/status')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
-  changePostStatus(
+  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  async changePostStatus(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string,
     @Body() body: ChangePostStatusDto
   ) {
+    if (body.status === 'schedule') {
+      await this._assertPostScheduleAllowance(org);
+    }
     return this._postsService.changePostStatus(org.id, id, body.status);
   }
 

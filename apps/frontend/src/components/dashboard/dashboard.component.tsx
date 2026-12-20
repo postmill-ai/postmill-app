@@ -17,6 +17,7 @@ import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
 import { dayjsForLanguage } from './dayjs-locale';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -122,8 +123,10 @@ export const DashboardComponent = () => {
     [integrations]
   );
 
-  const from = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
-  const to = dayjs().format('YYYY-MM-DD');
+  // Home and Analytics share one "today": the configured timezone, not the
+  // browser's. The brief window resolves the same zone server-side.
+  const from = newDayjs().subtract(6, 'day').format('YYYY-MM-DD');
+  const to = newDayjs().format('YYYY-MM-DD');
 
   const {
     data: overviewData,
@@ -148,14 +151,15 @@ export const DashboardComponent = () => {
   // Keep the series ISO (KAN-396: the year must not be guessed), with short
   // catalog-formatted ticks and a localized year-bearing full date.
   const chartDateFormat = t('chart_date_format', 'MMM D');
+  const resolvedLanguage = i18next.resolvedLanguage;
   const formatChartDate = useCallback(
     (date: string) =>
-      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
-    [chartDateFormat]
+      dayjsForLanguage(date, resolvedLanguage).format(chartDateFormat),
+    [chartDateFormat, resolvedLanguage]
   );
   const formatChartTooltipDate = useCallback(
-    (date: string) => dayjsForLanguage(date, i18next.resolvedLanguage).format('ll'),
-    []
+    (date: string) => dayjsForLanguage(date, resolvedLanguage).format('ll'),
+    [resolvedLanguage]
   );
 
   return (

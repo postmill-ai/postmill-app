@@ -12,7 +12,7 @@ import { Organization } from '@prisma/client';
 // daily backfill retries it (see findSubscriptionsMissingSchedule).
 const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
 
-/** True for a Prisma unique violation on `UsedCodes.code` (not `id`). */
+/** True for a Prisma unique violation on a redeemed code (not row `id`). */
 function isUsedCodeViolation(err: unknown): boolean {
   const error = err as { code?: string; meta?: { target?: unknown } };
   if (error?.code !== 'P2002') {
@@ -23,6 +23,11 @@ function isUsedCodeViolation(err: unknown): boolean {
     ? target.includes('code')
     : target === 'code';
 }
+
+// `Subscription.provider` for operator/lifetime grants (same value as
+// MANUAL_PROVIDER in payments.service.ts; imported from there it would create a
+// payments.service → subscription.service → repository import cycle).
+const MANUAL_PROVIDER_ID = 'manual';
 
 @Injectable()
 export class SubscriptionRepository {
@@ -35,12 +40,19 @@ export class SubscriptionRepository {
     private _prisma: PrismaService,
   ) {}
 
-  getCode(code: string) {
-    return this._usedCodes.model.usedCodes.findFirst({
-      where: {
-        code,
-      },
-    });
+  async getCode(code: string) {
+    return (
+      (await this._usedCodes.model.usedCodes.findFirst({
+        where: {
+          code,
+        },
+      })) ??
+      (await this._prisma.redeemedLifetimeCode.findUnique({
+        where: {
+          code,
+        },
+      }))
+    );
   }
 
   getSubscriptionByOrganizationId(organizationId: string) {
@@ -83,6 +95,13 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.deleteMany({
       where: {
         organization: this._customerWhere(customerId, provider),
+        // A vendor cancellation only owns rows billed by that vendor: an org
+        // rebound to a manual plan keeps its row even if a checkout bound a
+        // vendor customer ref to it.
+        ...(provider ? { provider } : {}),
+        // A lifetime entitlement has no vendor subscription, so a vendor
+        // cancellation must never tombstone it.
+        isLifetime: false,
       },
     });
   }
@@ -132,7 +151,11 @@ export class SubscriptionRepository {
     code?: string,
     org?: { id: string },
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -141,15 +164,27 @@ export class SubscriptionRepository {
       return;
     }
 
+    // An operator manual grant owns the org binding atomically with the
+    // subscription write. It must not be committed separately: if the upsert
+    // fails after the vendor subscription was cancelled, the org would point
+    // at `manual` with its old tier/provider row still in place.
+    const bindManualGrant = !code && provider === MANUAL_PROVIDER_ID && !!org;
+
     try {
       // One transaction so a losing concurrent redemption leaves no partial
       // grant behind: either the code is reserved and the subscription is
       // written, or neither happens.
       return await this._prisma.$transaction(async (tx) => {
         if (code) {
-          // Reserve the code first. `UsedCodes.code` is unique, so two
-          // simultaneous redemptions of the same code serialize here; the
+          // Record the permanent tombstone before granting anything. It has no
+          // organization link, so it outlives the redeeming org. Both tables
+          // key on `code`, so two simultaneous redemptions serialize here; the
           // second insert blocks until the first commits, then fails P2002.
+          await tx.redeemedLifetimeCode.create({
+            data: {
+              code,
+            },
+          });
           await tx.usedCodes.create({
             data: {
               code,
@@ -161,7 +196,7 @@ export class SubscriptionRepository {
         await tx.subscription.upsert({
           where: {
             organizationId: findOrg.id,
-            ...(!code
+            ...(!code && !bindManualGrant
               ? {
                   organization: this._customerWhere(customerId, provider),
                 }
@@ -176,6 +211,20 @@ export class SubscriptionRepository {
             cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
             deletedAt: null,
             provider,
+            // Manual grants clear stale dunning and deferred-downgrade markers;
+            // vendor events retain their own handling in PaymentsService.applyEvent.
+            ...(provider === MANUAL_PROVIDER_ID
+              ? {
+                  gracePeriodEnd: null,
+                  pendingTier: null,
+                  pendingPeriod: null,
+                  pendingApprovalTier: null,
+                  pendingApprovalPeriod: null,
+                }
+              : {}),
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -193,6 +242,9 @@ export class SubscriptionRepository {
             identifier,
             deletedAt: null,
             provider,
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -209,6 +261,12 @@ export class SubscriptionRepository {
           data: {
             isTrailing,
             allowTrial: false,
+            ...(bindManualGrant
+              ? {
+                  paymentId: customerId,
+                  paymentProvider: provider,
+                }
+              : {}),
           },
         });
       });
@@ -307,18 +365,37 @@ export class SubscriptionRepository {
 
   setPendingTier(
     organizationId: string,
-    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY'
+    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY' | null,
+    period: string | null = null
   ) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { pendingTier: tier },
+      data: { pendingTier: tier, pendingPeriod: period },
     });
   }
 
   clearPendingTier(organizationId: string) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { pendingTier: null },
+      data: { pendingTier: null, pendingPeriod: null },
+    });
+  }
+
+  setPendingApproval(
+    organizationId: string,
+    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
+    period: string
+  ) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { pendingApprovalTier: tier, pendingApprovalPeriod: period },
+    });
+  }
+
+  clearPendingApproval(organizationId: string) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { pendingApprovalTier: null, pendingApprovalPeriod: null },
     });
   }
 
@@ -326,6 +403,15 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
       data: { cancelAt },
+    });
+  }
+
+  // `Organization.isTrailing` is the historical trial marker; the dunning state
+  // lives on the row's `gracePeriodEnd`. Only the trial marker is cleared here.
+  clearTrial(organizationId: string) {
+    return this._organization.model.organization.updateMany({
+      where: { id: organizationId, isTrailing: true },
+      data: { isTrailing: false },
     });
   }
 
@@ -477,21 +563,38 @@ export class SubscriptionRepository {
   applyTier(
     organizationId: string,
     tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
-    totalChannels: number
+    totalChannels: number,
+    period?: string
   ) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { subscriptionTier: tier, totalChannels },
+      data: {
+        subscriptionTier: tier,
+        totalChannels,
+        ...(period ? { period } : {}),
+      },
     });
   }
 
   // Plain single-credit insert (no $transaction) — for metering an operation that has
   // ALREADY succeeded, where wrapping the work in an interactive transaction would risk a
-  // timeout rollback. Idempotency is the caller's responsibility.
-  recordCredit(organizationId: string, type: string) {
-    return this._credits.model.credits.create({
-      data: { organizationId, credits: 1, type },
-    });
+  // timeout rollback. When `jobId` is supplied, the `(jobId, type)` unique index makes
+  // the insert idempotent: a retry that races or follows a committed insert resolves to
+  // the existing row instead of charging twice.
+  async recordCredit(organizationId: string, type: string, jobId?: string) {
+    try {
+      return await this._credits.model.credits.create({
+        data: { organizationId, credits: 1, type, ...(jobId ? { jobId } : {}) },
+      });
+    } catch (err) {
+      if (jobId && (err as { code?: string })?.code === 'P2002') {
+        const existing = await this._credits.model.credits.findFirst({
+          where: { jobId, type },
+        });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   }
 
   updateAddonQuantities(

@@ -15,7 +15,10 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { useIntegrationsList } from '@postmill-ai/frontend/components/shared/use-integrations-list';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
 
@@ -69,11 +72,7 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   const integrations = useWatch({ control: form.control, name: 'integrations' });
   const url = useWatch({ control: form.control, name: 'url' });
 
-  const integrationList = useCallback(async () => (await fetch('/integrations/list')).json(), [fetch]);
-  const { data: dataList, isLoading } = useSWR('integrations', integrationList, {
-    revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
-    revalidateOnMount: true, refreshWhenHidden: false, refreshWhenOffline: false,
-  });
+  const { data: dataList, isLoading, error: integrationsError } = useIntegrationsList();
 
   const changeIntegration = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     const findValue = options.find((o) => o.value === e.target.value)!;
@@ -82,13 +81,26 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    await fetch('/webhooks', {
+    const res = await fetch('/webhooks', {
       method: data?.id ? 'PUT' : 'POST',
       body: JSON.stringify({
         ...(data?.id ? { id: data.id } : {}),
         ...values,
       }),
     });
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a webhook the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('webhook_save_failed', 'Could not save the webhook')),
+          'warning'
+        );
+      }
+      return;
+    }
     toast.show(
       data?.id ? t('webhook_updated_successfully', 'Webhook updated successfully') : t('webhook_added_successfully', 'Webhook added successfully'),
       'success'
@@ -103,13 +115,25 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
     setTestResult(null);
     try {
       const res = await fetch(`/webhooks/test-ping/${data?.id}`, { method: 'POST' });
+      if (!res.ok) {
+        setTestResult({
+          success: false,
+          status: res.status,
+          error: await readErrorMessage(
+            res,
+            t('webhook_ping_error', 'Failed to test webhook')
+          ),
+        });
+        return;
+      }
       const result = await res.json();
       setTestResult(result);
     } catch {
       setTestResult({ success: false, status: 0, error: 'Connection failed' });
+    } finally {
+      setTesting(false);
     }
-    setTesting(false);
-  }, [url, data, fetch]);
+  }, [url, data, fetch, t]);
 
   const toggleEvent = useCallback((event: string) => {
     const current = form.getValues('events') || [];
@@ -155,7 +179,13 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
             {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
           </Select>
 
-          {allIntegrations.value === 'specific' && dataList && !isLoading && (
+          {allIntegrations.value === 'specific' && integrationsError && (
+            <div role="alert" className="text-dangerText text-[13px] mb-[12px]">
+              {integrationsError.message || t('failed_loading_integrations', 'Failed to load integrations')}
+            </div>
+          )}
+
+          {allIntegrations.value === 'specific' && dataList && !isLoading && !integrationsError && (
             <PickPlatforms
               integrations={dataList.integrations}
               selectedIntegrations={integrations as any[]}
@@ -195,8 +225,24 @@ export const Webhooks: FC = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
 
-  const list = useCallback(async () => (await fetch('/webhooks')).json(), [fetch]);
-  const { data, mutate, isLoading, error } = useSWR('webhooks', list);
+  const list = useCallback(async () => {
+    const res = await fetch('/webhooks');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // Parsing an error envelope as the list produced a broken table (or a crash
+    // on `[...data]`); throw so SWR renders the list's own error state.
+    if (!res.ok) {
+      throw Object.assign(
+        new Error(t('failed_loading_webhooks', 'Failed to load webhooks')),
+        { status: res.status }
+      );
+    }
+    return res.json();
+  }, [fetch, t]);
+  const { data, mutate, isLoading, error } = useSWR('webhooks', list, {
+    // 4xx refusals are final; retrying a handled 402 would re-open the payment
+    // dialog on every backoff. 5xx and network errors still retry.
+    shouldRetryOnError: shouldRetryReadError,
+  });
 
   const filtered = useMemo(() => {
     if (!data) return [];
@@ -329,7 +375,7 @@ export const Webhooks: FC = () => {
                       {w.active !== false ? t('active', 'Active') : t('disabled', 'Disabled')}
                     </span>
                   </div>
-                  <div className="text-newTableText text-[12px]">{dayjs(w.createdAt).format(t('webhook_date_format', 'MMM D, YYYY'))}</div>
+                  <div className="text-newTableText text-[12px]">{formatDateForLanguage(w.createdAt, t('webhook_date_format', 'MMM D, YYYY'))}</div>
                   <div className="flex justify-end gap-[8px]">
                     <button onClick={() => testPing(w)} className="text-[12px] text-textColor hover:underline">{t('test', 'Test')}</button>
                     <button onClick={addWebhook(w)} className="text-[12px] text-textColor hover:underline">{t('edit', 'Edit')}</button>

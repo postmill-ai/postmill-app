@@ -5,6 +5,7 @@ import {
   MAX_KNOCKOUTS_PER_DESIGN,
 } from './subject-knockout';
 import type { DesignerElement } from '../../../media/designer-doc/designer-doc.schema';
+import { collectDocFileIds } from '../../../media/designer-doc/doc-file-refs';
 import type { DesignSlot } from '../../ai-designer.types';
 
 const image = (id: string, over: Partial<DesignerElement> = {}): DesignerElement =>
@@ -79,9 +80,49 @@ describe('applyKnockouts', () => {
     expect(patches.get('hero')!.fitMode).toBe('contain');
   });
 
-  it('keeps the original reachable, because a knockout is a treatment', async () => {
+  it('makes the cut-out the filter source and keeps its file id paired with originalSrc', async () => {
+    // `smartFilterSource` reads `originalSrc` first, so freezing the uncut
+    // photo there makes every filter treatment render (and re-bake) the photo
+    // the knockout replaced. The cut-out is the pre-filter source.
     const patches = await applyKnockouts(requests(), deps());
-    expect(patches.get('hero')!.originalSrc).toBe('https://example.test/photo.jpg');
+    expect(patches.get('hero')!.originalSrc).toBe('https://ours.test/cut.png');
+    expect(patches.get('hero')!.originalFileId).toBe('f-cut');
+  });
+
+  it('overwrites a filter-frozen photo source with the cut-out and keeps the treatment', async () => {
+    const treated = [image('hero', {
+      fileId: 'f-orig',
+      originalSrc: 'https://example.test/photo.jpg',
+      originalFileId: 'f-orig',
+      smartFilters: [{ id: 'sharpen' }],
+    })];
+    const patches = await applyKnockouts(
+      knockoutRequests([slot('hero', 'subject-knockout')], treated),
+      deps()
+    );
+    const patch = patches.get('hero')!;
+    expect(patch.smartFilters).toBeUndefined();
+    const merged = { ...treated[0], ...patch } as DesignerElement;
+    expect(merged.smartFilters).toEqual([{ id: 'sharpen' }]);
+    expect(merged.originalSrc).toBe('https://ours.test/cut.png');
+    expect(merged.originalFileId).toBe('f-cut');
+  });
+
+  it('keeps every file the patched element refers to collectable for retention', async () => {
+    const original = image('hero', {
+      fileId: 'f-orig',
+      originalSrc: 'https://example.test/photo.jpg',
+      originalFileId: 'f-orig',
+      maskSrc: 'https://ours.test/mask.png',
+      maskFileId: 'f-mask',
+    });
+    const patches = await applyKnockouts(
+      knockoutRequests([slot('hero', 'subject-knockout')], [original]),
+      deps()
+    );
+    const patched = { ...original, ...patches.get('hero')! } as DesignerElement;
+    expect(patched.originalSrc).toBe('https://ours.test/cut.png');
+    expect(collectDocFileIds(patched)).toEqual(new Set(['f-cut', 'f-mask']));
   });
 
   it('brings the cut-out under our own storage', async () => {
@@ -101,6 +142,19 @@ describe('applyKnockouts', () => {
 
   it('falls back when the cut-out cannot be stored', async () => {
     const d = deps({ importFromUrl: vi.fn(async () => undefined) });
+    const patches = await applyKnockouts(requests(), d);
+    expect(patches.size).toBe(0);
+    expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('could not be stored'));
+  });
+
+  it('falls back when the import has no file id', async () => {
+    // A stored path without a File id would clear the original fileId and
+    // leave the design referencing an untracked object.
+    const d = deps({
+      importFromUrl: vi.fn(async () => ({
+        path: 'https://ours.test/cut.png',
+      })) as any,
+    });
     const patches = await applyKnockouts(requests(), d);
     expect(patches.size).toBe(0);
     expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('could not be stored'));

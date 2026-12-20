@@ -1,5 +1,8 @@
 import { Integration } from '@prisma/client';
 import { ChannelSetupDescriptor } from './social-provider';
+import { redactUrl } from '../redact';
+import type { PostResponse } from './social-provider';
+import type { SocialCommentDTO } from './social';
 import { randomBytes } from 'node:crypto';
 
 /**
@@ -59,6 +62,15 @@ function clearImageDimensionsCache(): void {
 export function setSocialFetchPorts(p: SocialFetchPorts): void {
   clearImageDimensionsCache();
   _ports = p;
+}
+
+/**
+ * True for the port-injected RefreshTokenError (dead/revoked credentials).
+ * Providers use this to keep auth failures fatal while treating other
+ * provider-side failures (throttling, transient errors) as partial-data cases.
+ */
+export function isRefreshTokenError(err: unknown): boolean {
+  return !!_ports?.RefreshTokenError && err instanceof _ports.RefreshTokenError;
 }
 
 /**
@@ -184,11 +196,22 @@ const CREDENTIAL_HEADER_NAMES = [
   'x-amz-security-token',
 ];
 
-// Return the caller's headers without the credential-class entries. Accepts the
-// same shapes as fetch: a `Headers` instance, an array of pairs, or a plain
-// object (case-insensitive match on the header name).
+// Request-body header names fetch drops when a redirect turns the request into
+// a body-less GET.
+const REQUEST_BODY_HEADER_NAMES = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+];
+
+// Return the caller's headers without the named entries. Accepts the same
+// shapes as fetch: a `Headers` instance, an array of pairs, or a plain object
+// (case-insensitive match on the header name).
 function stripCredentialHeaders(
-  headers: HeadersInit | undefined | null
+  headers: HeadersInit | undefined | null,
+  names: string[] = CREDENTIAL_HEADER_NAMES
 ): Record<string, string> | undefined {
   if (!headers) {
     return undefined;
@@ -201,7 +224,7 @@ function stripCredentialHeaders(
         ? (headers as [string, string][])
         : Object.entries(headers as Record<string, string>);
   for (const [key, value] of entries) {
-    if (!CREDENTIAL_HEADER_NAMES.includes(key.toLowerCase())) {
+    if (!names.includes(key.toLowerCase())) {
       out[key] = value as string;
     }
   }
@@ -276,6 +299,24 @@ function isRateLimited(status: number, body: string): boolean {
   );
 }
 
+const IDEMPOTENT_METHODS = new Set([
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'TRACE',
+  'PUT',
+  'DELETE',
+]);
+
+// HTTP 500 is ambiguous: the platform may have already performed the write
+// before failing to send its response. Retrying a non-idempotent mutation
+// (POST/PATCH) can therefore duplicate a post or comment that was in fact
+// created, so surface the failure once and let the caller check before retrying.
+// Methods not on the idempotent list are treated as unsafe.
+function isIdempotentMethod(method: string | undefined): boolean {
+  return IDEMPOTENT_METHODS.has((method || 'GET').toUpperCase());
+}
+
 /**
  * Thrown when a provider keeps throttling after the in-transport retries are
  * exhausted. Unlike `BadBodyError` this is retriable, so Inngest backs off and
@@ -294,6 +335,96 @@ export class SocialRateLimitError extends Error {
     this.name = 'SocialRateLimitError';
   }
 }
+
+/**
+ * Thrown when a comment write may have reached the provider but the outcome
+ * could not be confirmed (timeout/connection loss, 5xx after the request was
+ * sent, or a malformed/missing-id success response). The comment may already
+ * be public, so callers must check with the provider before retrying instead
+ * of issuing a second write. The comment-reply idempotency layer retains its
+ * claim for this error and replays the same guidance on a same-key retry.
+ */
+export class SocialCommentAmbiguousError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly identifier: string,
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'SocialCommentAmbiguousError';
+  }
+}
+
+/**
+ * Thrown when a fan-out provider write (for example a Reddit root comment on
+ * multiple subreddits) has already created one or more platform-side results
+ * and a later target failed. The already-created DTOs must be carried on the
+ * error so the caller can persist, dispatch, and record them before surfacing
+ * the partial failure — retrying the whole fan-out would duplicate the writes
+ * that already succeeded.
+ */
+export class SocialCommentPartialError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly identifier: string,
+    public readonly comments: SocialCommentDTO[],
+    public readonly totalTargets: number,
+    public readonly status: number | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialCommentPartialError';
+  }
+}
+
+/**
+ * Thrown when a scheduled comment fan-out (for example a Reddit multi-subreddit
+ * thread comment) has already created one or more platform-side results and a
+ * later target failed. The successful per-target DTOs travel on the error so the
+ * publish pipeline can persist their ids/links and retry only the unfinished
+ * targets instead of starting the fan-out again from target zero.
+ */
+export class SocialPostPartialError extends Error {
+  readonly retryable = false;
+  readonly results: PostResponse[];
+  readonly partialResults: PostResponse[];
+
+  constructor(
+    public readonly identifier: string,
+    public readonly responses: PostResponse[],
+    public readonly totalTargets: number,
+    public readonly status: number | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialPostPartialError';
+    this.results = responses;
+    this.partialResults = responses;
+  }
+
+  get completedTargets(): number {
+    return this.responses.length;
+  }
+
+  get completed(): PostResponse[] {
+    return this.responses;
+  }
+
+  get completedResponses(): PostResponse[] {
+    return this.responses;
+  }
+}
+
+// Descriptive aliases for callers that name the partial result by the domain
+// object it carries (a PostResponse fan-out).
+export {
+  SocialPostPartialError as SocialPostResponsePartialError,
+  SocialPostPartialError as SocialPostFanoutPartialError,
+  SocialPostPartialError as SocialCommentFanoutPartialError,
+};
 
 export abstract class SocialAbstract {
   abstract identifier: string;
@@ -427,6 +558,16 @@ export abstract class SocialAbstract {
     return value;
   }
 
+  /**
+   * The per-channel VPN dispatcher for the current async call tree, when one is
+   * active. Adapters that wrap an SDK which cannot accept an undici Dispatcher
+   * (e.g. the X adapter's `twitter-api-v2` clients) use this to decide whether
+   * to install a transport shim that routes through `fetch()`.
+   */
+  protected getVpnDispatcher(): any | undefined {
+    return _ports?.getVpnDispatcher();
+  }
+
   protected async fetchRaw(
     url: string,
     options: RequestInit = {},
@@ -441,12 +582,16 @@ export abstract class SocialAbstract {
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
     // bypasses the connect-time DNS pin, so restore the guarantee the proxy
-    // stripped by pre-validating the destination is public HTTPS before dispatch.
-    const validateRedirects = (options as any).validateRedirects === true;
+    // stripped by pre-validating the destination AND every redirect hop as
+    // public HTTPS before dispatch.
     const vpnDispatcher = (options as any).dispatcher ? undefined : _ports!.getVpnDispatcher();
-    if (vpnDispatcher && !validateRedirects && !(await _ports!.isSafePublicHttpsUrl(url))) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', 'Blocked non-public destination over VPN');
-    }
+    // A VPN dispatcher skips the connect-time DNS pin (the proxy resolves the
+    // destination), so redirects MUST be followed manually and every hop
+    // re-validated even when the caller did not ask for `validateRedirects`.
+    // Otherwise undici auto-follows a 30x and the proxy connects to the new
+    // (possibly private) destination unchecked.
+    const validateRedirects =
+      (options as any).validateRedirects === true || !!vpnDispatcher;
     // D1: bound every outbound provider call by a timeout so one slow platform
     // can't hang the publish concurrency pool. Default OUTBOUND_HTTP_TIMEOUT_MS
     // (30s), merged with any caller-supplied signal. A per-call `timeoutMs`
@@ -489,17 +634,29 @@ export abstract class SocialAbstract {
           'content-type': multipart.contentType,
         } as any;
       }
+      let method = requestOptions.method;
       let currentUrl = url;
       for (let redirectCount = 0; ; redirectCount++) {
         if (
           validateRedirects &&
           !(await _ports!.isSafePublicHttpsUrl(currentUrl))
         ) {
+          // Preserve the established initial-URL error for VPN egress; a
+          // blocked redirect hop keeps the generic manual-redirect error.
+          if (vpnDispatcher && redirectCount === 0) {
+            throw new _ports!.BadBodyError(
+              identifier,
+              '{}',
+              options.body || '{}',
+              'Blocked non-public destination over VPN'
+            );
+          }
           throw new Error('Blocked URL');
         }
         request = (await _ports!.undiciFetch(currentUrl, {
           ...(requestOptions as any),
           ...(validateRedirects ? { redirect: 'manual' } : {}),
+          ...(method ? { method } : {}),
           body,
           headers,
           signal,
@@ -530,10 +687,26 @@ export abstract class SocialAbstract {
         if (new URL(currentUrl).origin !== new URL(url).origin) {
           headers = stripCredentialHeaders(headers);
         }
+        // Keep fetch's method rules for a followed redirect (undici applies
+        // them when it follows redirects itself): a 303, or a 301/302 after a
+        // POST, continues as a GET without the request body.
+        const verb = (method ?? 'GET').toUpperCase();
+        if (
+          (request.status === 303 && verb !== 'GET' && verb !== 'HEAD') ||
+          ((request.status === 301 || request.status === 302) && verb === 'POST')
+        ) {
+          method = 'GET';
+          body = undefined;
+          headers = stripCredentialHeaders(headers, REQUEST_BODY_HEADER_NAMES);
+        }
       }
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw new Error(`Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`);
+        const timeoutError = new Error(
+          `Outbound request to ${identifier || redactUrl(url)} timed out after ${timeoutMs}ms`
+        );
+        timeoutError.name = 'TimeoutError';
+        throw timeoutError;
       }
       throw err;
     }
@@ -598,12 +771,22 @@ export abstract class SocialAbstract {
     }
 
     const handleError = this.handleErrors(json || '{}', request.status);
-    const rateLimited = isRateLimited(request.status, json);
+    // HTTP 500 is ambiguous even when the body looks rate-limited or a provider
+    // maps it to a retryable error: the write may already have landed. Only
+    // idempotent methods may retry a 500, whether mapped, rate-limited, or
+    // unmapped. Non-500 provider retries keep their existing behaviour.
+    const rateLimited =
+      isRateLimited(request.status, json) &&
+      (request.status !== 500 || isIdempotentMethod(options.method));
+    const retryableServerError =
+      request.status === 500 &&
+      isIdempotentMethod(options.method) &&
+      (!handleError || handleError.type === 'retry');
 
     if (
       rateLimited ||
-      (request.status === 500 && !handleError) ||
-      handleError?.type === 'retry'
+      retryableServerError ||
+      (request.status !== 500 && handleError?.type === 'retry')
     ) {
       if (totalRetries > 2) {
         // Throttling is transient. A BadBodyError is a NonRetriableError, which

@@ -81,4 +81,22 @@ describe('ComposerMediaViewer keyboard navigation', () => {
     expect(notPrevented).toBe(false);
     expect(screen.getByRole('img', { name: 'third.png' })).toBeTruthy();
   });
+
+  it('keeps arrow-key navigation working after a boundary button unmounts', () => {
+    renderViewer('clip.png');
+    expect(screen.getByText('Photo 2 of 3')).toBeTruthy();
+
+    const next = screen.getByRole('button', { name: 'Next photo' });
+    next.focus();
+    fireEvent.click(next);
+
+    expect(screen.getByText('Photo 3 of 3')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next photo' })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    const notPrevented = fireEvent.keyDown(document.body, { key: 'ArrowLeft' });
+
+    expect(notPrevented).toBe(false);
+    expect(screen.getByText('Photo 2 of 3')).toBeTruthy();
+  });
 });

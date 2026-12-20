@@ -14,7 +14,10 @@ import {
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import { DribbbleDto } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import mime from 'mime-types';
 import { Tool } from '@postmill-ai/provider-kernel';
 
@@ -212,7 +215,9 @@ export class DribbbleProvider extends SocialAbstract implements SocialProvider {
     }
     const arrayBuffer = await mediaResponse.arrayBuffer();
 
-    const slash = mediaPath.split('/').at(-1);
+    // Read the filename from the URL path, not the whole string: a query
+    // string would otherwise become part of the upload name and MIME lookup.
+    const slash = stripUrlQuery(mediaPath).split('/').at(-1);
 
     const blob = new Blob([arrayBuffer], {
       type: mime.lookup(slash!) || 'application/octet-stream',

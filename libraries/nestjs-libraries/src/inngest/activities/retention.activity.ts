@@ -1,8 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
+import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/backfill.service';
 
 const MS_PER_DAY = 86_400_000;
-const MAX_DATE_MS = 8_640_000_000_000_000;
 
 /**
  * RetentionActivity (ENHANCEMENTS_2 I3 + I4c) — bounded, logged, non-fatal retention
@@ -13,16 +16,22 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
  * default, and counts are logged. Hard-purges run in capped batches so a backlog
  * can't lock the table or blow the step timeout (the next cron tick continues).
  *
- * All Prisma access now lives in `RetentionRepository`; this activity is a thin
- * orchestrator over the repository. The repository still touches `PrismaService`
- * directly — sanctioned cross-table maintenance exception (same as the seeders /
- * `DeletionService`).
+ * Most Prisma access lives in `RetentionRepository`; this activity is a thin
+ * orchestrator over it. The repository still touches `PrismaService` directly —
+ * sanctioned cross-table maintenance exception (same as the seeders /
+ * `DeletionService`). File hard-purge goes through `FileService` because it must
+ * delete each row's storage object through the owning storage adapter first.
  */
 @Injectable()
 export class RetentionActivity {
   private readonly _logger = new Logger(RetentionActivity.name);
 
-  constructor(private readonly _retentionRepository: RetentionRepository) {}
+  constructor(
+    private readonly _retentionRepository: RetentionRepository,
+    private readonly _fileService: FileService,
+    private readonly _storageCleanup: StorageCleanupService,
+    @Optional() private readonly _backfill?: BackfillService
+  ) {}
 
   async runRetention(): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
@@ -59,6 +68,19 @@ export class RetentionActivity {
       )
     );
 
+    // Heal File rows missing the current storage-identity marker on a periodic
+    // cadence too, not only at process boot. Rows written while config metadata
+    // was unavailable or by an older replica would otherwise keep the
+    // reference guard tripped until the next restart.
+    await this._safe('fileStorageIdentities', counts, async () => {
+      if (
+        typeof this._backfill?.reconcileFileStorageIdentityKeys !== 'function'
+      ) {
+        return 0;
+      }
+      return this._backfill.reconcileFileStorageIdentityKeys();
+    });
+
     await this._safe('softDeletedPosts', counts, async () =>
       this._retentionRepository.purgeSoftDeletedPosts(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))
@@ -66,7 +88,7 @@ export class RetentionActivity {
     );
 
     await this._safe('softDeletedFiles', counts, async () =>
-      this._retentionRepository.purgeSoftDeletedFiles(
+      this._fileService.purgeSoftDeletedFiles(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))
       )
     );
@@ -101,6 +123,17 @@ export class RetentionActivity {
       )
     );
 
+    // Retry storage objects that outlived the organization that owned them
+    // (KAN-1168). A missing object is success; transient failures back off and
+    // stay queued for the next daily sweep.
+    await this._safe('storageCleanup', counts, async () => {
+      const result = await this._storageCleanup.processPending();
+      this._logger.log(
+        `Storage cleanup removed ${result.removed} object(s), ${result.remaining} still pending`
+      );
+      return result.removed;
+    });
+
     this._logger.log(`Retention sweep complete: ${JSON.stringify(counts)}`);
     return counts;
   }
@@ -113,23 +146,7 @@ export class RetentionActivity {
    * to the documented default instead.
    */
   private _days(envKey: string, fallback: number): number {
-    const raw = process.env[envKey];
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    const windowMs = parsed * MS_PER_DAY;
-    if (
-      !Number.isFinite(parsed) ||
-      parsed <= 0 ||
-      !Number.isFinite(windowMs) ||
-      windowMs < 1 ||
-      windowMs > MAX_DATE_MS
-    ) {
-      this._logger.warn(
-        `RetentionActivity: invalid ${envKey}="${raw}", falling back to ${fallback}`
-      );
-      return fallback;
-    }
-    return parsed;
+    return getRetentionDays(envKey, fallback);
   }
 
   private async _safe(

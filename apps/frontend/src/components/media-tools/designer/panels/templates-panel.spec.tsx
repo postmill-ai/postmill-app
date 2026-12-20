@@ -186,7 +186,7 @@ describe('TemplatesPanel', () => {
 
     const preview = await screen.findByRole('button', { name: 'Preview Q&A 1/2' });
     expect(preview.getAttribute('data-tooltip-content')).toBe('Preview');
-    expect(preview.className).toContain('h-[30px]');
+    expect(preview.className).toContain('btn-size-compact-icon');
     expect(preview.parentElement?.className).toContain('h-[32px]');
     expect(preview.parentElement?.className).not.toContain('bg-black/35');
     expect(screen.queryByRole('button', { name: 'More actions for Q&A 1/2' })).toBeNull();

@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import {
@@ -154,17 +156,27 @@ const useMediaProviderCatalog = () => {
 
 const useMediaDefaults = () => {
   const fetch = useFetch();
-  const load = useCallback(
-    async () =>
-      (await fetch('/settings/content/media-defaults')).json() as Promise<MediaDefaultsResponse>,
-    [fetch]
-  );
+  const load = useCallback(async () => {
+    const res = await fetch('/settings/content/media-defaults');
+    if (!res.ok) {
+      if (res.status === 402) {
+        throw new PaymentRequiredError('UPGRADE_REQUIRED');
+      }
+      throw createFetchError(
+        'failed_to_load_media_defaults',
+        'Failed to load media defaults',
+        res.status
+      );
+    }
+    return res.json() as Promise<MediaDefaultsResponse>;
+  }, [fetch]);
   return useSWR('/settings/content/media-defaults', load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };
 
@@ -581,7 +593,7 @@ const MediaCategoryRow: React.FC<{
 export const MediaDefaultsTab: React.FC = () => {
   const t = useT();
   const toaster = useToaster();
-  const { data, mutate, isLoading } = useMediaDefaults();
+  const { data, mutate, isLoading, error } = useMediaDefaults();
   const { data: providerCatalog } = useMediaProviderCatalog();
   const fetch = useFetch();
   const [saving, setSaving] = useState<Record<string, boolean>>({});
@@ -644,6 +656,22 @@ export const MediaDefaultsTab: React.FC = () => {
     },
     [fetch, mutate, toaster, t]
   );
+
+  if (error && !data) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-col items-start gap-[10px] rounded-[8px] border border-newTableBorder p-[16px]"
+      >
+        <div className="text-[14px] text-dangerText">
+          {t('failed_to_load_media_defaults', 'Failed to load media defaults')}
+        </div>
+        <Button secondary onClick={() => mutate()}>
+          {t('try_again', 'Try again')}
+        </Button>
+      </div>
+    );
+  }
 
   if (isLoading || !data) {
     return <div className="text-newTextColor/60 text-[14px]">{t('loading', 'Loading')}</div>;

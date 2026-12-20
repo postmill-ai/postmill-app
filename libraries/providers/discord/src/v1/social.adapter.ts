@@ -15,7 +15,6 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
@@ -208,10 +207,17 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   }
 
   @Tool({ description: 'Channels', dataSchema: [] })
-  async channels(accessToken: string, params: any, id: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async channels(
+    accessToken: string,
+    params: any,
+    id: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Resolve the bot token from the channel's bound config, exactly like
+    // posting does. Orgs can have several named Discord apps; the primary one
+    // is not necessarily the bot installed in this guild.
+    const botToken = clientInformation?.token || '';
     const list = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/channels`, {
         headers: {
@@ -418,10 +424,15 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
-  async changeNickname(id: string, accessToken: string, name: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async changeNickname(
+    id: string,
+    accessToken: string,
+    name: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Rename the bot bound to this channel, not the org's primary Discord app.
+    const botToken = clientInformation?.token || '';
     const response = await this.fetch(
       `https://discord.com/api/guilds/${id}/members/@me`,
       {
@@ -436,11 +447,17 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       }
     );
 
-    // Discord returns 204 No Content on a successful nickname update. Parsing
-    // the empty body would throw and make a successful rename look like a
-    // failure, leaving the local integration name stale.
-    if (response.status !== 204) {
-      await response.json();
+    // Discord documents both 200 OK (updated guild member JSON) and 204 No
+    // Content as success. SocialAbstract.fetch already rejects non-2xx
+    // responses, but keep a defensive 2xx guard so a failed rename can never
+    // be reported as success. Consume the 200 body without parsing it.
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(
+        `Discord nickname update failed with HTTP ${response.status}`
+      );
+    }
+    if (response.status !== 204 && typeof response.text === 'function') {
+      await response.text().catch(() => undefined);
     }
 
     return {
@@ -452,9 +469,12 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
-    const botToken = getOrgCredential(integration.organizationId, 'discord', 'token') || '';
+    // Role/member search must run as the bot bound to this channel, matching
+    // posting; the org's primary app may not even be in the guild.
+    const botToken = clientInformation?.token || '';
     const allRoles = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/roles`, {
         headers: {

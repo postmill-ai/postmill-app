@@ -8,8 +8,10 @@ import {
   ensureBuffer,
   getBuffer,
   commitBuffer,
+  discardCommit,
   buildRasterElement,
   captureLayerPixels,
+  reconcileBuffersWithDoc,
 } from './raster-layers';
 import {
   stamp,
@@ -100,6 +102,8 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
   const lastPoint = useRef<{ x: number; y: number } | null>(null);
   /** Layer being painted into for the current stroke. */
   const activeRasterId = useRef<string | null>(null);
+  /** Output/page the stroke started on — the commit must land there even after a switch. */
+  const paintTarget = useRef<{ outputIndex: number; pageIndex: number } | null>(null);
   /** Flattened pixels beneath the active layer, snapshotted once per stroke. */
   const backdrop = useRef<HTMLCanvasElement | null>(null);
   /** Clone Stamp anchor, set with Alt-click. */
@@ -182,6 +186,17 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
   const rasterClipTrack = useRef<string | null>(null);
   /** Set when the active stroke is going into a layer mask, not a layer. */
   const maskOwnerId = useRef<string | null>(null);
+  /**
+   * Commit destination captured when a stroke starts. Uploads are async, and a
+   * newer stroke may change `maskOwnerId`/`rasterClipTrack` before an earlier
+   * upload resolves — so the commit must use this per-stroke snapshot, not the
+   * live refs.
+   */
+  const strokeCommitTarget = useRef<{
+    id: string;
+    maskOwner: string | null;
+    trackId: string | null;
+  } | null>(null);
 
   /**
    * The raster layer to paint into, creating one above the selection if needed.
@@ -356,6 +371,16 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const target = resolveRasterTarget(toolId);
       if (!target) return;
       activeRasterId.current = target.id;
+      strokeCommitTarget.current = {
+        id: target.id,
+        maskOwner: maskOwnerId.current,
+        trackId: rasterClipTrack.current,
+      };
+      const strokeState = store.getState();
+      paintTarget.current = {
+        outputIndex: strokeState.currentOutput,
+        pageIndex: strokeState.currentPage,
+      };
       const canvas = ensureBuffer(target);
       backdrop.current = snapshotBackdrop(target.id);
 
@@ -485,61 +510,90 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
 
   /** Flush the painted buffer to storage so it survives reload and export. */
   const endPaint = useCallback(async () => {
-    if (!painting.current || !activeRasterId.current) {
+    const stroke = strokeCommitTarget.current;
+    strokeCommitTarget.current = null;
+    const target = paintTarget.current;
+    if (!painting.current || !stroke) {
       painting.current = false;
+      paintTarget.current = null;
       return;
     }
     painting.current = false;
+    paintTarget.current = null;
     lastPoint.current = null;
     cloneStrokeStart.current = null;
-    const id = activeRasterId.current;
+    const id = stroke.id;
     backdrop.current = null;
     strokeMask.current = null;
     strokeBase.current = null;
 
     const result = await commitBuffer(id, fetchFn);
     if (result) {
-      const owner = maskOwnerId.current;
+      const state = store.getState();
+      const outputIndex = target?.outputIndex ?? state.currentOutput;
+      const pageIndex = target?.pageIndex ?? state.currentPage;
+      const targetRef = { outputIndex, pageIndex };
+      // A refused write (target missing, locked or frozen) is never silent:
+      // delete the orphaned upload (KAN-2830) and tell the user the stroke was
+      // not saved (KAN-2787), naming the leftover copy if the delete failed.
+      const refuse = async () => {
+        reconcileBuffersWithDoc(state.doc);
+        const discarded = await discardCommit(result, fetchFn);
+        toaster.show(
+          discarded
+            ? t(
+                'designer_layer_save_failed',
+                "Couldn't save that layer. It may be missing, locked, or frozen."
+              )
+            : t(
+                'designer_layer_cleanup_failed',
+                "Couldn't save that layer, and the uploaded copy couldn't be deleted. It remains stored."
+              ),
+          'warning'
+        );
+      };
+      const owner = stroke.maskOwner;
       if (owner) {
-        const state = store.getState();
-        const output = state.doc.outputs[state.currentOutput] as unknown as VideoOutput;
+        const output = state.doc.outputs[outputIndex] as unknown as VideoOutput | undefined;
         const ownerTrack = state.doc.mode === 'video'
-          ? output.tracks.find((track) => track.clips.some((clip) => clip.id === owner))
+          ? output?.tracks?.find((track) => track.clips.some((clip) => clip.id === owner))
           : undefined;
-        if (ownerTrack) {
-          if (state.updateClipSilent(state.currentOutput, ownerTrack.id, owner, {
-            maskSrc: result.src,
-            maskFileId: result.fileId,
-            maskEnabled: true,
-          })) {
-            state.pushHistory();
-          }
-        } else {
-          state.updateElement(owner, {
-            maskSrc: result.src,
-            maskFileId: result.fileId,
-            maskEnabled: true,
-          });
-          state.pushHistory();
-        }
+        const accepted = ownerTrack
+          ? state.updateClipSilent(outputIndex, ownerTrack.id, owner, {
+              maskSrc: result.src,
+              maskFileId: result.fileId,
+              maskEnabled: true,
+            })
+          : state.updateElementsSilent(
+              [owner],
+              {
+                maskSrc: result.src,
+                maskFileId: result.fileId,
+                maskEnabled: true,
+              },
+              targetRef
+            );
+        if (accepted) state.pushHistory();
+        else await refuse();
         return;
       }
-      const trackId = rasterClipTrack.current;
-      if (trackId) {
-        // Only a landed write earns an undo entry; a track locked mid-stroke
-        // refuses the commit and must not leave an empty step behind.
-        if (store.getState().updateClipSilent(store.getState().currentOutput, trackId, id, {
-          src: result.src,
-          fileId: result.fileId,
-        })) {
-          store.getState().pushHistory();
-        }
-      } else {
-        store.getState().updateElement(id, { src: result.src, fileId: result.fileId });
-        store.getState().pushHistory();
-      }
+      const trackId = stroke.trackId;
+      const accepted = trackId
+        ? state.updateClipSilent(outputIndex, trackId, id, {
+            src: result.src,
+            fileId: result.fileId,
+          })
+        : state.updateElementsSilent(
+            [id],
+            { src: result.src, fileId: result.fileId },
+            targetRef
+          );
+      // Only a landed write earns an undo entry; a target removed or locked
+      // mid-stroke refuses the commit and must not record a local history step.
+      if (accepted) state.pushHistory();
+      else await refuse();
     }
-  }, [fetchFn, store]);
+  }, [fetchFn, store, toaster, t]);
 
   // ── Selection tools ──────────────────────────────────────────────────────
 

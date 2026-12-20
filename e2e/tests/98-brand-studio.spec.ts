@@ -71,7 +71,10 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
-    const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
+    const rawPathname = url.pathname;
+    // Mocks match backend paths without the frontend's `/api` prefix, but decisions
+    // about what may be proxied have to see the request as the browser sent it.
+    const pathname = rawPathname.startsWith('/api/') ? rawPathname.slice(4) : rawPathname;
     const brandId = url.searchParams.get('brandId');
 
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
@@ -84,6 +87,10 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
         isSuperAdmin: false, activated: true, setupCompleted: true, profile: {},
         tier: 'TEAM',
       });
+    }
+    if (method === 'POST' && pathname === '/user/preferred-language') {
+      const body = request.postDataJSON() as { preferredLanguage?: string };
+      return json(route, { success: true, preferredLanguage: body.preferredLanguage ?? 'en' });
     }
     if (method === 'GET' && pathname === '/settings/roles/me') {
       return json(route, {
@@ -316,7 +323,7 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
     if (method === 'GET' && pathname === '/media/tools/status') return json(route, { operations: {}, tools: {} });
 
     const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
-    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
+    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !rawPathname.startsWith('/api/')) {
       const frontend = new URL(frontendOrigin);
       if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
         throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
@@ -447,13 +454,13 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
 
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Color role for #222222', exact: true }).selectOption('background');
-  await expect(page.getByRole('status')).toHaveText('Unsaved changes');
+  await expect(page.getByRole('status', { name: 'Brand Kit save status' })).toHaveText('Unsaved changes');
   await page.getByRole('link', { name: 'Logos', exact: true }).first().click();
   await page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true }).selectOption('icon');
   await expect(page.getByText('Icon', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('All changes saved');
+  await expect(page.getByRole('status', { name: 'Brand Kit save status' })).toHaveText('All changes saved');
   await page.reload();
   await expect(page.getByRole('combobox', { name: 'Color role for #222222', exact: true })).toHaveValue('background');
   await expect(page.getByRole('combobox', { name: 'Logo role for logo-b.png', exact: true })).toHaveCount(0);
@@ -469,7 +476,7 @@ test('Brand Kit deep links and visual roles survive save, reload, and mobile nav
   await expect(page).toHaveURL(/#templates$/);
   await page.getByRole('link', { name: 'Colors', exact: true }).first().click();
   await expect(page.getByRole('combobox', { name: 'Color role for #111111', exact: true })).toHaveValue('text');
-  await expect(page.getByRole('status')).toHaveText('Unsaved changes');
+  await expect(page.getByRole('status', { name: 'Brand Kit save status' })).toHaveText('Unsaved changes');
 });
 
 test('Voice & Tone overrides are platform-aware, searchable, and persistent', async ({ page }) => {
@@ -808,7 +815,7 @@ test('preferred formats survive legacy save and drive Start a design in priority
   await page.getByRole('tab', { name: 'Image (4)', exact: true }).click();
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('All changes saved');
+  await expect(page.getByRole('status', { name: 'Brand Kit save status' })).toHaveText('All changes saved');
   expect(state.brands.find((candidate) => candidate.id === 'brand-a')!.preferredFormats).toEqual([...initialPreferences, 'x-post']);
 
   await page.reload();

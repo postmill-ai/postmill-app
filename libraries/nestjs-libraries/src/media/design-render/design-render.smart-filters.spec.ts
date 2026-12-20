@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import sharp from 'sharp';
 import { DesignRenderService } from './design-render.service';
+import {
+  applyKnockouts,
+  knockoutRequests,
+} from '../../ai-designer/agents/composer/subject-knockout';
 
 /**
  * Smart filters on the SERVER.
@@ -182,5 +186,49 @@ describe('smart filters render server-side', () => {
     const [topR, topG, topB] = at(50, 4);
     expect(midR).toBeGreaterThan(200);
     expect([topR, topG, topB].every((c) => c > 200)).toBe(true);
+  });
+
+  it('renders the filtered cut-out after a subject knockout, not the uncut photo', async () => {
+    // Solarize leaves a mid-red cut-out red (100 stays 100) but turns the
+    // bright uncut photo black (255 becomes 0), so the pixel names the source.
+    const uncut = await solid(8, 8, [255, 0, 0]);
+    const cutout = await solid(8, 8, [100, 0, 0]);
+    const element = {
+      id: 'img',
+      originId: 'hero',
+      type: 'image',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+      src: uncut,
+      fileId: 'f-orig',
+      originalSrc: uncut,
+      originalFileId: 'f-orig',
+      smartFilters: [{ id: 'solarize' }],
+      fitMode: 'fill',
+    };
+    const patches = await applyKnockouts(
+      knockoutRequests(
+        [{ id: 'hero', role: 'image', kind: 'image', mask: 'subject-knockout' } as any],
+        [element as any]
+      ),
+      {
+        removeBackground: async () => cutout,
+        importFromUrl: async () => ({ path: cutout, id: 'f-cut' }),
+        warn: () => {},
+      }
+    );
+    const patched = { ...element, ...patches.get('img')! };
+
+    const at = await render(docWith(patched));
+    const [r, g, b] = at(50, 50);
+    expect(r).toBeGreaterThan(80);
+    expect(g).toBeLessThan(20);
+    expect(b).toBeLessThan(20);
   });
 });

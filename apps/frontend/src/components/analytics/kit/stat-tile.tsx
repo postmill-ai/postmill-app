@@ -206,6 +206,7 @@ const RichTile: FC<RichTileProps> = ({
               color={color}
               height={48}
               format={kpi.format === 'percent' ? 'percent' : 'number'}
+              dataTable={false}
             />
           </div>
         </div>

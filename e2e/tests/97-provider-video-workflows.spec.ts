@@ -64,6 +64,14 @@ const FILES = [
   fileItem('file-reference-4', 'reference-four.png'),
 ];
 
+const UPLOAD_LIMITS = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 50 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 class ProviderWorkflowMocks {
   private readonly posts = new Map<string, Record<string, unknown>[]>();
   private readonly generationErrors = new Map<string, Record<string, unknown>>();
@@ -147,6 +155,7 @@ class ProviderWorkflowMocks {
           email: 'qa@example.test',
           orgId: 'e2e-org',
           role: 'owner',
+          tier: 'TEAM',
           isSuperAdmin: true,
           activated: true,
           setupCompleted: true,
@@ -162,8 +171,20 @@ class ProviderWorkflowMocks {
         await json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
         return;
       }
+      if (method === 'POST' && pathname === '/user/preferred-language') {
+        await json(route, { ok: true });
+        return;
+      }
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { ok: true });
+        return;
+      }
       if (method === 'GET' && ['/announcements', '/notifications', '/brands', '/integrations/list'].includes(pathname)) {
         await json(route, []);
+        return;
+      }
+      if (method === 'GET' && pathname === '/files/limits') {
+        await json(route, UPLOAD_LIMITS);
         return;
       }
       if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts'].includes(pathname)) {
@@ -756,7 +777,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
 
     const failureText = page.getByText(message, { exact: false });
     await expect(failureText).toHaveCount(2, { timeout: 20_000 });
-    const toast = failureText.last().locator('..');
+    const toast = page.getByRole('status').filter({ hasText: message });
     await expect(toast.getByRole('link', { name: 'Open settings', exact: true })).toHaveAttribute(
       'href',
       '/settings/content/ai-media'
@@ -973,11 +994,13 @@ test.describe('Provider video workflows (network stubbed)', () => {
     const body = mocks.bodies('/media/replicate/run/async')[0];
     expect(body).toMatchObject({
       modelId: 'google/veo-3.1',
-      versionId: 'veo-e2e-version',
       operation: 'video',
       folderId: null,
       input: { prompt: PROMPT, aspect_ratio: '16:9', duration: 8 },
     });
+    // The run endpoints resolve the model version server-side; the client must
+    // not send one (a version hash selects a whole different model — KAN-1622).
+    expect(body).not.toHaveProperty('versionId');
     const input = body.input as Record<string, unknown>;
     expect(Array.isArray(input.reference_images), 'reference_images must remain an array').toBe(true);
     expect(input.reference_images).toEqual([

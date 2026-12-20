@@ -14,9 +14,20 @@ class MockRedis {
     return 'OK';
   }
 
+  async setIfAbsent(key: string, value: any, ttl?: number) {
+    if (this.data.has(key)) return false;
+    this.data.set(key, value);
+    return true;
+  }
+
   async del(key: string) {
-    this.data.delete(key);
-    return 1;
+    return this.data.delete(key) ? 1 : 0;
+  }
+
+  async compareAndDelete(key: string, expected: string): Promise<boolean> {
+    const current = this.data.get(key);
+    if (current === undefined || String(current) !== expected) return false;
+    return this.data.delete(key);
   }
 
   async getdel(key: string) {
@@ -126,8 +137,48 @@ export class RedisService implements OnModuleDestroy {
     return this._client.set(key, value);
   }
 
+  /**
+   * Atomically set `key` only when it does not exist yet. Returns true when
+   * this caller won the claim. Used for one-shot transitions such as moving a
+   * parked UI confirmation into its `executing` outcome before the mutation
+   * runs; the in-process MockRedis fallback checks and writes in one turn.
+   */
+  async setIfAbsent(
+    key: string,
+    value: any,
+    ttlSeconds?: number,
+  ): Promise<boolean> {
+    const mock = this._client as unknown as Partial<MockRedis>;
+    if (typeof mock.setIfAbsent === 'function') {
+      return mock.setIfAbsent(key, value, ttlSeconds);
+    }
+    const result = ttlSeconds
+      ? await this._client.set(key, value, 'EX', ttlSeconds, 'NX')
+      : await this._client.set(key, value, 'NX');
+    return result === 'OK';
+  }
+
   async del(key: string) {
     return this._client.del(key);
+  }
+
+  /**
+   * Atomically delete `key` only if its current value is exactly `expected`.
+   * Real Redis does this in a single EVAL (compare-and-delete); the in-process
+   * MockRedis fallback checks and deletes synchronously in one turn.
+   */
+  async compareAndDelete(key: string, expected: string): Promise<boolean> {
+    const mock = this._client as unknown as Partial<MockRedis>;
+    if (typeof mock.compareAndDelete === 'function') {
+      return mock.compareAndDelete(key, expected);
+    }
+    const deleted = await this._client.eval(
+      "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+      1,
+      key,
+      expected,
+    );
+    return deleted === 1;
   }
 
   async exists(key: string) {

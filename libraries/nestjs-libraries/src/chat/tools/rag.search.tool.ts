@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class RagSearchTool implements AgentToolInterface {
@@ -44,7 +44,7 @@ export class RagSearchTool implements AgentToolInterface {
       },
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context);
+        requireToolPermission(context, 'ragSearch', inputData);
         const org = parseOrg(context);
         const results = await this._ragService.search({
           organizationId: org.id,

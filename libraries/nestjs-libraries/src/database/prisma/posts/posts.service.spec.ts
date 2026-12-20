@@ -90,6 +90,8 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator', () 
 }));
 
 import { PostsService } from './posts.service';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
+import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/post-validation.exception';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
@@ -98,8 +100,10 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { Prisma, State } from '@prisma/client';
+import { CreationMethod, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('PostsService.enrichPostsWithLatestStats', () => {
   let service: PostsService;
@@ -151,6 +155,39 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     expect(posts[0].lastViews).toBe(150);
     expect(posts[0].lastLikes).toBe(25);
     expect(posts[0].lastComments).toBe(7);
+  });
+
+  it('backfills Mastodon lastLikes from the favorites snapshot', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'favorites', value: 10 },
+      { postId: 'post-1', metric: 'replies', value: 2 },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(analyticsRepository.getLatestPostSnapshots).toHaveBeenCalledWith(
+      'org-1',
+      ['post-1'],
+      expect.arrayContaining(['favorites', 'reactions', 'replies'])
+    );
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+  });
+
+  it('backfills reactions and replies snapshots as likes and comments', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'reactions', value: 9 },
+      { postId: 'post-1', metric: 'replies', value: 4 },
+    ]);
+
+    const posts = [publishedPost({ integration: { providerIdentifier: 'misskey' } })];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(9);
+    expect(posts[0].lastComments).toBe(4);
   });
 
   it('only takes the latest snapshot per metric (first seen = latest by desc date)', async () => {
@@ -262,9 +299,41 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     const posts = [publishedPost()];
     await service.enrichPostsWithLatestStats('org-1', posts);
 
-    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', expect.any(Number));
+    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', 30);
     expect(posts[0].lastViews).toBe(200);
     expect(posts[0].lastLikes).toBe(30);
+    checkSpy.mockRestore();
+  });
+
+  it('maps Mastodon Favourites to lastLikes in the live fallback', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([
+      { label: 'Favourites', data: [{ total: '10', date: '2026-06-09' }] },
+      { label: 'Replies', data: [{ total: '2', date: '2026-06-09' }] },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+    checkSpy.mockRestore();
+  });
+
+  it('maps reactions to lastLikes in the live fallback', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([
+      { label: 'Reactions', data: [{ total: '12', date: '2026-06-09' }] },
+    ]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'facebook' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(12);
     checkSpy.mockRestore();
   });
 
@@ -316,6 +385,24 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     checkSpy.mockRestore();
   });
 
+  it('does not call live fallback when Mastodon snapshots resolved favourites and replies', async () => {
+    analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+      { postId: 'post-1', metric: 'favorites', value: 10 },
+      { postId: 'post-1', metric: 'replies', value: 2 },
+    ]);
+    const checkSpy = vi.spyOn(service as any, 'checkPostAnalytics').mockResolvedValue([]);
+
+    const posts = [
+      publishedPost({ integration: { providerIdentifier: 'mastodon' } }),
+    ];
+    await service.enrichPostsWithLatestStats('org-1', posts);
+
+    expect(posts[0].lastLikes).toBe(10);
+    expect(posts[0].lastComments).toBe(2);
+    expect(checkSpy).not.toHaveBeenCalled();
+    checkSpy.mockRestore();
+  });
+
   it('skips live fallback for posts that have any snapshot metric (not fully missing)', async () => {
     analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
       { postId: 'post-1', metric: 'views', value: 100 },
@@ -359,6 +446,175 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     // The second post should still get enriched
     expect(posts[1].lastViews).toBe(50);
     checkSpy.mockRestore();
+  });
+});
+
+describe('PostsService analytics cache and failure backoff (KAN-2784)', () => {
+  let store: Map<string, string>;
+  let postAnalytics: ReturnType<typeof vi.fn>;
+  let service: PostsService;
+
+  const buildService = (
+    postAnalyticsImpl: (...args: any[]) => Promise<any>
+  ) => {
+    postAnalytics = vi.fn(postAnalyticsImpl);
+    const postRepository = {
+      getPostById: vi.fn(async (_postId: string, _orgId: string) => ({
+        id: _postId,
+        releaseId: `release-${_postId}`,
+        parentPostId: null,
+        integration: {
+          id: 'int-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'youtube',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'external-1',
+          token: 'token',
+          tokenExpiration: null,
+        },
+      })),
+    };
+    const analyticsRepository = {
+      getLatestPostSnapshots: vi.fn().mockResolvedValue([]),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics,
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    service = new PostsService(
+      postRepository as any,
+      analyticsRepository as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+  };
+
+  const calendarPost = (id: string) => ({
+    id,
+    state: 'PUBLISHED',
+    releaseId: `release-${id}`,
+    lastViews: null,
+    lastLikes: null,
+    lastComments: null,
+    integration: { providerIdentifier: 'youtube' },
+  });
+
+  const liveRows = [
+    { label: 'Views', data: [{ total: '200', date: '2026-06-09' }] },
+    { label: 'Likes', data: [{ total: '30', date: '2026-06-09' }] },
+  ];
+
+  beforeEach(() => {
+    store = new Map();
+    (ioRedis.get as any).mockImplementation(async (key: string) =>
+      store.get(key) ?? null
+    );
+    (ioRedis.set as any).mockImplementation(
+      async (key: string, value: string) => {
+        store.set(key, value);
+        return 'OK';
+      }
+    );
+    (ioRedis.del as any).mockImplementation(async (key: string) =>
+      store.delete(key) ? 1 : 0
+    );
+  });
+
+  afterEach(() => {
+    (ioRedis.get as any).mockReset();
+    (ioRedis.set as any).mockReset();
+    (ioRedis.del as any).mockReset();
+  });
+
+  it('makes one provider call per post across two calendar loads', async () => {
+    buildService(async () => liveRows);
+    const first = [calendarPost('post-1'), calendarPost('post-2')];
+    const second = [calendarPost('post-1'), calendarPost('post-2')];
+
+    await service.enrichPostsWithLatestStats('org-1', first);
+    await service.enrichPostsWithLatestStats('org-1', second);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(first.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(second.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    expect(store.get('integration:org-1:post-2:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    for (const key of store.keys()) {
+      expect(key).not.toMatch(/\d{10,}/);
+    }
+  });
+
+  it('caches an empty provider result so calendar reloads do not re-call it', async () => {
+    buildService(async () => []);
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration:org-1:post-1:30')).toBe('[]');
+  });
+
+  it('does not retry a provider error until the failure marker expires', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(
+      store.get('integration-failed:org-1:post-1:30')
+    ).toBe('1');
+    expect(store.has('integration:org-1:post-1:30')).toBe(false);
+    const failureSet = (ioRedis.set as any).mock.calls.find(
+      ([key]: [string]) => key === 'integration-failed:org-1:post-1:30'
+    );
+    expect(failureSet?.[2]).toBe('EX');
+    expect(failureSet?.[3]).toBeGreaterThan(0);
+    expect(failureSet?.[3]).toBeLessThanOrEqual(600);
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+
+    // Simulate the short failure marker expiring.
+    store.delete('integration-failed:org-1:post-1:30');
+    postAnalytics.mockResolvedValueOnce(liveRows);
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual(liveRows);
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(store.has('integration-failed:org-1:post-1:30')).toBe(false);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+  });
+
+  it('does not retry a failing calendar fallback across loads', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration-failed:org-1:post-1:30')).toBe('1');
   });
 });
 
@@ -801,6 +1057,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
+    getGroupCreationMethods: vi.fn().mockResolvedValue([]),
+    deletePost: vi.fn().mockResolvedValue({ count: 0, post: null, posts: [] }),
+    deletePostsForGroups: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+    deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 0, ids: [] }),
     getPostRootsByGroup: vi.fn(),
     getCampaignDrafts: vi.fn().mockResolvedValue([]),
     getTags: vi.fn().mockResolvedValue([]),
@@ -809,9 +1069,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changePostStatus: vi.fn().mockResolvedValue(1),
+    updateApprovalStatus: vi.fn().mockResolvedValue({ count: 1 }),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    markPostPaused: vi.fn().mockResolvedValue(1),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
-    createOrUpdatePostGroup: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
@@ -819,9 +1080,17 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     startRepeatGeneration: vi.fn().mockResolvedValue({ repeatGeneration: 1 }),
-    createOrUpdatePost: vi.fn().mockResolvedValue({
-      posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
-    }),
+    createOrUpdatePosts: vi.fn(async (...args: any[]) =>
+      (args[3] as any[]).map((_, i) => ({
+        posts: [
+          {
+            id: `post-${i + 1}`,
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      }))
+    ),
     ...overrides.postRepository,
   };
   const integrationManager = {
@@ -865,6 +1134,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getFileByPath: vi.fn().mockResolvedValue(null),
     ...overrides.fileService,
   };
+  const notificationService = {
+    notifyPostRescheduleFailure: vi.fn().mockResolvedValue(undefined),
+    ...overrides.notificationService,
+  };
 
   const service = new PostsService(
     postRepository as any, // _postRepository
@@ -881,10 +1154,87 @@ function makePostsService(overrides: Record<string, any> = {}) {
     auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
     brandsService as any, // _brandsService
+    notificationService as any, // _notificationService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService, notificationService };
 }
+
+describe('validateAndCreatePost — RESTRICT_UPLOAD_DOMAINS', () => {
+  const savedRestrict = process.env.RESTRICT_UPLOAD_DOMAINS;
+
+  beforeEach(() => {
+    process.env.RESTRICT_UPLOAD_DOMAINS = 'app.example.com,cdn.example.com';
+  });
+
+  afterEach(() => {
+    if (savedRestrict === undefined) delete process.env.RESTRICT_UPLOAD_DOMAINS;
+    else process.env.RESTRICT_UPLOAD_DOMAINS = savedRestrict;
+  });
+
+  // Runs the real `mapTypeToPost` (and therefore `CreatePostDto` → `MediaDto`
+  // → `ValidUrlPath`) so the regression covers the validation that now owns
+  // the upload-domain allowlist. Only the downstream post work is stubbed.
+  const makeReplaceDraftService = () => {
+    const { service, integrationService } = makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+    });
+    vi.spyOn(service as any, 'validatePosts').mockResolvedValue([]);
+    const createPost = vi
+      .spyOn(service as any, 'createPost')
+      .mockResolvedValue([]);
+
+    return { service, createPost };
+  };
+
+  const replaceDraftBody = (path: string) => ({
+    type: 'schedule',
+    date: '2099-01-01T10:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'hello', image: [{ id: 'file-1', path }] }],
+      },
+    ],
+  });
+
+  it('accepts media on any comma-separated allowed host for a replaceDraft', async () => {
+    const { service, createPost } = makeReplaceDraftService();
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        replaceDraftBody('https://cdn.example.com/uploads/a.png') as any,
+        'WEB' as any,
+        true
+      )
+    ).resolves.toEqual([]);
+
+    expect(createPost).toHaveBeenCalled();
+  });
+
+  it('still rejects media on a host outside the allowlist for a replaceDraft', async () => {
+    const { service, createPost } = makeReplaceDraftService();
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        replaceDraftBody('https://evil.example/app.example.com/a.png') as any,
+        'WEB' as any,
+        true
+      )
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(createPost).not.toHaveBeenCalled();
+  });
+});
 
 describe('connected channel provider resolution', () => {
   const provider = () => ({
@@ -934,15 +1284,17 @@ describe('connected channel provider resolution', () => {
       new Error('Integration not available: x')
     );
     integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
-    postRepository.createOrUpdatePost.mockResolvedValue({
-      posts: [
-        {
-          id: 'draft-1',
-          state: 'DRAFT',
-          integration: { providerVersion: 'v1' },
-        },
-      ],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'draft-1',
+            state: 'DRAFT',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
     vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
     const result = await service.createPost(
@@ -998,7 +1350,7 @@ describe('connected channel provider resolution', () => {
 
       expect(integrationManager.getSocialIntegration).toHaveBeenCalledWith('x', 'org-1');
       expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
-      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
     }
   );
 
@@ -1014,15 +1366,17 @@ describe('connected channel provider resolution', () => {
       name: 'Connected X account',
     });
     integrationManager.getSocialIntegration.mockReturnValue(provider());
-    postRepository.createOrUpdatePost.mockResolvedValue({
-      posts: [
-        {
-          id: 'post-1',
-          state: 'QUEUE',
-          integration: { providerVersion: 'v1' },
-        },
-      ],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'post-1',
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
     vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
     const before = dayjs.utc().format('YYYY-MM-DDTHH:mm:00');
@@ -1045,19 +1399,17 @@ describe('connected channel provider resolution', () => {
     const after = dayjs.utc().format('YYYY-MM-DDTHH:mm:00');
 
     expect([before, after]).toContain(
-      postRepository.createOrUpdatePost.mock.calls[0][2]
+      postRepository.createOrUpdatePosts.mock.calls[0][2]
     );
   });
 
   it('persists every body of an edited group in one batch', async () => {
     const { service, integrationManager, postRepository } = makePostsService();
     integrationManager.getSocialIntegration.mockResolvedValue(provider());
-    postRepository.createOrUpdatePostGroup.mockResolvedValue({
-      results: [
-        [{ id: 'post-a', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
-        [{ id: 'post-b', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
-      ],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      { posts: [{ id: 'post-a', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+      { posts: [{ id: 'post-b', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+    ]);
     const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
 
     const result = await service.createPost(
@@ -1085,17 +1437,65 @@ describe('connected channel provider resolution', () => {
       'WEB'
     );
 
-    expect(postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
-    expect(postRepository.createOrUpdatePostGroup.mock.calls[0][3]).toEqual([
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePosts.mock.calls[0][3]).toEqual([
       expect.objectContaining({ group: 'group-1', integration: { id: 'int-1' } }),
       expect.objectContaining({ group: 'group-1', integration: { id: 'int-2' } }),
     ]);
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
     expect(startSpy).toHaveBeenCalledTimes(2);
     expect(result).toEqual([
       { postId: 'post-a', integration: 'int-1' },
       { postId: 'post-b', integration: 'int-2' },
     ]);
+  });
+
+  it('logs and resolves when starting the workflow fails after create', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockResolvedValue(provider());
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'post-1',
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('provider down')
+    );
+
+    await expect(
+      service.createPost(
+        'org-1',
+        {
+          type: 'schedule',
+          date: '2099-01-01T10:00:00',
+          shortLink: false,
+          tags: [],
+          posts: [
+            {
+              integration: { id: 'int-1' },
+              settings: { __type: 'x' },
+              value: [{ content: 'Scheduled text', image: [] }],
+            },
+          ],
+        } as any,
+        'WEB'
+      )
+    ).resolves.toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to start publishing workflow for post post-1'
+        )
+      );
+    });
+    errorSpy.mockRestore();
   });
 });
 
@@ -1118,12 +1518,12 @@ describe('post relation ownership', () => {
   it('rejects a missing or foreign campaign before writing', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService();
     campaignsRepository.findById.mockResolvedValue(null);
-    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+    postRepository.createOrUpdatePosts.mockResolvedValue([createdPost]);
 
     await expect(
       service.createPost('org-1', body({ campaignId: 'foreign' }), 'WEB')
     ).rejects.toMatchObject({ status: 404, message: 'Campaign not found' });
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
   });
 
   it('rejects a missing or foreign brand before writing', async () => {
@@ -1131,18 +1531,18 @@ describe('post relation ownership', () => {
     brandsService.getBrandOwnedStrict.mockRejectedValue(
       new NotFoundException('Brand not found')
     );
-    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+    postRepository.createOrUpdatePosts.mockResolvedValue([createdPost]);
 
     await expect(
       service.createPost('org-1', body({ brandId: 'foreign' }), 'WEB')
     ).rejects.toMatchObject({ status: 404, message: 'Brand not found' });
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
   });
 
   it('validates same-org relations once for a multi-channel request', async () => {
     const { service, postRepository, campaignsRepository, brandsService } = makePostsService();
     campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', utmEnabled: false });
-    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+    postRepository.createOrUpdatePosts.mockResolvedValue([createdPost, createdPost]);
 
     await expect(
       service.createPost(
@@ -1217,7 +1617,41 @@ describe('createPost — media ownership', () => {
       )
     ).rejects.toMatchObject({ status: 400 });
 
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
+  });
+
+  it('drops media that no longer resolves when a copy opts in, keeping the draft', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+    const onUnresolvedMedia = vi.fn();
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'deleted-file', path: '/uploads/org1/gone.png' },
+        { id: 'external', path: 'https://cdn.example.com/a.png' },
+      ]) as any,
+      'WEB',
+      undefined,
+      { onUnresolvedMedia }
+    );
+
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
+    expect(stored.value[0].image).toEqual([
+      {
+        id: 'external',
+        path: 'https://cdn.example.com/a.png',
+        url: 'https://cdn.example.com/a.png',
+      },
+    ]);
+    expect(onUnresolvedMedia).toHaveBeenCalledTimes(1);
+    expect(onUnresolvedMedia).toHaveBeenCalledWith({
+      id: 'deleted-file',
+      path: '/uploads/org1/gone.png',
+    });
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
   });
 
   it("rejects another organization's media id", async () => {
@@ -1245,7 +1679,7 @@ describe('createPost — media ownership', () => {
         'org-1',
         'https://app.example.com/uploads/other-org/a.png'
       );
-      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
     } finally {
       if (savedFrontendUrl === undefined) delete process.env.FRONTEND_URL;
       else process.env.FRONTEND_URL = savedFrontendUrl;
@@ -1266,7 +1700,7 @@ describe('createPost — media ownership', () => {
       'WEB'
     );
 
-    const stored = postRepository.createOrUpdatePost.mock.calls[0][3] as any;
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
     expect(stored.value[0].image[0]).toMatchObject({
       id: 'file-1',
       path: 'https://cdn.example.com/uploads/a.png',
@@ -1285,8 +1719,120 @@ describe('createPost — media ownership', () => {
       'WEB'
     );
 
-    const stored = postRepository.createOrUpdatePost.mock.calls[0][3] as any;
+    const stored = postRepository.createOrUpdatePosts.mock.calls[0][3][0] as any;
     expect(stored.value[0].image[0].path).toBe('https://cdn.example.com/a.png');
+  });
+});
+
+describe('KAN-1063 — createPost is all-or-nothing across selected channels', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  const makeBody = (channelIds: string[]) => ({
+    type: 'schedule',
+    date: '2999-01-01T00:00:00.000Z',
+    shortLink: false,
+    tags: [],
+    posts: channelIds.map((id) => ({
+      integration: { id },
+      settings: { __type: 'x' },
+      value: [{ content: `hello ${id}`, image: [] }],
+    })),
+  });
+
+  function setup() {
+    const ctx = makePostsService();
+    const getSocialIntegration = vi.fn().mockResolvedValue({
+      stripLinks: () => false,
+    });
+    (ctx.service as any)._integrationManager.getSocialIntegration =
+      getSocialIntegration;
+    (ctx.service as any)._ragService = { enqueueIndexJob: vi.fn() };
+    return { ...ctx, getSocialIntegration };
+  }
+
+  it('prepares every channel before persisting any of them', async () => {
+    const { service, postRepository, getSocialIntegration } = setup();
+    getSocialIntegration
+      .mockResolvedValueOnce({ stripLinks: () => false })
+      .mockRejectedValueOnce(new Error('provider resolution failed'));
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).rejects.toThrow('provider resolution failed');
+
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('persists all channels in one batch and dispatches workflows only afterwards', async () => {
+    const { service, postRepository } = setup();
+    const order: string[] = [];
+    postRepository.createOrUpdatePosts.mockImplementation(async () => {
+      order.push('persist');
+      return [
+        { posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+        { posts: [{ id: 'post-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+      ];
+    });
+    const startSpy = vi
+      .spyOn(service, 'startWorkflow')
+      .mockImplementation(async () => {
+        order.push('workflow');
+      });
+
+    const result = await service.createPost(
+      'org-1',
+      makeBody(['int-1', 'int-2']) as any,
+      'WEB' as any,
+    );
+
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
+    const [, , , bodies] = postRepository.createOrUpdatePosts.mock.calls[0];
+    expect(bodies.map((b: any) => b.integration.id)).toEqual(['int-1', 'int-2']);
+    expect(order).toEqual(['persist', 'workflow', 'workflow']);
+    expect(startSpy).toHaveBeenNthCalledWith(1, 'x', 'post-1', 'org-1', 'QUEUE', 'v1');
+    expect(startSpy).toHaveBeenNthCalledWith(2, 'x', 'post-2', 'org-1', 'QUEUE', 'v1');
+    expect(result).toEqual([
+      { postId: 'post-1', integration: 'int-1' },
+      { postId: 'post-2', integration: 'int-2' },
+    ]);
+  });
+
+  it('does not dispatch any workflow when the persistence transaction fails', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePosts.mockRejectedValue(
+      new Error('channel B write failed'),
+    );
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).rejects.toThrow('channel B write failed');
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the committed posts and continues when a workflow dispatch fails', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      { posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+      { posts: [{ id: 'post-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }] },
+    ]);
+    const startSpy = vi
+      .spyOn(service, 'startWorkflow')
+      .mockRejectedValueOnce(new Error('dispatch down'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(
+      service.createPost('org-1', makeBody(['int-1', 'int-2']) as any, 'WEB' as any),
+    ).resolves.toHaveLength(2);
+
+    expect(startSpy).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1456,9 +2002,9 @@ describe('draft completeness guards', () => {
 
   it('persists a channel-less draft without provider resolution or workflow dispatch', async () => {
     const { service, integrationManager, postRepository } = makePostsService();
-    postRepository.createOrUpdatePost.mockResolvedValue({
-      posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
-    });
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      { posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }] },
+    ]);
     const startSpy = vi.spyOn(service, 'startWorkflow');
 
     await service.createPost(
@@ -1479,11 +2025,11 @@ describe('draft completeness guards', () => {
     );
 
     expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledWith(
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledWith(
       'draft',
       'org-1',
       undefined,
-      expect.objectContaining({ type: 'draft' }),
+      [expect.objectContaining({ type: 'draft' })],
       [],
       'WEB',
       undefined,
@@ -1591,8 +2137,22 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       state: 'DRAFT',
       publishDate: new Date('2030-01-01T00:00:00.000Z'),
-      integration: { providerIdentifier: 'x' },
+      integration: { id: 'int-1', providerIdentifier: 'x' },
     });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      {
+        id: 'int-1',
+        identifier: 'x',
+        name: 'X',
+        valid: true,
+        settingsError: '',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+        maximumCharacters: 280,
+        characterCount: 5,
+      } as any,
+    ]);
     postRepository.changePostStatus.mockResolvedValue(0);
     const startSpy = vi.spyOn(service, 'startWorkflow');
 
@@ -1625,8 +2185,22 @@ describe('1.2 — changePostStatus approval gate', () => {
       campaignId: 'camp-1',
       approvalStatus: 'approved',
       publishDate: new Date('2030-01-01T00:00:00.000Z'),
-      integration: { providerIdentifier: 'x' },
+      integration: { id: 'int-1', providerIdentifier: 'x' },
     });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      {
+        id: 'int-1',
+        identifier: 'x',
+        name: 'X',
+        valid: true,
+        settingsError: '',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+        maximumCharacters: 280,
+        characterCount: 5,
+      } as any,
+    ]);
 
     await expect(service.changePostStatus('org-1', 'p1', 'schedule')).resolves.toEqual({
       id: 'p1',
@@ -1640,8 +2214,22 @@ describe('1.2 — changePostStatus approval gate', () => {
     postRepository.getPostById.mockResolvedValue({
       id: 'p1',
       publishDate: new Date('2030-01-01T00:00:00.000Z'),
-      integration: { providerIdentifier: 'x' },
+      integration: { id: 'int-1', providerIdentifier: 'x' },
     });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      {
+        id: 'int-1',
+        identifier: 'x',
+        name: 'X',
+        valid: true,
+        settingsError: '',
+        errors: true,
+        emptyContent: false,
+        tooLong: false,
+        maximumCharacters: 280,
+        characterCount: 5,
+      } as any,
+    ]);
     const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
     vi.spyOn(service, 'startWorkflow').mockRejectedValue(
       new Error('inngest down')
@@ -1663,8 +2251,434 @@ describe('1.2 — changePostStatus approval gate', () => {
   });
 });
 
+describe('KAN-2821 — re-queueing old posts bumps publishDate past the aged-out sweep', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const makeRealRepository = async (rows: any[]) => {
+    const { PostsRepository: RealPostsRepository } = await vi.importActual<
+      typeof import('./posts.repository')
+    >('./posts.repository');
+    const matchesWhere = (row: any, where: any): boolean => {
+      if (!where) return true;
+      if (typeof where.state === 'string' && row.state !== where.state) {
+        return false;
+      }
+      if (where.state?.in && !where.state.in.includes(row.state)) return false;
+      if (where.deletedAt === null && row.deletedAt != null) return false;
+      if (where.integrationId?.not === null && row.integrationId == null) {
+        return false;
+      }
+      if (where.pausedAt === null && row.pausedAt != null) return false;
+      if (
+        where.organization?.pausedAt === null &&
+        row.organization?.pausedAt != null
+      ) {
+        return false;
+      }
+      if ('parentPostId' in where) {
+        if (where.parentPostId === null) {
+          if (row.parentPostId != null) return false;
+        } else if (where.parentPostId?.not === null) {
+          if (row.parentPostId == null) return false;
+        }
+      }
+      if (typeof where.id === 'string' && row.id !== where.id) return false;
+      if (where.id?.in && !where.id.in.includes(row.id)) return false;
+      if (where.publishDate?.lt) {
+        if (
+          !row.publishDate ||
+          row.publishDate.getTime() >= where.publishDate.lt.getTime()
+        ) {
+          return false;
+        }
+      }
+      if (where.group?.in && !where.group.in.includes(row.group)) return false;
+      return true;
+    };
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of rows) {
+        if (!matchesWhere(row, args.where)) continue;
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    });
+    const findMany = vi.fn(async (args: any) =>
+      rows.filter((row) => matchesWhere(row, args.where))
+    );
+    const repository = Object.create(
+      RealPostsRepository.prototype
+    ) as InstanceType<typeof RealPostsRepository>;
+    (repository as any)._post = { model: { post: { updateMany, findMany } } };
+    return repository;
+  };
+
+  const makeRow = (over: any = {}) => ({
+    id: 'p1',
+    organizationId: 'org-1',
+    state: 'ERROR',
+    publishDate: new Date('2026-12-15T12:00:00.000Z'),
+    deletedAt: null,
+    integrationId: 'int-1',
+    pausedAt: null,
+    organization: { pausedAt: null },
+    parentPostId: null,
+    delay: 0,
+    group: 'g1',
+    updatedAt: new Date('2026-12-15T12:00:00.000Z'),
+    integration: { id: 'int-1', providerIdentifier: 'x', providerVersion: 'v1' },
+    ...over,
+  });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    'bumps a >2-day-old %s post and flagAgedOutQueueAsError does not match it',
+    async (sourceState) => {
+      const row = makeRow({ state: sourceState });
+      const repository = await makeRealRepository([row]);
+      const { service, postRepository } = makePostsService({
+        postRepository: {
+          getPostById: vi.fn(async () => ({ ...row })),
+          changePostStatus: vi.fn(
+            repository.changePostStatus.bind(repository)
+          ),
+          flagAgedOutQueueAsError: vi.fn(
+            repository.flagAgedOutQueueAsError.bind(repository)
+          ),
+        },
+      });
+      const startWorkflow = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+      expect(row.state).toBe('QUEUE');
+      expect(row.publishDate.toISOString()).toBe('2026-12-20T12:01:00.000Z');
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1',
+        new Date('2026-12-20T12:01:00.000Z')
+      );
+      expect(startWorkflow).toHaveBeenCalledWith(
+        'x',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        'v1'
+      );
+
+      await expect(
+        postRepository.flagAgedOutQueueAsError()
+      ).resolves.toBe(0);
+      expect(row.state).toBe('QUEUE');
+      expect(row.error).toBeUndefined();
+    }
+  );
+
+  it('keeps a future publishDate unchanged when re-queueing', async () => {
+    const future = new Date('2027-01-01T12:00:00.000Z');
+    const row = makeRow({ publishDate: future });
+    const repository = await makeRealRepository([row]);
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn(async () => ({ ...row })),
+        changePostStatus: vi.fn(
+          repository.changePostStatus.bind(repository)
+        ),
+      },
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+
+    expect(row.publishDate).toBe(future);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'p1',
+      'QUEUE',
+      'org-1'
+    );
+  });
+});
+
+describe('approveDraft campaign membership gate', () => {
+  it('rejects approving a detached draft without updating approval status', async () => {
+    const { service, postRepository, auditService } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: null,
+      content: 'Detached draft',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).rejects.toThrow('Draft is not attached to a campaign');
+    expect(postRepository.updateApprovalStatus).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+  });
+
+  it('approves a campaign draft and records the audit event', async () => {
+    const { service, postRepository, campaignsRepository, auditService } =
+      makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: 'camp-1',
+      content: 'Campaign draft',
+    });
+    campaignsRepository.findById.mockResolvedValue({
+      id: 'camp-1',
+      name: 'Launch',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).resolves.toEqual({ id: 'p1', approvalStatus: 'approved' });
+    expect(postRepository.updateApprovalStatus).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      'approved',
+      'user-1'
+    );
+    expect(auditService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.draft.approve',
+        entityId: 'camp-1',
+        entityName: 'Launch',
+      })
+    );
+  });
+});
+
+describe('1.2b — scheduling revalidates stored drafts', () => {
+  const validResult = (overrides: Record<string, any> = {}) => ({
+    id: 'int-1',
+    identifier: 'youtube',
+    name: 'YouTube',
+    valid: true,
+    settingsError: '',
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    maximumCharacters: 5000,
+    characterCount: 5,
+    ...overrides,
+  });
+
+  const futurePost = (overrides: Record<string, any> = {}) => ({
+    id: 'p1',
+    group: 'g1',
+    state: 'DRAFT',
+    publishDate: dayjs.utc().add(1, 'day').toDate(),
+    integrationId: 'int-1',
+    integration: { id: 'int-1', providerIdentifier: 'youtube' },
+    content: 'Draft text',
+    image: '[]',
+    settings: '{}',
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  it('rejects a past publishDate before changing state or starting work', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue(
+      futurePost({ publishDate: dayjs.utc().subtract(1, 'day').toDate() })
+    );
+    const validateSpy = vi.spyOn(service, 'validatePosts');
+
+    await expect(
+      service.changePostStatus('org-1', 'p1', 'schedule')
+    ).rejects.toThrow(
+      'Cannot schedule a post in the past. Choose a future date before scheduling.'
+    );
+
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    're-queues a past-dated %s post without running the draft scheduling gate',
+    async (state) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostById.mockResolvedValue(
+        futurePost({
+          state,
+          publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+        })
+      );
+      const validateSpy = vi
+        .spyOn(service, 'validatePosts')
+        .mockRejectedValue(new Error('draft validation must not run'));
+      const startSpy = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+      expect(validateSpy).not.toHaveBeenCalled();
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1',
+        expect.any(Date)
+      );
+      expect(startSpy).toHaveBeenCalledWith(
+        'youtube',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        undefined
+      );
+    }
+  );
+
+  it('rejects a draft whose provider validation fails, with the provider error', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue(futurePost());
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      validResult({ errors: 'A video is required for YouTube' }) as any,
+    ]);
+
+    let caught: any;
+    try {
+      await service.changePostStatus('org-1', 'p1', 'schedule');
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(PostValidationException);
+    expect(caught.getResponse()).toEqual({
+      provider: 'youtube',
+      name: 'YouTube',
+      error: 'A video is required for YouTube',
+    });
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+  });
+
+  it('revalidates every value in the stored thread, root first', async () => {
+    const { service, postRepository } = makePostsService();
+    const root = futurePost();
+    const child = futurePost({
+      id: 'p2',
+      parentPostId: 'p1',
+      content: 'Thread reply',
+      image: '[]',
+    });
+    postRepository.getPostById.mockResolvedValue(root);
+    postRepository.getPostsByGroup.mockResolvedValue([child, root]);
+    const validateSpy = vi
+      .spyOn(service, 'validatePosts')
+      .mockResolvedValue([validResult() as any]);
+
+    await service.changePostStatus('org-1', 'p1', 'schedule');
+
+    expect(validateSpy).toHaveBeenCalledWith('org-1', [
+      expect.objectContaining({
+        integration: { id: 'int-1' },
+        value: [
+          expect.objectContaining({ content: 'Draft text' }),
+          expect.objectContaining({ content: 'Thread reply' }),
+        ],
+      }),
+    ]);
+  });
+
+  it('blocks only the invalid draft when promoting a batch', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    (service as any)._auditService = { create: vi.fn() };
+    const past = futurePost({
+      id: 'p1',
+      campaignId: 'camp-1',
+      approvalStatus: 'approved',
+      publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+    });
+    const future = futurePost({
+      id: 'p2',
+      campaignId: 'camp-1',
+      approvalStatus: 'approved',
+    });
+    postRepository.getPostById.mockImplementation(async (id: string) =>
+      id === 'p1' ? past : future
+    );
+    campaignsRepository.findById.mockResolvedValue({ name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([
+      validResult() as any,
+    ]);
+
+    await expect(
+      service.promoteDrafts('org-1', 'camp-1', ['p1', 'p2'])
+    ).resolves.toEqual([
+      {
+        id: 'p1',
+        status: 'blocked',
+        reason:
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
+      },
+      { id: 'p2', status: 'promoted' },
+    ]);
+    expect(postRepository.changePostStatus).toHaveBeenCalledTimes(1);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'p2',
+      'QUEUE',
+      'org-1'
+    );
+  });
+});
+
 describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
   const prev = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  // Complete Subscription shape so the effective-limit merge (add-ons +
+  // overrides) is exercised, not just the tier column.
+  const subscription = (overrides: Record<string, any> = {}) => ({
+    subscriptionTier: 'STARTER',
+    totalChannels: 3,
+    extraStorageGb: 0,
+    extraVideoExports: 0,
+    extraChannels: 0,
+    extraTeamMembers: 0,
+    extraPosts: 0,
+    extraBrandKits: 0,
+    extraWebhooks: 0,
+    extraCompetitors: 0,
+    limitOverrides: null,
+    gracePeriodEnd: null,
+    createdAt: new Date(),
+    ...overrides,
+  });
+
+  const bulkBody = (channels: number) => ({
+    rows: [
+      {
+        content: 'hello',
+        channels: Array.from({ length: channels }, (_, i) => `int-${i + 1}`),
+        scheduleAt: '2999-01-01T00:00:00.000Z',
+      } as any,
+    ],
+  });
+
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
@@ -1699,6 +2713,105 @@ describe('1.5 — bulkCreate enforces remaining POSTS_PER_MONTH budget', () => {
       } as any),
     ).rejects.toMatchObject({ status: 402 });
   });
+
+  it('uses the STARTER baseline when the org has no subscription', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(0) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(1) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('rejects an over-cap batch without a subscription with 402, not a crash', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(99) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).rejects.toMatchObject({ status: 402 });
+  });
+
+  it('counts purchased extraPosts toward the batch cap', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(subscription({ extraPosts: 500 })), // 600/mo
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(550) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('honors a posts_per_month limit override for the batch cap', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(
+            subscription({ limitOverrides: { posts_per_month: 500 } })
+          ),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(400) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(2) as any),
+    ).resolves.toHaveProperty('rows');
+  });
+
+  it('counts an unsubscribed org from its creation anniversary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T12:00:00.000Z'));
+    const ctx = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+        getOrganizationCreatedAt: vi
+          .fn()
+          .mockResolvedValue(new Date('2026-11-25T12:00:00.000Z')),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(0) },
+    });
+    await ctx.service.bulkCreate('org-1', bulkBody(1) as any);
+    expect(ctx.postRepository.countPostsFromDay).toHaveBeenCalledWith(
+      'org-1',
+      new Date('2026-12-25T12:00:00.000Z')
+    );
+    vi.useRealTimers();
+  });
+
+  it('falls back to STARTER when the dunning grace window has lapsed', async () => {
+    const { service } = makePostsService({
+      subscriptionService: {
+        getSubscriptionByOrganizationId: vi
+          .fn()
+          .mockResolvedValue(
+            subscription({
+              subscriptionTier: 'TEAM',
+              extraPosts: 500,
+              gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+            })
+          ),
+      },
+      postRepository: { countPostsFromDay: vi.fn().mockResolvedValue(150) },
+    });
+
+    await expect(
+      service.bulkCreate('org-1', bulkBody(1) as any),
+    ).rejects.toMatchObject({ status: 402 });
+  });
 });
 
 describe('queue-producing batches enforce the remaining monthly budget', () => {
@@ -1727,6 +2840,30 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     },
   });
 
+  const promotableDraft = (overrides: Record<string, any> = {}) => ({
+    state: 'DRAFT',
+    campaignId: 'campaign-1',
+    approvalStatus: 'approved',
+    publishDate: dayjs.utc().add(1, 'day').toDate(),
+    integration: { id: 'int-1', providerIdentifier: 'x' },
+    content: 'Draft text',
+    image: '[]',
+    settings: '{}',
+    ...overrides,
+  });
+  const validValidation = {
+    id: 'int-1',
+    identifier: 'x',
+    name: 'X',
+    valid: true,
+    settingsError: '',
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    maximumCharacters: 280,
+    characterCount: 5,
+  } as any;
+
   const scheduledBody = (
     posts: Array<{ integrationId: string; postId?: string }>,
   ) => ({
@@ -1746,14 +2883,15 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     ctx.integrationManager.getSocialIntegration.mockResolvedValue({
       stripLinks: vi.fn().mockReturnValue(false),
     });
-    ctx.postRepository.createOrUpdatePost.mockImplementation(
-      async (_type, _orgId, _date, post) => ({
-        posts: [{
-          id: `post-${post.integration.id}`,
-          state: 'QUEUE',
-          integration: { providerVersion: 'v1' },
-        }],
-      }),
+    ctx.postRepository.createOrUpdatePosts.mockImplementation(
+      async (_type, _orgId, _date, posts) =>
+        (posts as any[]).map((post) => ({
+          posts: [{
+            id: `post-${post.integration.id}`,
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          }],
+        })),
     );
     vi.spyOn(ctx.service, 'startWorkflow').mockResolvedValue(undefined);
   };
@@ -1775,7 +2913,7 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       } as any, 'WEB'),
     ).rejects.toMatchObject({ status: 402 });
 
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
   });
 
   it('includes extraPosts in the effective monthly allowance', async () => {
@@ -1826,12 +2964,6 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       postRepository: {
         ...base.postRepository,
         countExistingPostsByIds: vi.fn().mockResolvedValue(2),
-        createOrUpdatePostGroup: vi.fn().mockResolvedValue({
-          results: [
-            [{ id: 'post-int-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
-            [{ id: 'post-int-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
-          ],
-        }),
       },
     });
     allowChannelCreation(ctx);
@@ -1851,18 +2983,16 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       'org-1',
       ['existing-1', 'existing-2'],
     );
-    expect(ctx.postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
-    expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(ctx.postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an over-budget promotion before promoting any draft', async () => {
     const { service, postRepository } = makePostsService(atOneRemainingPost());
     postRepository.getPostById.mockImplementation(async (id: string) => ({
       id,
-      state: 'DRAFT',
-      campaignId: 'campaign-1',
-      approvalStatus: 'approved',
+      ...promotableDraft(),
     }));
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus');
 
     await expect(
@@ -1872,18 +3002,53 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     expect(changeStatus).not.toHaveBeenCalled();
   });
 
+  it('does not count a draft that fails scheduling validation against the budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(
+      atOneRemainingPost(),
+    );
+    postRepository.getPostById.mockImplementation(async (id: string) => {
+      if (id === 'past') {
+        return {
+          id,
+          ...promotableDraft({
+            publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+          }),
+        };
+      }
+      return { id, ...promotableDraft() };
+    });
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['past', 'valid']),
+    ).resolves.toEqual([
+      {
+        id: 'past',
+        status: 'blocked',
+        reason:
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
+      },
+      { id: 'valid', status: 'promoted' },
+    ]);
+    expect(postRepository.countPostsFromDay).toHaveBeenCalled();
+    expect(postRepository.changePostStatus).toHaveBeenCalledTimes(1);
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith('valid', 'QUEUE', 'org-1');
+  });
+
   it('counts only eligible approved drafts when checking promotion budget', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService(atOneRemainingPost());
     postRepository.getPostById.mockImplementation(async (id: string) => {
       if (id === 'missing') return null;
       return {
         id,
-        state: 'DRAFT',
-        campaignId: 'campaign-1',
-        approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+        ...promotableDraft({
+          approvalStatus: id === 'eligible' ? 'approved' : 'pending',
+        }),
       };
     });
     campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
 
     await expect(
@@ -1897,7 +3062,7 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     expect(changeStatus).toHaveBeenCalledWith('org-1', 'eligible', 'schedule');
   });
 
-  it('re-reads duplicate promotion ids so only the first is promoted', async () => {
+  it('promotes a draft once when its id is repeated', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService({
       subscriptionService: {
         getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
@@ -1910,11 +3075,10 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     let state = 'DRAFT';
     postRepository.getPostById.mockImplementation(async (id: string) => ({
       id,
-      state,
-      campaignId: 'campaign-1',
-      approvalStatus: 'approved',
+      ...promotableDraft({ state }),
     }));
     campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
     const changeStatus = vi.spyOn(service, 'changePostStatus').mockImplementation(
       async () => {
         state = 'QUEUE';
@@ -1924,11 +3088,27 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
 
     await expect(
       service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
-    ).resolves.toEqual([
-      { id: 'post-1', status: 'promoted' },
-      { id: 'post-1', status: 'not_found' },
-    ]);
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
     expect(changeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a duplicate promotion id once against the monthly budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(
+      atOneRemainingPost(),
+    );
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      ...promotableDraft(),
+    }));
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(changeStatus).toHaveBeenCalledWith('org-1', 'post-1', 'schedule');
   });
 
   describe('billing window alignment', () => {
@@ -1993,7 +3173,7 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
         'org-1',
         new Date('2026-12-25T12:00:00.000Z'),
       );
-      expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+      expect(ctx.postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
     });
   });
 });
@@ -2316,6 +3496,25 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
   });
 
+  it('keeps commas and closing parentheses outside the tagged URL', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      ['Read https://example.com/promo, and (https://example.com/promo).'],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(
+      'Read https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social, and (https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social).',
+    );
+  });
+
   it('applies UTM when the short domain appears only in a long URL query', async () => {
     const { service } = makePostsService({
       shortLinkService: {
@@ -2334,6 +3533,67 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     expect(out).toBe(
       `Read ${url}&utm_campaign=my-campaign&utm_source=x&utm_medium=social`,
     );
+  });
+
+  it('puts query parameters before the fragment', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      ['Install: https://example.com/guide#install'],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(
+      'Install: https://example.com/guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social#install'
+    );
+  });
+
+  it('tags URLs whose path or unrelated query merely contains utm_campaign', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [
+        'See https://example.com/blog/utm_campaign-guide and https://example.com/page?notutm_campaign=1',
+      ],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toContain(
+      'https://example.com/blog/utm_campaign-guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+    expect(out).toContain(
+      'https://example.com/page?notutm_campaign=1&utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+  });
+
+  it('does not add a second utm_campaign to a URL already tagged in its query', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+    const url = 'https://example.com/guide?utm_campaign=existing&page=2#install';
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [`Read ${url}.`],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(`Read ${url}.`);
   });
 });
 
@@ -2400,19 +3660,21 @@ describe('post creation idempotency', () => {
   function setup() {
     const ctx = makePostsService({
       postRepository: {
-        createOrUpdatePost: vi.fn().mockResolvedValue({
-          posts: [
-            {
-              id: 'post-1',
-              state: 'QUEUE',
-              integration: {
-                id: 'int-1',
-                providerIdentifier: 'x',
-                providerVersion: 'v1',
+        createOrUpdatePosts: vi.fn().mockResolvedValue([
+          {
+            posts: [
+              {
+                id: 'post-1',
+                state: 'QUEUE',
+                integration: {
+                  id: 'int-1',
+                  providerIdentifier: 'x',
+                  providerVersion: 'v1',
+                },
               },
-            },
-          ],
-        }),
+            ],
+          },
+        ]),
       },
       integrationManager: {
         getSocialIntegration: vi.fn().mockResolvedValue({}),
@@ -2463,7 +3725,7 @@ describe('post creation idempotency', () => {
 
     expect(first).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
     expect(second).toEqual(first);
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
     expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -2491,7 +3753,7 @@ describe('post creation idempotency', () => {
     await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
     await service.validateAndCreatePost('org-2', body(), 'WEB' as any, false, 'u', 'key-1');
 
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(2);
   });
 
   it('rejects reusing a key for a different payload', async () => {
@@ -2508,7 +3770,7 @@ describe('post creation idempotency', () => {
         'key-1'
       )
     ).rejects.toThrow('different post');
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
   });
 
   it('rejects the same key when only the generated group id changed', async () => {
@@ -2522,12 +3784,12 @@ describe('post creation idempotency', () => {
     await expect(
       service.validateAndCreatePost('org-1', retried, 'WEB' as any, false, 'u', 'key-1')
     ).rejects.toThrow('different post');
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
   });
 
   it('releases the key when the create fails so the retry can run', async () => {
     const { service, postRepository } = setup();
-    postRepository.createOrUpdatePost.mockRejectedValueOnce(new Error('db down'));
+    postRepository.createOrUpdatePosts.mockRejectedValueOnce(new Error('db down'));
 
     await expect(
       service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
@@ -2542,7 +3804,7 @@ describe('post creation idempotency', () => {
       'key-1'
     );
     expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(2);
   });
 
   it('returns 409 while the first request is still in flight', async () => {
@@ -2570,7 +3832,7 @@ describe('post creation idempotency', () => {
     await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
     await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
 
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(2);
   });
 
   describe('KAN-735 — campaign drafts', () => {
@@ -2597,7 +3859,7 @@ describe('post creation idempotency', () => {
       const second = await createDraft(service);
 
       expect(second).toEqual(first);
-      expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+      expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
       expect(ioRedis.set).toHaveBeenCalledWith(
         'idem:campaign-drafts:org-1:key-1',
         expect.stringContaining('"status":"pending"'),
@@ -2614,7 +3876,7 @@ describe('post creation idempotency', () => {
       await expect(
         createDraft(service, { ...draftBody(), date: '2999-02-01T00:00:00.000Z' })
       ).rejects.toMatchObject({ status: 409 });
-      expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+      expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
     });
 
     it('returns 409 while the same campaign draft is still being created', async () => {
@@ -2630,7 +3892,7 @@ describe('post creation idempotency', () => {
       );
 
       await expect(createDraft(service)).rejects.toMatchObject({ status: 409 });
-      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
     });
   });
 });
@@ -2781,7 +4043,7 @@ describe('4.1b — changeDate guards', () => {
 
   it('reschedules a held recurring series without re-queuing its published root', async () => {
     const publishDate = new Date('2030-01-01T00:00:00.000Z');
-    const { service, postRepository } = makePostsService({
+    const { service, postRepository, notificationService } = makePostsService({
       postRepository: {
         changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
       },
@@ -2812,6 +4074,113 @@ describe('4.1b — changeDate guards', () => {
       publishDate.toISOString(),
       'v1'
     );
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(postRepository.markPostPaused).not.toHaveBeenCalled();
+    expect(notificationService.notifyPostRescheduleFailure).not.toHaveBeenCalled();
+  });
+
+  it('re-holds the series and records a durable notice when the repeat restart fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(notificationService.notifyPostRescheduleFailure).toHaveBeenCalledWith(
+      'org-1',
+      'p1'
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to restart recurring series for rescheduled post p1'
+      ),
+      PostsService.name
+    );
+  });
+
+  it('still re-holds the series when recording the failure notice fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+      notificationService: {
+        notifyPostRescheduleFailure: vi
+          .fn()
+          .mockRejectedValue(new Error('notifications down')),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to record reschedule-failure notification for post p1'
+      ),
+      PostsService.name
+    );
+  });
+
+  it('KAN-635 — a held post with a negative interval is not a recurring series', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: -3,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+    const repeatSpy = vi
+      .spyOn(service, 'startRepeatWorkflow')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('Published posts cannot be rescheduled; duplicate the post instead');
+
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(repeatSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
   });
 
@@ -2988,6 +4357,24 @@ describe('changeGroupDate', () => {
     expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
   });
+
+  it.each(['update', 'schedule'] as const)(
+    'rejects an imported group for %s before writing (KAN-472)',
+    async (action) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostRootsByGroup.mockResolvedValue([
+        roots()[1],
+        { ...roots()[0], state: 'PUBLISHED', creationMethod: 'IMPORT' },
+      ]);
+      const startSpy = vi.spyOn(service, 'startWorkflow');
+
+      await expect(
+        service.changeGroupDate('org-1', 'group-1', '2030-01-01', action)
+      ).rejects.toThrow('Imported posts are read-only');
+      expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+      expect(startSpy).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects the whole group when scheduling any published root', async () => {
     const { service, postRepository } = makePostsService();
@@ -3679,6 +5066,974 @@ describe('imported post mutation guards', () => {
       id: 'post-1',
     });
     expect(postRepository.updatePostTags).toHaveBeenCalledWith('org-1', 'post-1', tags);
+  });
+});
+
+describe('PostsService.deletePostsForChannel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  it('deletes ordinary groups and deliberately preserves imported snapshots', async () => {
+    const { service, integrationService, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi
+          .fn()
+          .mockResolvedValue([
+            { group: 'ordinary-1' },
+            { group: 'imported-1' },
+            { group: 'ordinary-2' },
+          ]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+          { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
+          { group: 'ordinary-2', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 2,
+          posts: [{ id: 'parent-1' }, { id: 'parent-2' }],
+        }),
+      },
+    });
+    const deletePostSpy = vi.spyOn(service, 'deletePost');
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1'
+    );
+    expect(postRepository.getGroupCreationMethods).toHaveBeenCalledWith(
+      'org-1',
+      ['ordinary-1', 'imported-1', 'ordinary-2']
+    );
+    expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
+    expect(deletePostSpy).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      ['ordinary-1', 'ordinary-2']
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'parent-1' } },
+      { name: 'post/cancel', data: { postId: 'parent-2' } },
+    ]);
+  });
+
+  it('soft-deletes 1,000 posts with bounded queries and one batched cancel send', async () => {
+    const groups = Array.from({ length: 1_000 }, (_, index) => ({
+      group: `group-${index}`,
+    }));
+    const parents = groups.map((_, index) => ({ id: `post-${index}` }));
+    const { service, integrationService, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue(groups),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue(
+          groups.map(({ group }) => ({
+            group,
+            creationMethod: CreationMethod.WEB,
+          }))
+        ),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1_000,
+          posts: parents,
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledTimes(1);
+    expect(postRepository.getGroupCreationMethods).toHaveBeenCalledTimes(1);
+    expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      groups.map(({ group }) => group)
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith(
+      parents.map(({ id }) => ({
+        name: 'post/cancel',
+        data: { postId: id },
+      }))
+    );
+  });
+
+  it('returns without querying posts when the channel has no groups', async () => {
+    const { service, integrationService, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([]),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1'
+    );
+    expect(postRepository.getGroupCreationMethods).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when every group is an imported snapshot', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'imported-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
+        ]),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('surfaces cleanup failures so the channel delete is blocked', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi
+          .fn()
+          .mockResolvedValue([{ group: 'fails' }, { group: 'other' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'fails', creationMethod: CreationMethod.WEB },
+          { group: 'other', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi
+          .fn()
+          .mockRejectedValue(new Error('database unavailable')),
+      },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('treats a zero-row soft-delete as a cleanup failure', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'misses' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'misses', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi
+          .fn()
+          .mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('logs a warning but completes when the batched cancel send fails', async () => {
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+    vi.mocked(inngest.send).mockRejectedValue(new Error('Inngest down'));
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to send post/cancel events for 1 post')
+    );
+    warnSpy.mockRestore();
+  });
+
+  it('skips the batched cancel send when Inngest is disabled', async () => {
+    vi.mocked(isInngestEnabled).mockReturnValue(false);
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('PostsService.preflightCheck structured findings', () => {
+  const baseResult = (overrides: Record<string, any> = {}) => ({
+    id: 'int-1',
+    identifier: 'instagram',
+    name: 'Connected account',
+    valid: true,
+    settingsError: '',
+    settingsField: undefined,
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    characterCount: 0,
+    maximumCharacters: 2200,
+    ...overrides,
+  });
+
+  const runPreflight = async (
+    results: Record<string, any>[],
+    posts: Record<string, any>[],
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
+  ) => {
+    const integrationService = {
+      getIntegrationsByIds: vi.fn().mockResolvedValue(
+        results.map((result) => ({
+          id: result.id,
+          providerIdentifier: result.identifier,
+          providerVersion: 'v1',
+        }))
+      ),
+    };
+    const { service } = makePostsService({ integrationService });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
+    (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
+      provider
+    );
+    (service as any)._integrationManager.getSocialProviderName.mockImplementation(
+      (identifier: string, options?: any) =>
+        options?.provider?.name?.split(/\r?\n/)[0].trim() ||
+        options?.fallback ||
+        'Unavailable platform'
+    );
+
+    return service.preflightCheck('org-1', { posts } as any);
+  };
+
+  it('returns an actionable Instagram media finding and preserves legacy text', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          errors: 'Should have at least one media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ]
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'media_required',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'instagram',
+        field: 'media',
+        params: { platform: 'Instagram' },
+      },
+    ]);
+    expect(response.results[0].blocks).toEqual([
+      'Should have at least one media',
+    ]);
+    expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
+    expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
+  });
+
+  it('does not report a non-media provider error as missing media', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'gmb',
+          errors: 'Event posts require an event title',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: { topicType: 'EVENT' },
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Google Business' }
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'provider_error',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'gmb',
+        params: {
+          platform: 'Google Business',
+          message: 'Event posts require an event title',
+        },
+      },
+    ]);
+    expect(response.results[0].findings[0].code).not.toBe('media_required');
+    expect(response.results[0].blocks).toEqual([
+      'Event posts require an event title',
+    ]);
+  });
+
+  it('retains the provider reason for an incompatible attached media item', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'pinterest',
+          errors:
+            'If posting a video you have to also include a cover image as second media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            { content: 'Caption', image: [{ path: 'video.mp4' }] },
+          ],
+        },
+      ],
+      { name: 'Pinterest' }
+    );
+
+    expect(response.results[0].findings[0]).toEqual({
+      code: 'media_invalid',
+      severity: 'block',
+      integrationId: 'int-1',
+      providerIdentifier: 'pinterest',
+      field: 'media',
+      params: {
+        platform: 'Pinterest',
+        message:
+          'If posting a video you have to also include a cover image as second media',
+      },
+    });
+  });
+
+  it('includes the failing settings field and current character count', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'dribbble',
+          valid: false,
+          settingsError: 'Title is required',
+          settingsField: 'title',
+          tooLong: true,
+          characterCount: 2301,
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Dribbble' }
+    );
+
+    expect(response.results[0].findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'too_long',
+          severity: 'block',
+          field: 'content',
+          params: {
+            platform: 'Dribbble',
+            characterCount: 2301,
+            maximumCharacters: 2200,
+          },
+        }),
+        expect.objectContaining({
+          code: 'invalid_settings',
+          severity: 'block',
+          field: 'title',
+          params: { platform: 'Dribbble', message: 'Title is required' },
+        }),
+      ])
+    );
+    expect(response.results[0].characterCount).toBe(2301);
+  });
+
+  it('de-duplicates warnings repeated across thread items and media', async () => {
+    const response = await runPreflight(
+      [baseResult({ characterCount: 20 })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            {
+              content: 'https://example.com/one',
+              image: [{ path: 'one.png' }, { path: 'two.png' }],
+            },
+            {
+              content: 'https://example.com/two',
+              image: [{ path: 'three.png' }],
+            },
+          ],
+        },
+      ],
+      { name: 'Instagram', maxMedia: 1 }
+    );
+
+    expect(response.results[0].findings.map((finding: any) => finding.code)).toEqual([
+      'missing_alt_text',
+      'too_many_media',
+      'links_present',
+    ]);
+    expect(response.results[0].warnings).toEqual([
+      'Some media items are missing alt text',
+      'Platform supports max 1 media items',
+      'Post contains links — ensure they are safe and functional',
+    ]);
+    expect(response.passed).toBe(false);
+    expect(response.blocking).toHaveLength(0);
+  });
+});
+
+describe('PostsService.getMissingContent — refresh retry bound', () => {
+  it('refreshes once and returns empty when the provider keeps throwing RefreshTokenError', async () => {
+    const post = {
+      id: 'post-1',
+      releaseId: 'missing',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+    const missing = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        missing,
+        refreshWait: false,
+      }),
+    };
+    const refresh = vi
+      .fn()
+      .mockResolvedValueOnce({ accessToken: 'fresh' })
+      .mockRejectedValue(new Error('refresh loop'));
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      { disconnectChannel: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.getMissingContent('org-1', 'post-1')
+    ).resolves.toEqual([]);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('PostsService.checkPostAnalytics VPN egress', () => {
+  it('runs the token refresh and post analytics fetch on the channel dispatcher', async () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+    let refreshSeenDispatcher: unknown;
+    let analyticsSeenDispatcher: unknown;
+
+    const post = {
+      id: 'post-1',
+      releaseId: 'release-1',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics: vi.fn(async () => {
+          analyticsSeenDispatcher = getVpnDispatcher();
+          return [];
+        }),
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeenDispatcher = getVpnDispatcher();
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+          identifier: 'custom-proxy',
+          regionId: 'region-1',
+          vpnVersion: 'v1',
+        }),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+    );
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any, // _notificationService
+      egress
+    );
+
+    await service.checkPostAnalytics('org-1', 'post-1', 30, true);
+
+    expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+    expect(analyticsSeenDispatcher).toBe(vpnDispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+});
+
+describe('PostsService.getMissingContent VPN egress', () => {
+  it('runs the token refresh and missing-content fetch on the channel dispatcher', async () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+    let refreshSeenDispatcher: unknown;
+    let missingSeenDispatcher: unknown;
+
+    const post = {
+      id: 'post-1',
+      releaseId: 'missing',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        missing: vi.fn(async () => {
+          missingSeenDispatcher = getVpnDispatcher();
+          return [];
+        }),
+        refreshWait: false,
+      }),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeenDispatcher = getVpnDispatcher();
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+          identifier: 'custom-proxy',
+          regionId: 'region-1',
+          vpnVersion: 'v1',
+        }),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+    );
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any, // _notificationService
+      egress
+    );
+
+    await service.getMissingContent('org-1', 'post-1', true);
+
+    expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+    expect(missingSeenDispatcher).toBe(vpnDispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+});
+
+describe('PostsService.checkPostAnalytics — refresh retry bound', () => {
+  it('refreshes once and returns empty when post analytics keeps throwing RefreshTokenError', async () => {
+    vi.mocked(ioRedis.get).mockReset().mockResolvedValue(null as any);
+    vi.mocked(ioRedis.set).mockReset().mockResolvedValue('OK' as any);
+
+    const post = {
+      id: 'post-1',
+      releaseId: 'release-1',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+    const postAnalytics = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics,
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' });
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      { disconnectChannel: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.checkPostAnalytics('org-1', 'post-1', 30)
+    ).resolves.toEqual([]);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    // No analytics cache entry is written; the KAN-2784 failure marker is.
+    expect(ioRedis.set).not.toHaveBeenCalledWith(
+      'integration:org-1:post-1:30',
+      expect.anything(),
+      'EX',
+      expect.anything()
+    );
+    expect(ioRedis.set).toHaveBeenCalledWith(
+      'integration-failed:org-1:post-1:30',
+      '1',
+      'EX',
+      expect.any(Number)
+    );
+  });
+});
+
+describe('PostsService.checkPostAnalytics — thread children', () => {
+  const buildService = (post: Record<string, any>) => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue(post),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn(),
+    };
+    const service = new PostsService(
+      postRepository as any,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    return { service, integrationManager };
+  };
+
+  it('skips the provider call for a Facebook comment child', async () => {
+    const { service, integrationManager } = buildService({
+      id: 'child',
+      releaseId: 'comment-id',
+      parentPostId: 'root',
+      integration: { providerIdentifier: 'facebook' },
+    });
+
+    await expect(
+      service.checkPostAnalytics('org-1', 'child', 30)
+    ).resolves.toEqual([]);
+    expect(
+      integrationManager.getSocialIntegrationUnchecked
+    ).not.toHaveBeenCalled();
+  });
+
+  it('still polls analytics for a Facebook root post', async () => {
+    const { service, integrationManager } = buildService({
+      id: 'root',
+      releaseId: 'post-id',
+      parentPostId: null,
+      integration: { providerIdentifier: 'facebook' },
+    });
+
+    await service.checkPostAnalytics('org-1', 'root', 30);
+    expect(
+      integrationManager.getSocialIntegrationUnchecked
+    ).toHaveBeenCalledWith('facebook', undefined);
+  });
+});
+
+describe('PostsService.deletePostForDataDeletion', () => {
+  it('hard-deletes imported snapshots and soft-deletes the remaining posts', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'web-1', group: 'group-1', creationMethod: 'WEB' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 1, posts: [{ id: 'web-1' }] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(postRepository.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'post/cancel',
+      data: { postId: 'web-1' },
+    });
+  });
+
+  it('does not report an error for a group made only of imported snapshots', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when the imported hard-delete is partial so the callback can report failed', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'imported-2', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).rejects.toThrow(
+      'Deleted 1 of 2 imported posts',
+    );
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the imported read-only guard that still protects normal deletion', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        getPostsByGroup: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePost('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
   });
 });
 

@@ -6,6 +6,9 @@ import {
   RETURN_URL_PARAM,
   sameOriginPath,
 } from '@postmill-ai/frontend/lib/return-url';
+import { NATIVE_INVITE_OUTCOME_PATH } from '@postmill-ai/frontend/lib/native-invite-outcome';
+import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -24,6 +27,12 @@ export async function proxy(request: NextRequest) {
     sameOriginPath(value, nextUrl.origin);
   const safeReturnUrl = (params: URLSearchParams) =>
     safeDestination(params.get(RETURN_URL_PARAM));
+  // A stray production NOT_SECURED must not drop Secure/HttpOnly from these
+  // cookies; only the documented development relaxation may do that.
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   if (nextUrl.pathname === '/.well-known/postmill-identity') {
     const backendUrl = process.env.BACKEND_INTERNAL_URL!.replace(/\/+$/, '');
     return NextResponse.rewrite(
@@ -63,7 +72,6 @@ export async function proxy(request: NextRequest) {
 
   if (
     nextUrl.pathname.startsWith('/uploads/') ||
-    nextUrl.pathname.startsWith('/p/') ||
     nextUrl.pathname.startsWith('/provider/') ||
     nextUrl.pathname.startsWith('/share/') ||
     nextUrl.pathname.startsWith('/icons/') ||
@@ -72,9 +80,16 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
+  const callbackState = nextUrl.searchParams.get('state');
+  // Login callbacks carry either X's `login.<nonce>` state or the shared
+  // `postmill:<provider>:<nonce>` tag. Channel-connect callbacks have neither
+  // and are passed through to the integrations page.
+  const isLoginCallback =
+    nextUrl.href.indexOf('state=login') > -1 ||
+    !!oauthProviderFromState(callbackState);
   if (
     nextUrl.pathname.startsWith('/integrations/social/') &&
-    nextUrl.href.indexOf('state=login') === -1
+    !isLoginCallback
   ) {
     return topResponse;
   }
@@ -94,7 +109,7 @@ export async function proxy(request: NextRequest) {
     const response = NextResponse.redirect(loginUrl);
     response.cookies.set('auth', '', {
       path: '/',
-      ...(!process.env.NOT_SECURED
+      ...(!notSecuredDev
         ? {
             secure: true,
             httpOnly: true,
@@ -152,8 +167,15 @@ export async function proxy(request: NextRequest) {
   if (!nextUrl.pathname.startsWith('/auth') && !authCookie) {
     // Explicit pathname → login-provider map for OAuth callbacks carrying
     // state=login (channel-connect callbacks without state=login returned
-    // above and never reach this branch). /settings is the GitHub/Generic
-    // login callback; /integrations/social/* are the dual-use channel apps.
+    // above and never reach this branch). /integrations/social/* are the
+    // dual-use channel apps.
+    //
+    // /settings is shared by GitHub and generic OIDC, so its pathname alone
+    // cannot identify the provider. Both adapters tag the OAuth `state` with
+    // the provider that started the login; trust that tag so a DB-only OIDC
+    // config and a simultaneous GitHub config each exchange against the right
+    // adapter. The env fallback only chooses a route for an untagged callback;
+    // the adapter then refuses it because no stored nonce matches.
     const callbackProvider: Record<string, string> = {
       '/integrations/social/youtube': 'GOOGLE',
       '/integrations/social/facebook': 'FACEBOOK',
@@ -164,11 +186,17 @@ export async function proxy(request: NextRequest) {
       (nextUrl.pathname.startsWith('/settings') ||
         nextUrl.pathname.startsWith('/integrations/social/')) &&
       (nextUrl.searchParams.has('code') || nextUrl.searchParams.has('error'));
-    const provider = nextUrl.pathname.startsWith('/settings')
-      ? process.env.POSTMILL_GENERIC_OAUTH === 'true'
-        ? 'GENERIC'
-        : 'GITHUB'
-      : callbackProvider[nextUrl.pathname];
+    let provider = callbackProvider[nextUrl.pathname];
+    if (nextUrl.pathname.startsWith('/settings')) {
+      // /settings only ever carries the two shared-callback providers.
+      const tagged = oauthProviderFromState(nextUrl.searchParams.get('state'));
+      provider =
+        tagged === 'GITHUB' || tagged === 'GENERIC'
+          ? tagged
+          : process.env.POSTMILL_GENERIC_OAUTH === 'true'
+            ? 'GENERIC'
+            : 'GITHUB';
+    }
     // Any other signed-out page is a deep link the visitor asked for: park its
     // full pathname and query so the auth page can resume it after sign-in.
     // Callbacks are excluded — their one-shot `code` was not exchanged yet and
@@ -201,8 +229,17 @@ export async function proxy(request: NextRequest) {
 
   // If the url is /auth and the cookie exists, redirect to / — or to the
   // destination the auth page was opened for, so a signed-in visitor who
-  // follows an auth link still lands on the page they wanted.
+  // follows an auth link still lands on the page they wanted. The native
+  // invite-outcome page is itself the landing page after a native login that
+  // could not join the invited workspace, so it must stay reachable while
+  // signed in (and must not bounce to its own returnUrl before showing it).
   if (nextUrl.pathname.startsWith('/auth') && authCookie) {
+    if (
+      nextUrl.pathname === NATIVE_INVITE_OUTCOME_PATH ||
+      nextUrl.pathname.startsWith('/auth/verify-email/')
+    ) {
+      return topResponse;
+    }
     const returnUrl = safeReturnUrl(nextUrl.searchParams);
     return NextResponse.redirect(
       new URL(returnUrl ?? `/${url}`, nextUrl.href)
@@ -212,12 +249,12 @@ export async function proxy(request: NextRequest) {
     if (org) {
       const redirect = NextResponse.redirect(new URL(`/`, nextUrl.href));
       redirect.cookies.set('org', org, {
-        ...(!process.env.NOT_SECURED
+        sameSite: 'lax',
+        ...(!notSecuredDev
           ? {
               path: '/',
               secure: true,
               httpOnly: true,
-              sameSite: false,
               domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
             }
           : {}),
@@ -245,7 +282,7 @@ export async function proxy(request: NextRequest) {
       );
       if (id) {
         redirect.cookies.set('showorg', id, {
-          ...(!process.env.NOT_SECURED
+          ...(!notSecuredDev
             ? {
                 path: '/',
                 secure: true,

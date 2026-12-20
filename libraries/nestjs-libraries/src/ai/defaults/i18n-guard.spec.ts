@@ -71,7 +71,7 @@ beforeAll(async () => {
     pathToFileURL(path.join(REPO_ROOT, 'tools/codegen/collect-i18n-keys.mjs')).href
   )) as KeyAuditor;
   usedKeys = auditor.collectUsedI18nKeys({ root: REPO_ROOT }).keys;
-});
+}, 60_000);
 
 describe('i18n guard', () => {
   it('has removed the Hebrew, Bengali and Georgian locale directories', () => {
@@ -204,6 +204,36 @@ describe('i18n guard', () => {
         'ai_budget_exceeded_message',
         'ai_guardrail_violation_message',
         'ai_capability_not_available_message',
+      ])
+    );
+  });
+
+  it('extracts the keys of [key, fallback] label tables passed to t()', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining([
+        'extra_storage',
+        'extra_storage_description',
+        'extra_video_exports',
+        'extra_video_exports_description',
+        'extra_channels',
+        'extra_channels_description',
+        'extra_team_seats',
+        'extra_team_seats_description',
+        'extra_posts',
+        'extra_posts_description',
+        'extra_brand_kits',
+        'extra_brand_kits_description',
+        'extra_webhooks',
+        'extra_webhooks_description',
+        'extra_competitors',
+        'extra_competitors_description',
+        'comms_code_instructions_slack',
+        'comms_code_instructions_telegram',
+        'comms_code_instructions_discord',
+        'comms_code_instructions_matrix',
+        'comms_code_instructions_line',
+        'ai_media_category_image_outpaint',
+        'ai_media_category_help_image_outpaint',
       ])
     );
   });

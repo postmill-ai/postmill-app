@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import {
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_JOB_TTL_HOURS,
 } from './org-portability.types';
 
@@ -101,30 +102,62 @@ export class OrgPortabilityRepository {
     });
   }
 
-  claimExportJob(id: string) {
+  claimExportJob(id: string, claimToken: string) {
+    const now = new Date();
     return this._prisma.orgPortabilityJob.updateMany({
       where: {
         id,
         kind: 'export',
         OR: [
           { status: 'pending' },
-          { status: 'processing', updatedAt: { lt: new Date(Date.now() - 3_600_000) } },
+          { status: 'processing', updatedAt: { lt: new Date(now.getTime() - ORG_PORTABILITY_CLAIM_STALE_MS) } },
         ],
       },
-      data: { status: 'processing', error: null },
+      data: { status: 'processing', error: null, claimToken, updatedAt: now },
     });
   }
 
-  // Conditional on the worker still holding the claim: a job expired or failed meanwhile
-  // reports count 0 and the caller must discard its archive.
-  completeExportJob(id: string, data: { spoolPath: string; archiveSha256: string; progress: Prisma.InputJsonValue }) {
+  // Token-scoped heartbeat for a live export worker. It extends the stale window without
+  // letting a worker that lost ownership steal the claim back.
+  renewExportClaim(id: string, claimToken: string) {
     return this._prisma.orgPortabilityJob.updateMany({
-      where: { id, kind: 'export', status: 'processing' },
+      where: { id, kind: 'export', status: 'processing', claimToken },
+      data: { updatedAt: new Date() },
+    });
+  }
+
+  // Interrupted exports whose claim can no longer belong to a live worker. The caller
+  // re-dispatches these so a crash between claim and completion cannot strand the job.
+  staleExportJobs(staleBefore: Date, cursor?: string) {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      select: { id: true, updatedAt: true, expiresAt: true, claimToken: true },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    });
+  }
+
+  // Conditional on the worker still holding the claim: a job expired, failed, or reclaimed
+  // by another worker reports count 0 and the caller must discard its archive.
+  completeExportJob(
+    id: string,
+    data: { spoolPath: string; archiveSha256: string; progress: Prisma.InputJsonValue },
+    claimToken: string,
+  ) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, kind: 'export', status: 'processing', claimToken },
       data: {
         status: 'completed',
         spoolPath: data.spoolPath,
         archiveSha256: data.archiveSha256,
         archiveKeyCiphertext: null,
+        claimToken: null,
         progress: data.progress,
         error: null,
         expiresAt: new Date(Date.now() + ORG_PORTABILITY_JOB_TTL_HOURS * 3_600_000),
@@ -132,10 +165,10 @@ export class OrgPortabilityRepository {
     });
   }
 
-  failExportJob(id: string, error: string) {
+  failExportJob(id: string, error: string, claimToken: string | null) {
     return this._prisma.orgPortabilityJob.updateMany({
-      where: { id, status: { in: ['pending', 'processing'] } },
-      data: { status: 'failed', error, archiveKeyCiphertext: null },
+      where: { id, status: { in: ['pending', 'processing'] }, claimToken },
+      data: { status: 'failed', error, archiveKeyCiphertext: null, claimToken: null },
     });
   }
 
@@ -155,16 +188,53 @@ export class OrgPortabilityRepository {
         { status: { in: ORG_PORTABILITY_ACTIVE_STATUSES }, updatedAt: { lt: staleBefore } },
       ],
     };
-    const jobs = await this._prisma.orgPortabilityJob.findMany({ where });
     const expired = [];
-    for (const job of jobs) {
-      const result = await this._prisma.orgPortabilityJob.updateMany({
-        where: { ...where, id: job.id, spoolPath: job.spoolPath },
-        data: { status: 'expired', archiveKeyCiphertext: null },
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._prisma.orgPortabilityJob.findMany({
+        where: cursor ? { ...where, id: { gt: cursor } } : where,
+        orderBy: { id: 'asc' },
+        take: ORG_PORTABILITY_BATCH_SIZE,
       });
-      if (result.count === 1) expired.push(job);
+      for (const job of jobs) {
+        const result = await this._prisma.orgPortabilityJob.updateMany({
+          where: { ...where, id: job.id, spoolPath: job.spoolPath },
+          data: { status: 'expired', archiveKeyCiphertext: null, claimToken: null },
+        });
+        if (result.count === 1) expired.push(job);
+      }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) return expired;
+      cursor = jobs[jobs.length - 1].id;
     }
-    return expired;
+  }
+
+  // Expired rows keep their spoolPath until an unlink succeeds, so a filesystem
+  // failure, a crash between the status write and the unlink, or a lost Inngest
+  // retry still leaves a durable pointer for the next sweep to act on.
+  expiredArchives(cursor?: string) {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: {
+        status: 'expired',
+        spoolPath: { not: null },
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    });
+  }
+
+  clearExpiredArchive(id: string, spoolPath: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { spoolPath: null, error: null },
+    });
+  }
+
+  recordExpiredArchiveFailure(id: string, spoolPath: string, error: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { error },
+    });
   }
 
   organization(orgId: string) {
@@ -285,6 +355,7 @@ export class OrgPortabilityRepository {
     const relation = {
       postCommentRead: { post: { organizationId: orgId } },
       notificationRead: { notification: { organizationId: orgId } },
+      notificationDelivery: { notification: { organizationId: orgId } },
     }[model];
     if (!relation) throw new Error(`Unsupported portability relation ${model}`);
     return (this._prisma as any)[model].findMany({

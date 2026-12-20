@@ -127,6 +127,47 @@ describe('OrgProviderConfigManager', () => {
 
       expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
     });
+
+    it('resolves an id-only OAuth config stored in clientId without a clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'whop',
+          clientId: 'app_whop_id',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfo('org-1', 'whop');
+      expect(info).toEqual({
+        client_id: 'app_whop_id',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects a two-credential OAuth config missing clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'facebook',
+          clientId: 'app-123',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
+    });
+
+    it('rejects an id-only config missing clientId', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'vk',
+          clientId: undefined,
+          clientSecret: 'orphan-secret',
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'vk')).toBeUndefined();
+    });
   });
 
   describe('getClientInfoById', () => {
@@ -142,6 +183,79 @@ describe('OrgProviderConfigManager', () => {
       const info = await manager.getClientInfoById('org-1', 'cfg-9');
       expect(info?.configId).toBe('fb-config-789');
       expect(info?.client_id).toBe('app-123');
+    });
+
+    it('returns the stored bot token as client_id for a token-only named config', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-line',
+          identifier: 'line',
+          enabled: false,
+          clientId: 'line-channel-access-token',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfoById('org-1', 'cfg-line');
+      expect(info).toEqual({
+        client_id: 'line-channel-access-token',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('returns the stored Application ID as client_id for an id-only named config', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-vk',
+          identifier: 'vk',
+          enabled: false,
+          clientId: 'vk-app-id',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfoById('org-1', 'cfg-vk');
+      expect(info).toEqual({
+        client_id: 'vk-app-id',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects a two-credential OAuth named config missing clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-9',
+          clientId: 'app-123',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      expect(await manager.getClientInfoById('org-1', 'cfg-9')).toBeUndefined();
+    });
+
+    it('returns the named Discord bot token, not the org primary config token', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-primary',
+          identifier: 'discord',
+          name: 'Primary Bot',
+          additionalConfig: JSON.stringify({ botToken: 'primary-bot-token' }),
+        }),
+        makeConfig({
+          id: 'cfg-second',
+          identifier: 'discord',
+          name: 'Second Bot',
+          additionalConfig: JSON.stringify({ botToken: 'second-bot-token' }),
+        }),
+      ]);
+
+      const primary = await manager.getClientInfo('org-1', 'discord');
+      const second = await manager.getClientInfoById('org-1', 'cfg-second');
+
+      expect(primary?.token).toBe('primary-bot-token');
+      expect(second?.token).toBe('second-bot-token');
     });
   });
 

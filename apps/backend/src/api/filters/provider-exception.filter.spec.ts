@@ -5,11 +5,13 @@ import {
   ProviderKernel,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
+import { BadBodyError, RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 
 vi.mock('@sentry/nestjs', () => ({ captureMessage: vi.fn(), captureException: vi.fn() }));
-import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { ProviderExceptionFilter } from './provider-exception.filter';
 
 /**
@@ -147,6 +149,153 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
       expect(message).toContain('Token rejected');
       expect(message).toContain('access_token=[REDACTED]');
       expect(message).not.toContain('secret123');
+    });
+  });
+
+  // Provider rejected the request body (4xx from the platform). This is a
+  // user-caused rejection — 422 to the caller, and the Sentry backstop must
+  // never see it as an unhandled 500.
+  describe('BadBodyError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps a provider rejection to 422 with the sanitized message, never the raw bodies, and no Sentry event', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+      const err = new BadBodyError(
+        'user-1',
+        '{"error":"raw upstream body","access_token":"secret"}',
+        '{"message":"request body"}',
+        'You are not permitted to perform this action',
+        403,
+      );
+
+      filter().catch(err, host);
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledTimes(1);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: 422,
+        error: 'BadBodyError',
+        message: 'You are not permitted to perform this action',
+      });
+      const serialized = JSON.stringify(json.mock.calls[0][0]);
+      expect(serialized).not.toContain('raw upstream body');
+      expect(serialized).not.toContain('access_token');
+      expect(serialized).not.toContain('request body');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not mirror the provider status (401/402/429 would be misread by the frontend)', () => {
+      const { host, status } = makeHost();
+
+      filter().catch(new BadBodyError('x', '{}', '{}', 'Rate limited', 429), host);
+
+      expect(status).toHaveBeenCalledWith(422);
+    });
+
+    it('redacts token query params from a provider message that embeds a URL', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(
+        new BadBodyError(
+          'x',
+          '{}',
+          '{}',
+          'Upload failed: https://graph.example.com/v1/me?access_token=EAAB123secret&fields=id',
+          400,
+        ),
+        host,
+      );
+
+      const message = json.mock.calls[0][0].message;
+      expect(message).toContain('access_token=[REDACTED]');
+      expect(message).not.toContain('EAAB123secret');
+    });
+
+    it('falls back to a generic message when the provider supplied none', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(new BadBodyError('x', '{}', '{}', 'Unknown Error', 400), host);
+
+      expect(json.mock.calls[0][0].message).toContain('rejected the request');
+      expect(json.mock.calls[0][0].message).not.toContain('Unknown Error');
+    });
+  });
+
+  describe('SocialCommentAmbiguousError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps an ambiguous comment write to 422 with check-before-retrying guidance and no Sentry capture', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+
+      filter().catch(
+        new SocialCommentAmbiguousError(
+          'youtube',
+          'YouTube may have posted the comment. Check YouTube before retrying.',
+          503,
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: 422,
+        error: 'SocialCommentAmbiguousError',
+        message:
+          'YouTube may have posted the comment. Check YouTube before retrying.',
+      });
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  // A social provider kept throttling after transport retries. This is a
+  // deliberate provider refusal, not an app error: 422 (never 429, which the
+  // frontend treats as Postmill throttling) with no Sentry capture.
+  describe('SocialRateLimitError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps a provider rate limit to 422 with a sanitized message and no Sentry capture', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+
+      filter().catch(
+        new SocialRateLimitError(
+          'reddit',
+          429,
+          'Reddit is rate-limiting requests: you are doing that too much https://oauth.reddit.com/api/comment?access_token=secret123',
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledTimes(1);
+      const body = json.mock.calls[0][0];
+      expect(body).toMatchObject({
+        statusCode: 422,
+        error: 'SocialRateLimitError',
+      });
+      expect(body.message).toContain('Reddit is rate-limiting requests');
+      expect(body.message).toContain('access_token=[REDACTED]');
+      expect(JSON.stringify(body)).not.toContain('secret123');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a generic rate-limit message when none is supplied', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(new SocialRateLimitError('reddit', 429, ''), host);
+
+      expect(json.mock.calls[0][0].message).toContain('rate-limiting requests');
     });
   });
 

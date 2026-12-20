@@ -20,6 +20,7 @@ import {
   ProviderModule,
   ProviderRuntimeContext,
   SafeFetchPort,
+  SsrfSafeLookup,
   StorageCapability,
   StorageFileEntry,
   CredentialField,
@@ -29,7 +30,10 @@ import {
   fromFile,
   DetectedFileType,
   detectTextDocument,
+  ssrfSafeS3RequestOptions,
   storedArtifactFile,
+  resolveStoredArtifactType,
+  STORED_ARTIFACT_ALLOWED_MIME,
   UploadValidationError,
   readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
@@ -107,6 +111,7 @@ export class R2Storage implements StorageCapability {
     private bucket: string,
     private endpoint?: string,
     private publicUrl?: string,
+    ssrfSafeLookup?: SsrfSafeLookup,
   ) {
     this.client = new S3Client({
       region: 'auto',
@@ -116,6 +121,9 @@ export class R2Storage implements StorageCapability {
         secretAccessKey: credentials.secretAccessKey,
       },
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      ...(ssrfSafeLookup
+        ? ssrfSafeS3RequestOptions(endpoint, ssrfSafeLookup)
+        : {}),
     });
   }
 
@@ -183,7 +191,8 @@ export class R2Storage implements StorageCapability {
 
   getFileUrl(key: string): string {
     if (this.publicUrl) {
-      return `${this.publicUrl}/${key}`;
+      const base = this.publicUrl.replace(/\/+$/, '');
+      return `${base}/${key}`;
     }
     // Unreachable for configs created after the config-test began requiring a
     // Public URL (see testConnection); kept only so pre-existing publicUrl-less
@@ -317,6 +326,10 @@ export class R2Storage implements StorageCapability {
       this._logger.warn(`R2 upload failed: ${(err as Error).message}`);
       throw err;
     }
+  }
+
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    return stripQueryStringAndExtractKey(pathOrKey);
   }
 
   async removeFile(filePath: string): Promise<void> {
@@ -455,9 +468,12 @@ export class R2Storage implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
-    const ext = detected?.ext || 'bin';
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
+    // Same stored-artifact invariant as S3StorageBase.writeBuffer: never persist
+    // an active/unrecognized type (e.g. text/html from a malicious artifact URL).
+    if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
+      throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
+    }
     const id = randomBytes(8).toString('hex');
     const key = `${id}.${ext}`;
 
@@ -523,6 +539,7 @@ class CloudflareR2StorageCapability implements StorageCapability {
         extras.bucket,
         extras.endpoint || undefined,
         extras.publicUrl || undefined,
+        this.ctx.ssrfSafeLookup,
       );
     }
     return this.adapter;
@@ -563,6 +580,9 @@ class CloudflareR2StorageCapability implements StorageCapability {
   }
   readFileStream(pathOrKey: string) {
     return this.a.readFileStream(pathOrKey);
+  }
+  resolveStorageObjectKey(pathOrKey: string) {
+    return this.a.resolveStorageObjectKey(pathOrKey);
   }
 }
 

@@ -89,32 +89,71 @@ export const POSTABLE_MEDIA_MIME_TYPES = new Set([
 ]);
 
 /**
+ * MIME types accepted by the legacy URL-import entry points (the public
+ * `/upload-from-url` route and the agent `upload_from_url` tool). AVIF, BMP,
+ * and TIFF remain accepted here for existing API/agent clients even though they
+ * are upload-only for post attachments (`POSTABLE_MEDIA_MIME_TYPES`); TIFF is
+ * converted to PNG by the import handlers.
+ */
+export const URL_IMPORT_MEDIA_MIME_TYPES = new Set([
+  ...POSTABLE_MEDIA_MIME_TYPES,
+  'image/avif',
+  'image/bmp',
+  'image/tiff',
+]);
+
+const extensionsForMimeTypes = (
+  mimeTypes: Iterable<string>,
+): readonly string[] => [
+  ...new Set(
+    [...mimeTypes].flatMap((mime) => UPLOAD_MIME_EXTENSIONS[mime] ?? []),
+  ),
+];
+
+const hasMediaExtension = (
+  path: string | undefined | null,
+  extensions: Set<string>,
+): boolean => {
+  if (!path) {
+    return false;
+  }
+  const filename = path.toLowerCase().split('?', 1)[0];
+  for (const extension of extensions) {
+    if (filename.endsWith(`.${extension}`)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
  * Filename extensions accepted for post media, derived from the same table as
  * the upload allowlist. Case-insensitive; the path may carry a query string.
  */
-export const POSTABLE_MEDIA_EXTENSIONS: readonly string[] = [
-  ...new Set(
-    [...POSTABLE_MEDIA_MIME_TYPES].flatMap(
-      (mime) => UPLOAD_MIME_EXTENSIONS[mime],
-    ),
-  ),
-];
+export const POSTABLE_MEDIA_EXTENSIONS: readonly string[] =
+  extensionsForMimeTypes(POSTABLE_MEDIA_MIME_TYPES);
 
 const POSTABLE_MEDIA_EXTENSION_SET = new Set(POSTABLE_MEDIA_EXTENSIONS);
 
 export function hasPostableMediaExtension(
   path: string | undefined | null,
 ): boolean {
-  if (!path) {
-    return false;
-  }
-  const filename = path.toLowerCase().split('?', 1)[0];
-  for (const extension of POSTABLE_MEDIA_EXTENSION_SET) {
-    if (filename.endsWith(`.${extension}`)) {
-      return true;
-    }
-  }
-  return false;
+  return hasMediaExtension(path, POSTABLE_MEDIA_EXTENSION_SET);
+}
+
+/**
+ * Filename extensions accepted by the legacy URL-import entry points, derived
+ * from `URL_IMPORT_MEDIA_MIME_TYPES`.
+ */
+export const URL_IMPORT_MEDIA_EXTENSIONS: readonly string[] =
+  extensionsForMimeTypes(URL_IMPORT_MEDIA_MIME_TYPES);
+
+const URL_IMPORT_MEDIA_EXTENSION_SET = new Set(URL_IMPORT_MEDIA_EXTENSIONS);
+
+export function hasUrlImportMediaExtension(
+  path: string | undefined | null,
+): boolean {
+  return hasMediaExtension(path, URL_IMPORT_MEDIA_EXTENSION_SET);
 }
 
 export interface UploadLimitCheckFile {

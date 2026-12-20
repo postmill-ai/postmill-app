@@ -9,6 +9,10 @@ const toDate = dayjs('2026-01-03').endOf('day').toDate();
 const previousFromDate = dayjs('2025-12-31').startOf('day').toDate();
 const previousToDate = dayjs('2026-01-01').endOf('day').toDate();
 const d = (value: string) => dayjs(value).toDate();
+// Snapshot rows are `@db.Date` — Prisma returns UTC midnight, and the writers
+// stamp provider dates as UTC days — so fixture snapshot dates must be UTC
+// midnights. `d` stays for real instants such as post `publishDate`.
+const snapDay = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const integrations = [
   { id: 'i1', name: 'Instagram', providerIdentifier: 'instagram', picture: null },
   { id: 'i2', name: 'X', providerIdentifier: 'x', picture: null },
@@ -47,9 +51,9 @@ describe('analytics metric groups', () => {
   it('keeps all six primary groups and distinguishes a reported zero from unreported', () => {
     const groups = build({
       snapshots: [
-        { integrationId: 'i1', metric: 'views', value: 10, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'video_views', value: 5, date: d('2026-01-03') },
-        { integrationId: 'i2', metric: 'reach', value: 0, date: d('2026-01-02') },
+        { integrationId: 'i1', metric: 'views', value: 10, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'video_views', value: 5, date: snapDay('2026-01-03') },
+        { integrationId: 'i2', metric: 'reach', value: 0, date: snapDay('2026-01-02') },
       ],
     });
     expect(groups.filter((group) => group.primary)).toHaveLength(6);
@@ -65,11 +69,11 @@ describe('analytics metric groups', () => {
   it('combines general names without changing stored source keys', () => {
     const groups = build({
       snapshots: [
-        { integrationId: 'i1', metric: 'comments', value: 2, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'replies', value: 3, date: d('2026-01-02') },
-        { integrationId: 'i2', metric: 'shares', value: 4, date: d('2026-01-02') },
-        { integrationId: 'i2', metric: 'retweets', value: 5, date: d('2026-01-02') },
-        { integrationId: 'i2', metric: 'reposts', value: 6, date: d('2026-01-02') },
+        { integrationId: 'i1', metric: 'comments', value: 2, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'replies', value: 3, date: snapDay('2026-01-02') },
+        { integrationId: 'i2', metric: 'shares', value: 4, date: snapDay('2026-01-02') },
+        { integrationId: 'i2', metric: 'retweets', value: 5, date: snapDay('2026-01-02') },
+        { integrationId: 'i2', metric: 'reposts', value: 6, date: snapDay('2026-01-02') },
       ],
     });
     expect(groups.find((group) => group.metric === 'group:comments')).toMatchObject({
@@ -83,12 +87,12 @@ describe('analytics metric groups', () => {
     const groups = build({
       compare: true,
       snapshots: [
-        { integrationId: 'i1', metric: 'views', value: 4, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'views', value: 6, date: d('2026-01-03') },
+        { integrationId: 'i1', metric: 'views', value: 4, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'views', value: 6, date: snapDay('2026-01-03') },
       ],
       previousSnapshots: [
-        { integrationId: 'i1', metric: 'views', value: 2, date: d('2025-12-31') },
-        { integrationId: 'i1', metric: 'views', value: 3, date: d('2026-01-01') },
+        { integrationId: 'i1', metric: 'views', value: 2, date: snapDay('2025-12-31') },
+        { integrationId: 'i1', metric: 'views', value: 3, date: snapDay('2026-01-01') },
       ],
     });
     const views = groups.find((group) => group.metric === 'group:views')!;
@@ -99,10 +103,10 @@ describe('analytics metric groups', () => {
   it('computes follower stock deltas and signed subscriber flows by day', () => {
     const groups = build({
       snapshots: [
-        { integrationId: 'i1', metric: 'followers', value: 110, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'followers', value: 120, date: d('2026-01-03') },
-        { integrationId: 'i1', metric: 'subscribers_gained', value: 2, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'subscribers_lost', value: 1, date: d('2026-01-03') },
+        { integrationId: 'i1', metric: 'followers', value: 110, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'followers', value: 120, date: snapDay('2026-01-03') },
+        { integrationId: 'i1', metric: 'subscribers_gained', value: 2, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'subscribers_lost', value: 1, date: snapDay('2026-01-03') },
       ],
       followerBaselines: { i1: 100 },
     });
@@ -116,12 +120,12 @@ describe('analytics metric groups', () => {
     const groups = build({
       compare: true,
       snapshots: [
-        { integrationId: 'i1', metric: 'followers', value: 100, date: d('2026-01-02') },
-        { integrationId: 'i1', metric: 'followers', value: 150, date: d('2026-01-03') },
+        { integrationId: 'i1', metric: 'followers', value: 100, date: snapDay('2026-01-02') },
+        { integrationId: 'i1', metric: 'followers', value: 150, date: snapDay('2026-01-03') },
       ],
       previousSnapshots: [
-        { integrationId: 'i1', metric: 'followers', value: 200, date: d('2025-12-31') },
-        { integrationId: 'i1', metric: 'followers', value: 220, date: d('2026-01-01') },
+        { integrationId: 'i1', metric: 'followers', value: 200, date: snapDay('2025-12-31') },
+        { integrationId: 'i1', metric: 'followers', value: 220, date: snapDay('2026-01-01') },
       ],
     });
     const followers = groups.find((group) => group.metric === 'group:followers_gained')!;

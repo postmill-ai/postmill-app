@@ -10,6 +10,7 @@ export const ORG_PORTABILITY_RELATION_DOMAINS = [
   'tagsPosts',
   'postCommentRead',
   'notificationRead',
+  'notificationDelivery',
   'appRolePermission',
   'integrationWebhooks',
 ] as const;

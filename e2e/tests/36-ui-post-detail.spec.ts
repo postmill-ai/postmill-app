@@ -93,6 +93,7 @@ async function installPostDetailMocks(page: Page, initialPost: MockPost) {
         email: 'qa@example.test',
         orgId: 'e2e-org',
         role: 'owner',
+        tier: 'PRO',
         isSuperAdmin: true,
         activated: true,
         setupCompleted: true,
@@ -116,6 +117,9 @@ async function installPostDetailMocks(page: Page, initialPost: MockPost) {
     }
     if (method === 'GET' && pathname === '/integrations/list') {
       return json(route, { integrations: [] });
+    }
+    if (method === 'GET' && pathname === '/providers/catalog') {
+      return json(route, []);
     }
     if (method === 'GET' && pathname === '/campaigns') {
       return json(route, []);

@@ -5,6 +5,7 @@ import {
   ClientInformation,
   DeletePostDetails,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialCommentDTO,
   SocialProvider,
@@ -25,6 +26,7 @@ import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import {
   isMetaGraphTokenError,
+  redactError,
   runSocialDelete,
 } from '@postmill-ai/provider-kernel';
 
@@ -344,7 +346,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             }`
           )}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&code=${params.code}`
+          `&code=${params.code}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -354,13 +358,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           '?grant_type=fb_exchange_token' +
           `&client_id=${clientInformation?.client_id || ''}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&fb_exchange_token=${getAccessToken.access_token}&fields=access_token,expires_in`
+          `&fb_exchange_token=${getAccessToken.access_token}&fields=access_token,expires_in`,
+        {},
+        this.identifier
       )
     ).json();
 
     const { data } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -371,7 +379,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     const { id, name, picture } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -396,7 +406,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       while (nextUrl && pageCount < this.MAX_PAGE_DEPTH) {
         pageCount++;
         const response = await (
-          await this.fetch(nextUrl, {}, 'fetch facebook pages')
+          await this.fetch(nextUrl, {}, this.identifier)
         ).json();
         if (response.data) {
           for (const page of response.data) {
@@ -426,7 +436,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       while (bizUrl && bizPageCount < this.MAX_PAGE_DEPTH) {
         bizPageCount++;
         const bizResponse = await (
-          await this.fetch(bizUrl, {}, 'fetch facebook businesses')
+          await this.fetch(bizUrl, {}, this.identifier)
         ).json();
         if (bizResponse.data) {
           for (const business of bizResponse.data) {
@@ -466,7 +476,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       while (url && pageCount < this.MAX_PAGE_DEPTH) {
         pageCount++;
         const response = await (
-          await this.fetch(url, {}, 'search facebook page')
+          await this.fetch(url, {}, this.identifier)
         ).json();
         if (response.data) {
           const page = response.data.find(
@@ -503,7 +513,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       while (bizUrl && bizPageCount < this.MAX_PAGE_DEPTH) {
         bizPageCount++;
         const bizResponse = await (
-          await this.fetch(bizUrl, {}, 'fetch facebook businesses')
+          await this.fetch(bizUrl, {}, this.identifier)
         ).json();
         if (bizResponse.data) {
           for (const business of bizResponse.data) {
@@ -561,8 +571,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     let finalId = '';
     let finalUrl = '';
+    let additionalReleases: PostRelease[] | undefined;
     if (isStory) {
-      let lastPostId = '';
+      const storyReleases: PostRelease[] = [];
       let published = false;
       for (const media of firstPost?.media || []) {
         const isVideoStory = hasExtension(media.path, 'mp4');
@@ -574,7 +585,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                 {
                   method: 'POST',
                 },
-                'start video story upload'
+                this.identifier
               )
             ).json();
 
@@ -587,7 +598,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                   file_url: media.path,
                 },
               },
-              'upload video story'
+              this.identifier
             );
 
             let videoStatus = 'in_progress';
@@ -596,7 +607,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                 await this.fetch(
                   `https://graph.facebook.com/v20.0/${video_id}?fields=status&access_token=${accessToken}`,
                   undefined,
-                  '',
+                  this.identifier,
                   0,
                   true
                 )
@@ -616,7 +627,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                 {
                   method: 'POST',
                 },
-                'finish video story upload'
+                this.identifier
               )
             ).json();
 
@@ -636,7 +647,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                   published: false,
                 }),
               },
-              'upload photo story'
+              this.identifier
             )
           ).json();
 
@@ -646,7 +657,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               {
                 method: 'POST',
               },
-              'publish photo story'
+              this.identifier
             )
           ).json();
 
@@ -656,14 +667,20 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         // Only the first story may surface a retriable throttle: once a story
         // is live, a later retriable error would make Inngest replay the loop
         // and publish the earlier stories again.
-        lastPostId = published
+        const createdPostId = published
           ? await this.fetchAfterWrite(publishStory)
           : await publishStory();
         published = true;
+        storyReleases.push({
+          postId: createdPostId,
+          releaseURL: `https://www.facebook.com/stories/${createdPostId}`,
+        });
       }
 
-      finalId = lastPostId;
-      finalUrl = `https://www.facebook.com/stories/${lastPostId}`;
+      const finalRelease = storyReleases[storyReleases.length - 1];
+      finalId = finalRelease?.postId ?? '';
+      finalUrl = finalRelease?.releaseURL ?? '';
+      additionalReleases = storyReleases.slice(0, -1);
     } else if (hasExtension(firstPost?.media?.[0]?.path, 'mp4')) {
       const {
         id: videoId,
@@ -683,7 +700,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               published: true,
             }),
           },
-          'upload mp4'
+          this.identifier
         )
       ).json();
 
@@ -707,7 +724,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
                       published: false,
                     }),
                   },
-                  'upload images slides'
+                  this.identifier
                 )
               ).json();
 
@@ -736,7 +753,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               published: true,
             }),
           },
-          'finalize upload'
+          this.identifier
         )
       ).json();
 
@@ -750,6 +767,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         postId: finalId,
         releaseURL: finalUrl,
         status: 'success',
+        ...(additionalReleases?.length ? { additionalReleases } : {}),
       },
     ];
   }
@@ -780,7 +798,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             message: commentPost.message,
           }),
         },
-        'add comment'
+        this.identifier
       )
     ).json();
 
@@ -806,7 +824,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await this.fetch(
         `https://graph.facebook.com/v20.0/${id}/insights?metric=page_impressions_unique,page_posts_impressions_unique,page_post_engagements,page_daily_follows,page_video_views&access_token=${accessToken}&period=day&since=${since}&until=${until}`,
         {},
-        'fetch facebook analytics'
+        this.identifier
       )
     ).json();
 
@@ -842,7 +860,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       // Fetch post insights from Facebook Graph API
       const { data } = await (
         await this.fetch(
-          `https://graph.facebook.com/v20.0/${postId}/insights?metric=post_impressions_unique,post_reactions_by_type_total,post_clicks,post_clicks_by_type&access_token=${accessToken}`
+          `https://graph.facebook.com/v20.0/${postId}/insights?metric=post_impressions_unique,post_reactions_by_type_total,post_clicks,post_clicks_by_type&access_token=${accessToken}`,
+          {},
+          this.identifier
         )
       ).json();
 
@@ -923,7 +943,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         url += `&after=${cursor}`;
       }
 
-      const response = await this.fetch(url);
+      const response = await this.fetch(url, {}, this.identifier);
       const json = await response.json() as any;
 
       // An empty list is authoritative for comment reconciliation, so only a
@@ -993,13 +1013,22 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ message }),
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Facebook replyToComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -1012,19 +1041,12 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       };
     } catch (err) {
       this.logger.error(
-        `Facebook replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `Facebook replyToComment error: ${redactError(
+          (err as Error)?.message || 'unknown',
+          500
+        )}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      throw err;
     }
   }
 
@@ -1040,19 +1062,24 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       if (like) {
         await this.fetch(
           `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'POST' }
+          { method: 'POST' },
+          this.identifier
         );
         return { liked: true };
       } else {
         await this.fetch(
           `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'DELETE' }
+          { method: 'DELETE' },
+          this.identifier
         );
         return { liked: false };
       }
     } catch (err) {
       this.logger.error(
-        `Facebook likeComment error: ${(err as Error)?.message || 'unknown'}`
+        `Facebook likeComment error: ${redactError(
+          (err as Error)?.message || 'unknown',
+          500
+        )}`
       );
       throw err;
     }

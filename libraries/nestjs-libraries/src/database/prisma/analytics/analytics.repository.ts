@@ -1,7 +1,8 @@
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
+import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 
 @Injectable()
 export class AnalyticsRepository {
@@ -213,8 +214,35 @@ export class AnalyticsRepository {
     };
   }
 
+  // Channel-scoped equivalent of the campaign baseline above: latest level
+  // strictly before `before`, one row per post, for ONE metric. Used by the
+  // weekly digest to difference post levels into that week's contribution.
+  async getLatestPostSnapshotsBeforeByIntegrations(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ postId: string; metric: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ postId: string; metric: string; value: number }>
+    >`
+      SELECT DISTINCT ON (pas."postId")
+        pas."postId", pas."metric", pas."value"
+      FROM "PostAnalyticsSnapshot" pas
+      WHERE
+        pas."organizationId" = ${orgId}
+        AND pas."date" < ${before}
+        AND pas."metric" = ${metric}
+        AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+      ORDER BY pas."postId", pas."date" DESC
+    `;
+  }
+
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
-  // Post.campaignId instead of channel.
+  // Post.campaignId instead of channel. An explicit integration filter narrows
+  // the intersection to the selected channels; an empty array means the caller
+  // selected channels but none resolved, so no posts match.
   getPostsByCampaigns(
     orgId: string,
     campaignIds: string[],
@@ -225,11 +253,13 @@ export class AnalyticsRepository {
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
     publishDateDirection: Prisma.SortOrder = 'desc',
+    integrationIds?: string[],
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
@@ -247,11 +277,13 @@ export class AnalyticsRepository {
     to: Date,
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
+    integrationIds?: string[],
   ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
@@ -450,32 +482,120 @@ export class AnalyticsRepository {
     });
   }
 
-  getMetricDetailTopPosts(
+  // Ranks the metric drill-down's top posts IN SQL and returns only the ten
+  // winners with their post content. Post snapshots are cumulative lifetime
+  // LEVELS, so the rank value is the latest in-window level minus the latest
+  // pre-window baseline (clamped at 0); percent metrics rank by latest level.
+  // LIMIT 10 happens before the content join so non-winners never load content
+  // (or even leave the database) — see KAN-2757.
+  async getMetricDetailTopPosts(
     orgId: string,
     integrationIds: string[],
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
-    return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
-      where: {
-        organizationId: orgId,
-        integrationId: { in: integrationIds },
-        metric,
-        date: { gte: from, lte: to },
-        // Drill-down rows are clickable, and the post detail read filters
-        // deletedAt — keep soft-deleted posts out of the list instead of
-        // rendering links that 404. Also keeps the weekly digest top post clean.
-        post: { deletedAt: null },
+    if (integrationIds.length === 0) return [];
+    if (campaignIds !== undefined && campaignIds.length === 0) return [];
+    const isPercent = METRIC_REGISTRY[metric]?.format === 'percent';
+    const campaignFilter =
+      campaignIds !== undefined
+        ? Prisma.sql`AND p."campaignId" IN (${Prisma.join(campaignIds)})`
+        : Prisma.empty;
+    const rows = await this._prisma.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        postId: string;
+        integrationId: string;
+        metric: string;
+        value: number;
+        date: Date;
+        createdAt: Date;
+        postContent: string | null;
+        postPublishDate: Date | null;
+      }>
+    >`
+      WITH latest AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."id",
+          pas."organizationId",
+          pas."postId",
+          pas."integrationId",
+          pas."metric",
+          pas."value",
+          pas."date",
+          pas."createdAt"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN "Post" p ON p."id" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+          AND pas."metric" = ${metric}
+          AND pas."date" >= ${from}
+          AND pas."date" <= ${to}
+          AND p."deletedAt" IS NULL
+          ${campaignFilter}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      baseline AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."postId",
+          pas."value"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN latest l ON l."postId" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+          AND pas."metric" = ${metric}
+          AND pas."date" < ${from}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      ranked AS (
+        SELECT
+          l.*,
+          ${
+            isPercent
+              ? Prisma.sql`l."value"`
+              : Prisma.sql`GREATEST(0, l."value" - COALESCE(b."value", 0))`
+          } AS contribution
+        FROM latest l
+        LEFT JOIN baseline b ON b."postId" = l."postId"
+      ),
+      winners AS (
+        SELECT *
+        FROM ranked
+        ORDER BY contribution DESC, "postId" ASC
+        LIMIT 10
+      )
+      SELECT
+        w."id",
+        w."organizationId",
+        w."postId",
+        w."integrationId",
+        w."metric",
+        w."value",
+        w."date",
+        w."createdAt",
+        p."content" AS "postContent",
+        p."publishDate" AS "postPublishDate"
+      FROM winners w
+      JOIN "Post" p ON p."id" = w."postId"
+      ORDER BY w.contribution DESC, w."postId" ASC
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      postId: row.postId,
+      integrationId: row.integrationId,
+      metric: row.metric,
+      value: row.value,
+      date: row.date,
+      createdAt: row.createdAt,
+      post: {
+        content: row.postContent,
+        publishDate: row.postPublishDate,
       },
-      include: {
-        post: { select: { content: true, publishDate: true } },
-      },
-      orderBy: { value: 'desc' },
-      // Rows, not posts: a post snapshotted daily appears once per day. Fetch a
-      // deeper page so consumers can dedup to distinct posts and still fill 10.
-      take: 50,
-    });
+    }));
   }
 
   getDayAnalyticsSnapshots(
@@ -501,6 +621,7 @@ export class AnalyticsRepository {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -509,8 +630,13 @@ export class AnalyticsRepository {
         metric,
         date: { gte: dateStart, lte: dateEnd },
         // Same rule as the metric drill-down: never surface a soft-deleted
-        // post in the day panel (its detail read returns 404).
-        post: { deletedAt: null },
+        // post in the day panel (its detail read returns 404). Campaign day
+        // drill-downs share channels across campaigns, so scope the rows
+        // through Post.campaignId when campaign-scoped to avoid leaking
+        // sibling-campaign posts.
+        post: campaignIds
+          ? { campaignId: { in: campaignIds }, deletedAt: null }
+          : { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
@@ -574,25 +700,109 @@ export class AnalyticsRepository {
     });
   }
 
-  getChannelPostSnapshots(
+  // Channel-scoped variant of getMetricDetailTopPosts: rank in SQL by the
+  // in-window contribution against the pre-window baseline, LIMIT 10, and only
+  // then join Post for the winners' content (KAN-2757).
+  async getChannelPostSnapshots(
     orgId: string,
     integrationId: string,
     metric: string,
     from: Date,
     to: Date,
   ) {
-    return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
-      where: {
-        organizationId: orgId,
-        integrationId,
-        metric,
-        date: { gte: from, lte: to },
+    const isPercent = METRIC_REGISTRY[metric]?.format === 'percent';
+    const rows = await this._prisma.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        postId: string;
+        integrationId: string;
+        metric: string;
+        value: number;
+        date: Date;
+        createdAt: Date;
+        postContent: string | null;
+        postPublishDate: Date | null;
+      }>
+    >`
+      WITH latest AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."id",
+          pas."organizationId",
+          pas."postId",
+          pas."integrationId",
+          pas."metric",
+          pas."value",
+          pas."date",
+          pas."createdAt"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN "Post" p ON p."id" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" = ${integrationId}
+          AND pas."metric" = ${metric}
+          AND pas."date" >= ${from}
+          AND pas."date" <= ${to}
+          AND p."deletedAt" IS NULL
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      baseline AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."postId",
+          pas."value"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN latest l ON l."postId" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" = ${integrationId}
+          AND pas."metric" = ${metric}
+          AND pas."date" < ${from}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      ranked AS (
+        SELECT
+          l.*,
+          ${
+            isPercent
+              ? Prisma.sql`l."value"`
+              : Prisma.sql`GREATEST(0, l."value" - COALESCE(b."value", 0))`
+          } AS contribution
+        FROM latest l
+        LEFT JOIN baseline b ON b."postId" = l."postId"
+      ),
+      winners AS (
+        SELECT *
+        FROM ranked
+        ORDER BY contribution DESC, "postId" ASC
+        LIMIT 10
+      )
+      SELECT
+        w."id",
+        w."organizationId",
+        w."postId",
+        w."integrationId",
+        w."metric",
+        w."value",
+        w."date",
+        w."createdAt",
+        p."content" AS "postContent",
+        p."publishDate" AS "postPublishDate"
+      FROM winners w
+      JOIN "Post" p ON p."id" = w."postId"
+      ORDER BY w.contribution DESC, w."postId" ASC
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      postId: row.postId,
+      integrationId: row.integrationId,
+      metric: row.metric,
+      value: row.value,
+      date: row.date,
+      createdAt: row.createdAt,
+      post: {
+        content: row.postContent,
+        publishDate: row.postPublishDate,
       },
-      include: { post: { select: { content: true, publishDate: true } } },
-      orderBy: { value: 'desc' },
-      // Rows, not posts — deeper page for per-post dedup (see above).
-      take: 50,
-    });
+    }));
   }
 
   getBestTimeIntegrations(orgId: string) {
@@ -709,18 +919,23 @@ export class AnalyticsRepository {
           {
             integration: {
               is: {
-                providerIdentifier: { notIn: PARENT_COMMENT_PROVIDER_IDS },
+                providerIdentifier: {
+                  notIn: PARENT_COMMENT_ANALYTICS_PROVIDER_IDS,
+                },
               },
             },
           },
         ],
         // Soft-deleted posts must not keep being polled for provider metrics.
         deletedAt: null,
+        // Keyset, not Prisma `cursor` + `skip: 1`: the cursor row can leave the
+        // filter between pages (soft-deleted after page one), and Prisma then
+        // positions relative to it and `skip: 1` drops the next live post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       orderBy: { id: 'asc' },
       take,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
   }
 
@@ -1061,7 +1276,18 @@ export class AnalyticsRepository {
 
   getEnabledAlertRules(orgId: string) {
     return this._prisma.analyticsAlertRule.findMany({
-      where: { organizationId: orgId, enabled: true },
+      where: {
+        organizationId: orgId,
+        enabled: true,
+        // Soft-deleted channels keep their retained analytics snapshots, so a
+        // rule pinned to one would otherwise keep evaluating (and firing) after
+        // the channel is gone. The schema's onDelete: Cascade only applies to a
+        // hard delete, which the normal channel-delete route never performs.
+        OR: [
+          { integrationId: null },
+          { integration: { is: { deletedAt: null } } },
+        ],
+      },
     });
   }
 

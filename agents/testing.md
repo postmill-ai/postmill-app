@@ -137,10 +137,11 @@ raise `API_LIMIT` for the run window and restart the backend, or expect 429-casc
 failures. Run: `cd e2e && pnpm test` (aliases: `test:headed`, `test:audit` with
 `playwright.audit.config.ts`, `report`). Never run `e2e/seed-test-data.js` against the
 prod deployment — it deletes the Organization row of every org `test@test.com` belongs
-to; use the `seed:demo` fixtures (Solstice cast) with `E2E_MEMBER_EMAIL` /
-`E2E_FREE_EMAIL` overrides instead. Add an E2E spec only for cross-page user flows that
-unit/integration tests can't cover (auth flows, composer end-to-end, settings CRUD
-round-trips); keep component-level behavior in vitest.
+to; the auth setup defaults to the `seed:demo` fixtures (Solstice cast; `member` signs in
+as `demo-sam@solstice.demo` and `free` as `demo-priya@solstice.demo`), with
+`E2E_MEMBER_EMAIL` / `E2E_FREE_EMAIL` still available as overrides. Add an E2E spec only
+for cross-page user flows that unit/integration tests can't cover (auth flows, composer
+end-to-end, settings CRUD round-trips); keep component-level behavior in vitest.
 
 `36-ui-post-detail.spec.ts` and `playwright.post-detail.config.ts` are the loopback-only,
 network-mocked post-detail acceptance path. The spec skips the default live-deployment project;
@@ -416,6 +417,14 @@ A generator that depends on paths must be **deterministic**: anything randomly s
 class-definition time (a `makeId()` in a decorator, say) leaks into the artifact and makes the gate
 fail on every run. See `libraries/nestjs-libraries/src/dtos/auth/matches.property.validator.ts` for
 the pattern that replaced one such case.
+
+### Deployment config gate
+
+`railway.toml` pins Node through nixpacks' `nixPkgs`; it is not covered by the pnpm/CI toolchain
+version. `test.yml` step "Railway Node version matches engines.node" runs
+`node tools/deploy/check-node-version.mjs`, which fails when the pinned `nodejs_<major>` disagrees
+with the root `package.json` `engines.node` lower bound. Update both in the same change when bumping
+Node.
 
 ## CI system packages
 

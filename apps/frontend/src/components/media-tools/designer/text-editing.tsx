@@ -225,11 +225,52 @@ const escapeHtml = (s: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+/** Count of newline characters that end `text`. */
+const trailingNewlineCount = (text: string): number =>
+  (text.match(/\n+$/) ?? [''])[0].length;
+
+/**
+ * Empty blocks for the lines a trailing newline leaves open. A contenteditable
+ * does not draw a trailing `<br>` as a line, so `abcd\n` needs
+ * `abcd<div><br></div>`: the block is the empty line and still serializes back
+ * to one newline. Newline-only text starts on that empty line, so it needs one
+ * block more than its newline count.
+ */
+const trailingEmptyLinesHtml = (trailing: number, hasContent: boolean): string =>
+  trailing === 0
+    ? ''
+    : '<div><br></div>'.repeat(trailing + (hasContent ? 0 : 1));
+
+/** Plain text as editor HTML, keeping a trailing empty line visible. */
+const textToHtml = (text: string): string => {
+  const trailing = trailingNewlineCount(text);
+  const body = trailing ? text.slice(0, -trailing) : text;
+  return (
+    escapeHtml(body).replace(/\n/g, '<br>') +
+    trailingEmptyLinesHtml(trailing, body.length > 0)
+  );
+};
+
 export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
   if (!runs.length) return '';
-  return runs
-    .map((run) => {
-      const text = escapeHtml(run.text || '').replace(/\n/g, '<br>');
+  // The content's trailing newlines can arrive across several runs — a styled
+  // newline is its own run — so count them over the whole text, not just the
+  // last non-empty run. They become empty blocks; internal newlines stay
+  // `<br>`s.
+  const trailing = trailingNewlineCount(runs.map((run) => run.text || '').join(''));
+  // Strip those trailing newlines from the rendered run bodies (from the back)
+  // so the empty-block tail below is the only representation of them. A style
+  // on an empty trailing line has no glyphs to paint; the store runs keep it.
+  const bodies = runs.map((run) => run.text || '');
+  let budget = trailing;
+  for (let index = bodies.length - 1; index >= 0 && budget > 0; index--) {
+    const strip = Math.min(budget, bodies[index].length);
+    bodies[index] = bodies[index].slice(0, bodies[index].length - strip);
+    budget -= strip;
+  }
+  const html = runs
+    .map((run, index) => {
+      const text = escapeHtml(bodies[index]).replace(/\n/g, '<br>');
       const css = runStyleToCss(run, el);
       // A raw style attribute needs kebab-case CSS properties — camelCase
       // React keys such as `fontWeight` are dropped by the CSS parser, which
@@ -243,6 +284,8 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
       return style ? `<span style="${style}">${text}</span>` : text;
     })
     .join('');
+  const hasContent = bodies.some((body) => body.length > 0);
+  return html + trailingEmptyLinesHtml(trailing, hasContent);
 };
 
 const serializeNode = (
@@ -633,10 +676,17 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
   // with dangerouslySetInnerHTML every rerender re-applies the initial HTML
   // and discards anything typed since editing started (see the mount effect).
   const initialHtmlRef = useRef<string | null>(null);
+  // The browser's own serialization of that markup, captured right after the
+  // mount assignment. `initialHtmlRef` is the escaped source (`'` → `&#39;`),
+  // while `innerHTML` gives those characters back raw and writes a literal
+  // non-breaking space as `&nbsp;`, so the untouched-editor gate below must
+  // compare against this normalized form or every blur on such copy counts as
+  // an edit.
+  const initialDomHtmlRef = useRef<string | null>(null);
   if (initialHtmlRef.current === null) {
     initialHtmlRef.current = element.richText?.length
       ? runsToHtml(element.richText, element)
-      : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+      : textToHtml(element.text || '');
   }
   const scale = stageRect.scale || 1;
   const toaster = useToaster();
@@ -647,6 +697,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (!el) return;
     editorNodeRef.current = el;
     el.innerHTML = initialHtmlRef.current ?? '';
+    initialDomHtmlRef.current = el.innerHTML;
     el.focus();
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -706,7 +757,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (domText === nextText) {
       const nextHtml = nextRuns.length
         ? runsToHtml(nextRuns, element)
-        : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+        : textToHtml(element.text || '');
       if (nextHtml !== editor.innerHTML) editor.innerHTML = nextHtml;
     } else if (nextRuns.length) {
       const align = alignEditorTexts(domText, nextText);
@@ -748,10 +799,24 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     const currentHtml =
       editorRef.current?.innerHTML ?? editorNodeRef.current?.innerHTML ?? '';
     const initial = initialElementRef.current;
-    const serializedRuns = serializeHtml(currentHtml, initial);
-    const serializedText = serializedRuns.map((run) => run.text).join('');
     const inspectorRunsChanged =
       JSON.stringify(element.richText ?? []) !== JSON.stringify(initial.richText ?? []);
+    // Nothing touched the editor and the store runs: the DOM is exactly the
+    // markup the overlay built. Reserializing it cannot gain anything — a
+    // style that only lives on an empty trailing line has no glyphs, and so no
+    // DOM node to serialize back — and would clear the run style it carries
+    // for no edit. Compare the DOM's own serialization, not the escaped source
+    // (quotes and non-breaking spaces come back raw from `innerHTML`).
+    if (
+      currentHtml === (initialDomHtmlRef.current ?? initialHtmlRef.current ?? '') &&
+      !inspectorRunsChanged &&
+      !fontSizeDeltaRef.current
+    ) {
+      onComplete();
+      return;
+    }
+    const serializedRuns = serializeHtml(currentHtml, initial);
+    const serializedText = serializedRuns.map((run) => run.text).join('');
     const initialRuns = serializeHtml(initialHtmlRef.current ?? '', initial);
     const domFormattingChanged =
       JSON.stringify(serializedRuns) !== JSON.stringify(initialRuns);

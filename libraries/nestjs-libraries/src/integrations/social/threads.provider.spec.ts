@@ -100,6 +100,15 @@ describe('Threads - comment capabilities', () => {
       expect(result.comments).toEqual([]);
     });
 
+    it('returns an empty createdAt when a reply has no timestamp', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        data: [{ id: 'reply-1', text: 'Hi', username: 'follower' }],
+      }));
+      const result = await provider.fetchComments('user-1', 'tok', 'thread-1', undefined, mockIntegration);
+      // Sync keeps the stored time for '' instead of re-stamping it with "now".
+      expect(result.comments[0].createdAt).toBe('');
+    });
+
     it('propagates API errors instead of returning an authoritative empty result', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
       await expect(
@@ -132,8 +141,19 @@ describe('Threads - comment capabilities', () => {
   });
 
   describe('replyToComment', () => {
+    const replyFetch = (publishedId: string) =>
+      vi.fn(async (url: string, _init?: unknown) => {
+        if (url.includes('fields=status,error_message')) {
+          return resp({ status: 'FINISHED' });
+        }
+        if (url.includes('/threads_publish?')) {
+          return resp({ id: publishedId });
+        }
+        return resp({ id: 'container-1' });
+      });
+
     it('returns a SocialCommentDTO with correct fields', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({ id: 'reply-123' }));
+      globalThis.fetch = replyFetch('reply-123');
       const result = await provider.replyToComment('user-1', 'tok', 'thread-1', 'parent-1', 'Thanks!', mockIntegration);
       expect(result.platformCommentId).toBe('reply-123');
       expect(result.parentPlatformCommentId).toBe('parent-1');
@@ -145,17 +165,28 @@ describe('Threads - comment capabilities', () => {
       await expect(provider.replyToComment('user-1', 'tok', 'thread-1', 'parent-1', 'Thanks!', mockIntegration)).rejects.toThrow('API error');
     });
 
-    it('sends POST to replies endpoint with reply_to_id', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-456' }));
+    it('creates a TEXT container with reply_to_id and publishes it', async () => {
+      const fetchMock = replyFetch('reply-456');
       globalThis.fetch = fetchMock;
-      await provider.replyToComment('user-1', 'tok', 'thread-1', 'parent-1', 'Nice!', mockIntegration);
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://graph.threads.net/v1.0/thread-1/replies?access_token=tok',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('Nice!'),
-        })
+
+      const result = await provider.replyToComment('user-1', 'tok', 'thread-1', 'parent-1', 'Nice!', mockIntegration);
+
+      const createCall = fetchMock.mock.calls.find(
+        ([url]) => url === 'https://graph.threads.net/v1.0/user-1/threads'
       );
+      expect(createCall).toBeDefined();
+      // The kernel turns the FormData into a multipart buffer before dispatch.
+      const body = String((createCall as any)[1]?.body);
+      expect(body).toContain('name="media_type"\r\n\r\nTEXT');
+      expect(body).toContain('name="text"\r\n\r\nNice!');
+      expect(body).toContain('name="reply_to_id"\r\n\r\nparent-1');
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://graph.threads.net/v1.0/user-1/threads_publish?creation_id=container-1&access_token=tok',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(result.platformCommentId).toBe('reply-456');
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/replies'))).toBe(false);
     });
   });
 });

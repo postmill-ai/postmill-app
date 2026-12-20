@@ -32,6 +32,9 @@ function makeService(assertQuota = vi.fn().mockResolvedValue(undefined)) {
       configId: null,
     }),
     assertWithinProviderQuota: assertQuota,
+    normalizeStorageProviderId: vi
+      .fn()
+      .mockImplementation(async (_org: string, id: string | null) => id ?? null),
     withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
   };
   const service = new FileService(fileRepo as any, storage as any);
@@ -189,7 +192,7 @@ describe('FileService.importFromUrl — TIFF imports', () => {
       metadata: expect.objectContaining({
         dimensions: { width: 37, height: 21 },
       }),
-    }), undefined);
+    }), undefined, expect.objectContaining({ flatKey: false }));
   });
 
   it('rejects an undecodable TIFF with the existing 415 response', async () => {
@@ -242,6 +245,6 @@ describe('FileService.importFromUrl — TIFF imports', () => {
       metadata: expect.objectContaining({
         dimensions: { width: 37, height: 21 },
       }),
-    }), undefined);
+    }), undefined, expect.objectContaining({ flatKey: false }));
   });
 });

@@ -1,4 +1,4 @@
-import { inject } from 'vitest';
+import { inject, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { extname, join } from 'path';
@@ -11,6 +11,14 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { FileRepository } from './file.repository';
+import {
+  storedFileStorageIdentityKeys,
+  storedStorageIdentityKeys,
+} from './storage-object-path';
+import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/backfill.service';
+import { FileService } from './file.service';
+import { StorageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.repository';
+import { StorageProviderType } from '@prisma/client';
 
 describe('FileRepository working-asset visibility (integration)', () => {
   it('hides working rows from ordinary queries without breaking owned references or tenant isolation', async () => {
@@ -406,6 +414,604 @@ describe('FileRepository TIFF uploads (integration)', () => {
       }
       await rm(dir, { recursive: true, force: true });
       await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('FileRepository refusal reference lookup (integration)', () => {
+  it('fails closed on stale nonempty keys, reconciles poster identities, then finds the legacy poster through indexed names', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-reference-org-${suffix}`;
+    const legacyId = `legacy-poster-${suffix}`;
+    const currentId = `current-row-${suffix}`;
+    const video = `https://app.example.com/uploads/${org}/video.mp4`;
+    const canonicalPoster = `https://app.example.com/uploads/${org}/2026/01/15/poster.jpg`;
+    const aliasedPoster = `https://app.example.com/uploads/${org}/2026/01/15/./poster.jpg`;
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'File reference org' } });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: legacyId,
+            organizationId: org,
+            name: 'video.mp4',
+            path: video,
+            metadata: { generatedPosterUrl: aliasedPoster },
+            // Previous release shape: nonempty path identities without the
+            // current schema marker or generated-poster identities.
+            storageIdentityKeys: storedStorageIdentityKeys(org, video),
+          },
+          {
+            id: currentId,
+            organizationId: org,
+            name: 'current.png',
+            path: `https://app.example.com/uploads/${org}/current.png`,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              org,
+              `https://app.example.com/uploads/${org}/current.png`,
+              null,
+            ),
+          },
+        ],
+      });
+
+      const candidate = {
+        identityKeys: [
+          `path:${canonicalPoster}`,
+          `key:${org}:2026/01/15/poster.jpg`,
+        ],
+        rawPaths: [canonicalPoster],
+      };
+
+      // The stale nonempty array fails closed as a conservative guard.
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: legacyId,
+        matched: false,
+        guard: 'stale-identity',
+      });
+
+      await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(
+        prisma,
+      );
+
+      const reconciled = await prisma.file.findUnique({
+        where: { id: legacyId },
+        select: { storageIdentityKeys: true },
+      });
+      expect(reconciled?.storageIdentityKeys).toEqual(
+        expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${canonicalPoster}`,
+          `key:${org}:2026/01/15/poster.jpg`,
+        ]),
+      );
+
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: legacyId,
+        matched: true,
+      });
+      await expect(
+        repository.findStorageReference({
+          identityKeys: [`path:https://app.example.com/uploads/${org}/missing.png`],
+          rawPaths: [`https://app.example.com/uploads/${org}/missing.png`],
+        }),
+      ).resolves.toBeNull();
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('fails closed on a v4-marked converted TIFF row missing its original-TIFF identity and reconciles it to v5', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `v4-tiff-org-${suffix}`;
+    const fileId = `v4-tiff-file-${suffix}`;
+    const tiffPath = `https://app.example.com/uploads/${org}/scan.tif`;
+    const pngPath = `https://app.example.com/uploads/${org}/scan.png`;
+    const v4Keys = storedFileStorageIdentityKeys(org, pngPath, null).map(
+      (key) => (key === 'storage-identity:v5' ? 'storage-identity:v4' : key),
+    );
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'V4 TIFF org' } });
+      await prisma.file.create({
+        data: {
+          id: fileId,
+          organizationId: org,
+          name: 'scan.png',
+          path: pngPath,
+          metadata: { originalTiffPath: tiffPath },
+          storageIdentityKeys: v4Keys,
+        },
+      });
+
+      const candidate = {
+        identityKeys: [`path:${tiffPath}`],
+        rawPaths: [tiffPath],
+      };
+
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: fileId,
+        matched: false,
+        guard: 'stale-identity',
+      });
+
+      await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(
+        prisma,
+      );
+
+      const reconciled = await prisma.file.findUnique({
+        where: { id: fileId },
+        select: { storageIdentityKeys: true },
+      });
+      expect(reconciled?.storageIdentityKeys).toEqual(
+        expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${pngPath}`,
+          `path:${tiffPath}`,
+        ]),
+      );
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: fileId,
+        matched: true,
+      });
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('finds a generated poster reference on a marker-bearing row through persisted identities', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `marker-poster-org-${suffix}`;
+    const fileId = `marker-poster-file-${suffix}`;
+    const video = `https://app.example.com/uploads/${org}/video.mp4`;
+    const poster = `https://app.example.com/uploads/${org}/2026/01/15/poster.jpg`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: org, name: 'Marker poster org' },
+      });
+      await prisma.file.create({
+        data: {
+          id: fileId,
+          organizationId: org,
+          name: 'video.mp4',
+          path: video,
+          metadata: { generatedPosterUrl: poster },
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            org,
+            video,
+            null,
+            poster,
+          ),
+        },
+      });
+
+      await expect(
+        repository.findStorageReference({
+          identityKeys: [`path:${poster}`],
+          rawPaths: [],
+        }),
+      ).resolves.toEqual({ id: fileId, matched: true });
+      await expect(
+        repository.findReferencedStoragePaths(org, 'another-file', [poster]),
+      ).resolves.toEqual({ referencedPaths: new Set([poster]), guard: null });
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps equal basenames in different directories and organizations disjoint in the indexed guard', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `scoped-ref-org-a-${suffix}`;
+    const orgB = `scoped-ref-org-b-${suffix}`;
+    const fileA = `scoped-ref-file-a-${suffix}`;
+    const fileADirB = `scoped-ref-file-a-dir-b-${suffix}`;
+    const fileB = `scoped-ref-file-b-${suffix}`;
+    const pathA = `/uploads/${orgA}/dir-a/shared.png`;
+    const pathADirB = `/uploads/${orgA}/dir-b/shared.png`;
+    const pathB = `/uploads/${orgB}/dir-a/shared.png`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Scoped ref org A' },
+          { id: orgB, name: 'Scoped ref org B' },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileADirB,
+            organizationId: orgA,
+            name: 'shared.png',
+            path: pathADirB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgA,
+              pathADirB,
+              null,
+            ),
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'shared.png',
+            path: pathB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+            ),
+          },
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'shared.png',
+            path: pathA,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgA,
+              pathA,
+              null,
+            ),
+          },
+        ],
+      });
+
+      const scanA = await repository.findReferencedStoragePaths(
+        orgA,
+        fileA,
+        [pathA],
+      );
+      expect(scanA).toEqual({ referencedPaths: new Set(), guard: null });
+      const scanADirB = await repository.findReferencedStoragePaths(
+        orgA,
+        fileADirB,
+        [pathADirB],
+      );
+      expect(scanADirB).toEqual({ referencedPaths: new Set(), guard: null });
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: { in: [orgA, orgB] } } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('FileRepository guard scoping (integration)', () => {
+  it('does not let an unresolved row in another organization block deleteFile', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `guard-scope-org-a-${suffix}`;
+    const orgB = `guard-scope-org-b-${suffix}`;
+    const fileA = `guard-scope-file-a-${suffix}`;
+    const fileB = `guard-scope-file-b-${suffix}`;
+    const pathA = `/uploads/${orgA}/blocker.png`;
+    const pathB = `/uploads/${orgB}/target.png`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Guard scope org A' },
+          { id: orgB, name: 'Guard scope org B' },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'blocker.png',
+            path: pathA,
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'target.png',
+            path: pathB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+            ),
+          },
+        ],
+      });
+
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storageService = {
+        resolveAdapterForFile: vi.fn().mockResolvedValue({
+          adapter: { type: 'LOCAL', removeFile },
+          configId: null,
+        }),
+        resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
+        isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      };
+      const service = new FileService(repository, storageService as any);
+
+      await expect(service.deleteFile(orgB, fileB)).resolves.toMatchObject({
+        id: fileB,
+      });
+
+      expect(removeFile).toHaveBeenCalledWith(pathB);
+      await expect(
+        prisma.file.findUnique({ where: { id: fileB } })
+      ).resolves.toBeNull();
+      await expect(
+        prisma.file.findUnique({ where: { id: fileA } })
+      ).resolves.toMatchObject({ id: fileA });
+    } finally {
+      await prisma.organization.deleteMany({
+        where: { id: { in: [orgA, orgB] } },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps failing closed for an ambiguous unresolved row in the same shared bucket', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const bucket = 'shared-bucket';
+    const storageRepository = new StorageRepository(
+      new PrismaRepository<'storageProviderConfig'>(
+        prisma as unknown as PrismaService,
+      ),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'organization'>(
+        prisma as unknown as PrismaService,
+      ),
+    );
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+      storageRepository,
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `shared-bucket-guard-org-a-${suffix}`;
+    const orgB = `shared-bucket-guard-org-b-${suffix}`;
+    const fileA = `shared-bucket-guard-file-a-${suffix}`;
+    const fileB = `shared-bucket-guard-file-b-${suffix}`;
+    const configA = `shared-bucket-guard-cfg-a-${suffix}`;
+    const configB = `shared-bucket-guard-cfg-b-${suffix}`;
+    const pathA = `${endpoint}/${bucket}/dir-a/ambiguous.png`;
+    const pathB = `${endpoint}/${bucket}/dir-b/target.png`;
+    const configMetadata = {
+      type: StorageProviderType.S3,
+      bucket,
+      endpoint,
+    };
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Shared bucket guard org A' },
+          { id: orgB, name: 'Shared bucket guard org B' },
+        ],
+      });
+      await prisma.storageProviderConfig.createMany({
+        data: [
+          {
+            id: configA,
+            organizationId: orgA,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket A',
+            bucket,
+            endpoint,
+          },
+          {
+            id: configB,
+            organizationId: orgB,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket B',
+            bucket,
+            endpoint,
+          },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'ambiguous.png',
+            path: pathA,
+            storageProviderId: configA,
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'target.png',
+            path: pathB,
+            storageProviderId: configB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+              null,
+              { storageProviderId: configB, storageConfig: configMetadata },
+            ),
+          },
+        ],
+      });
+
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storageService = {
+        resolveAdapterForFile: vi.fn().mockResolvedValue({
+          adapter: { type: 'S3', removeFile },
+          configId: configB,
+        }),
+        resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
+        getStorageIdentityMetadataForConfigs: vi
+          .fn()
+          .mockResolvedValue(new Map([[configB, configMetadata]])),
+      };
+      const service = new FileService(repository, storageService as any);
+
+      await expect(service.deleteFile(orgB, fileB)).rejects.toMatchObject({
+        status: 503,
+      });
+
+      expect(removeFile).not.toHaveBeenCalled();
+      await expect(
+        prisma.file.findUnique({ where: { id: fileB } })
+      ).resolves.toMatchObject({ id: fileB });
+    } finally {
+      await prisma.organization.deleteMany({
+        where: { id: { in: [orgA, orgB] } },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps failing closed for an unresolved legacy row with NULL provenance in another org on the same shared bucket', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const bucket = 'shared-bucket';
+    const storageRepository = new StorageRepository(
+      new PrismaRepository<'storageProviderConfig'>(
+        prisma as unknown as PrismaService,
+      ),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'organization'>(
+        prisma as unknown as PrismaService,
+      ),
+    );
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+      storageRepository,
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `shared-bucket-guard-org-a-${suffix}`;
+    const orgB = `shared-bucket-guard-org-b-${suffix}`;
+    const fileA = `shared-bucket-guard-file-a-${suffix}`;
+    const fileB = `shared-bucket-guard-file-b-${suffix}`;
+    const configA = `shared-bucket-guard-cfg-a-${suffix}`;
+    const configB = `shared-bucket-guard-cfg-b-${suffix}`;
+    const pathA = `${endpoint}/${bucket}/dir-a/ambiguous.png`;
+    const pathB = `${endpoint}/${bucket}/dir-b/target.png`;
+    const configMetadata = {
+      type: StorageProviderType.S3,
+      bucket,
+      endpoint,
+    };
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Shared bucket guard org A' },
+          { id: orgB, name: 'Shared bucket guard org B' },
+        ],
+      });
+      await prisma.storageProviderConfig.createMany({
+        data: [
+          {
+            id: configA,
+            organizationId: orgA,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket A',
+            bucket,
+            endpoint,
+          },
+          {
+            id: configB,
+            organizationId: orgB,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket B',
+            bucket,
+            endpoint,
+          },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'ambiguous.png',
+            path: pathA,
+            storageProviderId: null,
+            storageIdentityKeys: ['storage-identity:v5', 'unresolved'],
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'target.png',
+            path: pathB,
+            storageProviderId: configB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+              null,
+              { storageProviderId: configB, storageConfig: configMetadata },
+            ),
+          },
+        ],
+      });
+
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storageService = {
+        resolveAdapterForFile: vi.fn().mockResolvedValue({
+          adapter: { type: 'S3', removeFile },
+          configId: configB,
+        }),
+        resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
+        getStorageIdentityMetadataForConfigs: vi
+          .fn()
+          .mockResolvedValue(new Map([[configB, configMetadata]])),
+      };
+      const service = new FileService(repository, storageService as any);
+
+      await expect(service.deleteFile(orgB, fileB)).rejects.toMatchObject({
+        status: 503,
+      });
+
+      expect(removeFile).not.toHaveBeenCalled();
+      await expect(
+        prisma.file.findUnique({ where: { id: fileB } })
+      ).resolves.toMatchObject({ id: fileB });
+    } finally {
+      await prisma.organization.deleteMany({
+        where: { id: { in: [orgA, orgB] } },
+      });
       await prisma.$disconnect();
     }
   });

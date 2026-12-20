@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { SocialCommentAmbiguousError } from '@postmill-ai/provider-kernel';
 import EventEmitter from 'events';
 
 vi.mock('sharp', () => ({ default: vi.fn() }));
@@ -59,7 +60,7 @@ describe('Reddit - comment capabilities', () => {
   describe('fetchComments', () => {
     it('returns comments when API responds successfully', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([
           {},
           {
@@ -101,7 +102,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('throws when the comment listing response is malformed', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, {}]));
       await expect(
         provider.fetchComments('user-123', 'tok', 'post-1', undefined, mockIntegration),
@@ -117,7 +118,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('strips t3_ prefix from postId for API calls', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, { data: { children: [] } }]));
       await provider.fetchComments('user-123', 'tok', 't3_post-1', undefined, mockIntegration);
       expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -170,11 +171,11 @@ describe('Reddit - comment capabilities', () => {
       expect(callBody.get('thing_id')).toBe('t1_parent-1');
     });
 
-    it('handles API error gracefully', async () => {
+    it('reports a lost response as an ambiguous reply outcome', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('user-123', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('user-123', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
     });
 
     it('uses correct endpoint and auth headers', async () => {

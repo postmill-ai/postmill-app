@@ -7,6 +7,7 @@ const mockInviteTeamMember = vi.fn();
 const mockGetTeam = vi.fn();
 const mockChangeTeamMemberRole = vi.fn();
 const mockDeleteTeamMember = vi.fn();
+const mockReEnableTeamMember = vi.fn();
 const mockGetShortlinkPreference = vi.fn();
 const mockUpdateShortlinkPreference = vi.fn();
 
@@ -19,6 +20,7 @@ vi.mock(
       getTeam = mockGetTeam;
       changeTeamMemberRole = mockChangeTeamMemberRole;
       deleteTeamMember = mockDeleteTeamMember;
+      reEnableTeamMember = mockReEnableTeamMember;
       getShortlinkPreference = mockGetShortlinkPreference;
       updateShortlinkPreference = mockUpdateShortlinkPreference;
     },
@@ -30,11 +32,19 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { CreateTeamUserDto } from '@postmill-ai/nestjs-libraries/dtos/settings/create-team-user.dto';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as any;
 
 const permissionOf = (method: string) =>
   Reflect.getMetadata(REQUIRE_PERMISSION_KEY, SettingsController.prototype[method]);
+
+const policiesOf = (method: string) =>
+  Reflect.getMetadata(CHECK_POLICIES_KEY, SettingsController.prototype[method]);
 
 const buildRbacContext = (request: Record<string, unknown>) =>
   ({
@@ -88,12 +98,33 @@ describe('SettingsController', () => {
     expect(result).toEqual({ id: 'u-1' });
   });
 
+  it('deleteTeamMember passes the acting user so the service can refuse self-removal', async () => {
+    mockDeleteTeamMember.mockResolvedValue({ id: 'uo-1' });
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+
+    const result = await controller.deleteTeamMember(org, user, 'user-2');
+
+    expect(mockDeleteTeamMember).toHaveBeenCalledWith(org, 'user-2', 'user-1');
+    expect(result).toEqual({ id: 'uo-1' });
+  });
+
+  it('reEnableTeamMember delegates to the service with the acting user', async () => {
+    mockReEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+
+    const result = await controller.reEnableTeamMember(org, user, 'user-2');
+
+    expect(mockReEnableTeamMember).toHaveBeenCalledWith(org, user, 'user-2');
+    expect(result).toEqual({ id: 'uo-1' });
+  });
+
   it('gates every team-mutating route on members:manage, matching the UI and RolesController', () => {
     for (const method of [
       'inviteTeamMember',
       'changeTeamMemberRole',
       'createTeamUser',
       'deleteTeamMember',
+      'reEnableTeamMember',
     ]) {
       expect(permissionOf(method), method).toEqual({
         resource: 'members',
@@ -134,4 +165,25 @@ describe('SettingsController', () => {
       ).resolves.toBe(true);
     },
   );
+
+  it('reserves the TEAM_MEMBERS seat cap for the routes that add a member', () => {
+    expect(policiesOf('getTeam')).toEqual([
+      [AuthorizationActions.Read, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('inviteTeamMember')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('createTeamUser')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('changeTeamMemberRole')).toEqual([
+      [AuthorizationActions.Update, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('deleteTeamMember')).toEqual([
+      [AuthorizationActions.Delete, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('reEnableTeamMember')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    ]);
+  });
 });

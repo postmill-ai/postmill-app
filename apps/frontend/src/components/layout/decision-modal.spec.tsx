@@ -186,3 +186,58 @@ describe('DecisionModal button variants', () => {
     );
   });
 });
+
+// A dialog can be removed by the store (`closeAll` from a completion flow) or
+// by its host unmounting, without either of its buttons being pressed. The
+// awaiting caller must still get an answer — a decline — or it parks forever.
+describe('DecisionModal abandonment', () => {
+  afterEach(() => {
+    act(() => closeAllModals?.());
+    closeAllModals = null;
+  });
+
+  it('settles a pending decision as declined when the store closes all modals', async () => {
+    renderHarness();
+    await openDecision();
+
+    act(() => closeAllModals?.());
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('false')
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('settles an abandoned areYouSure decision as declined', async () => {
+    renderHarness({ external: true });
+    await openDecision();
+
+    act(() => closeAllModals?.());
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('false')
+    );
+  });
+
+  it('settles a pending decision as declined when the modal host unmounts', async () => {
+    const view = render(
+      <div>
+        <Harness />
+        <ModalManager>
+          <DecisionEverywhere />
+        </ModalManager>
+      </div>
+    );
+    await openDecision();
+
+    view.rerender(
+      <div>
+        <Harness />
+      </div>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('false')
+    );
+  });
+});

@@ -1,4 +1,8 @@
 import i18next from '@postmill-ai/react/translation/i18next';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 
 /**
  * Read the real failure reason out of a non-OK API response.
@@ -14,35 +18,49 @@ import i18next from '@postmill-ai/react/translation/i18next';
  */
 
 // HTTP reason phrases Nest puts in `error` (or `message`) — never informative.
-const GENERIC_REASONS = new Set([
-  'Bad Request',
-  'Unauthorized',
-  'Forbidden',
-  'Not Found',
-  'Method Not Allowed',
-  'Not Acceptable',
-  'Request Timeout',
-  'Conflict',
-  'Gone',
-  'Payload Too Large',
-  'Unsupported Media Type',
-  'Unprocessable Entity',
-  'Too Many Requests',
-  'Internal Server Error',
-  'Bad Gateway',
-  'Service Unavailable',
-  'Gateway Timeout',
-]);
+const GENERIC_REASONS = new Set(
+  [
+    'Bad Request',
+    'Unauthorized',
+    'Forbidden',
+    'Not Found',
+    'Method Not Allowed',
+    'Not Acceptable',
+    'Request Timeout',
+    'Conflict',
+    'Gone',
+    'Payload Too Large',
+    'Unsupported Media Type',
+    'Unprocessable Entity',
+    'Too Many Requests',
+    'Internal Server Error',
+    'Bad Gateway',
+    'Service Unavailable',
+    'Gateway Timeout',
+  ].map((reason) => reason.toLowerCase())
+);
 
-// Nest's ThrottlerGuard body. The shared response handler already shows the
-// user-facing rate-limit notice; echoing this framework string replaces that
-// notice with untranslated internals.
+// Nest's default 500 body uses sentence case ("Internal server error"), so the
+// reason phrase comparison must be case-insensitive.
+const isGenericReason = (value: string) => GENERIC_REASONS.has(value.toLowerCase());
+
+// Nest's ThrottlerGuard body, with or without the exception class prefix. It is
+// framework internals, never a user-facing reason: the shared response handler
+// already shows the localized rate-limit notice, so echoing this text replaces
+// that notice with untranslated internals.
 const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
 
-export async function readErrorMessage(
+export interface ErrorEnvelope {
+  /** Human-readable reason, same precedence as {@link readErrorMessage}. */
+  message: string;
+  /** Machine-readable code from the body's `error` field, when it is a string. */
+  code: string;
+}
+
+export async function readErrorEnvelope(
   res: Response,
   fallback: string
-): Promise<string> {
+): Promise<ErrorEnvelope> {
   try {
     const body = await res.json();
     const message = (() => {
@@ -58,19 +76,48 @@ export async function readErrorMessage(
     })();
     const error =
       typeof body?.error === 'string' && body.error ? body.error : null;
-    const reason = message && error
-      ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
-        ? error
-        : message
-      : message || error || fallback;
-    if (res.status === 429 && THROTTLER_REASON.test(reason)) {
-      return i18next.t(
-        'rate_limited',
-        'Too many requests. Please slow down and try again in a moment.'
-      );
+    const code = error ?? '';
+    const reason =
+      message && error
+        ? isGenericReason(message) && !isGenericReason(error)
+          ? error
+          : message
+        : message || error;
+    // AI budget refusals reuse 429 but carry a raw reason code; the global
+    // handler suppresses its rate-limit toast for these, so never surface the
+    // internal code verbatim from here.
+    if (
+      error === 'BudgetExceeded' ||
+      message === 'org_budget_exceeded' ||
+      message === 'provider_budget_exceeded'
+    ) {
+      return {
+        message: i18next.t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+        code,
+      };
     }
-    return reason;
+    const throttled = res.status === 429 || body?.statusCode === 429;
+    if (throttled && reason && THROTTLER_REASON.test(reason.trim())) {
+      return {
+        message: i18next.t(
+          'rate_limited',
+          'Too many requests. Please slow down and try again in a moment.'
+        ),
+        code,
+      };
+    }
+    return {
+      message: reason && !isGenericReason(reason) ? reason : fallback,
+      code,
+    };
   } catch {
-    return fallback;
+    return { message: fallback, code: '' };
   }
+}
+
+export async function readErrorMessage(
+  res: Response,
+  fallback: string
+): Promise<string> {
+  return (await readErrorEnvelope(res, fallback)).message;
 }

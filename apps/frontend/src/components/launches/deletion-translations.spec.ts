@@ -51,4 +51,24 @@ describe('remote deletion translation catalogs', () => {
       ).toBeTruthy();
     }
   });
+
+  it('explains manual cleanup after a legacy multi-story deletion', () => {
+    const key = 'remote_delete_error_manual_cleanup_required';
+    expect(english[key]).toBe(
+      'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
+    );
+    for (const locale of locales) {
+      expect(readCatalog(locale)[key], `${locale} ${key}`).toBeTruthy();
+    }
+  });
+
+  it('explains manual cleanup after a legacy Telegram album deletion', () => {
+    const key = 'remote_delete_error_manual_cleanup_required_telegram';
+    expect(english[key]).toBe(
+      'This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.',
+    );
+    for (const locale of locales) {
+      expect(readCatalog(locale)[key], `${locale} ${key}`).toBeTruthy();
+    }
+  });
 });

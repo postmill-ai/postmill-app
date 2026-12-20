@@ -4,6 +4,7 @@
 // truth (`CANONICAL_METRICS`) plus the few campaign-only goal metrics that the
 // analytics catalog doesn't carry (e.g. `posts`).
 import { CANONICAL_METRICS } from '@postmill-ai/frontend/components/analytics/utils';
+import { campaignGoalLabel } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 
 const LABELS: Record<string, string> = {
   ...Object.fromEntries(CANONICAL_METRICS.map((m) => [m.key, m.label])),
@@ -20,11 +21,16 @@ export const metricLabel = (metric: string): string => LABELS[metric] || metric;
 // from CANONICAL_METRICS fall back to the plain English label (translated at
 // the analytics layer, out of scope here). Reuses the existing `posts` /
 // `replies` keys (same English text used for the campaign dashboard tabs).
+// A campaign goal metric without an analytics label (e.g. `engagement_rate`)
+// takes its translated label from the goal catalog instead of exposing the raw
+// key; metrics that already have a label are never renamed here.
 export const metricLabelT = (
   metric: string,
   t: (key: string, defaultValue: string) => string
 ): string => {
   if (metric === 'posts') return t('posts', 'Posts');
   if (metric === 'comments') return t('replies', 'Replies');
-  return metricLabel(metric);
+  const label = metricLabel(metric);
+  if (label !== metric) return label;
+  return campaignGoalLabel(metric, t);
 };

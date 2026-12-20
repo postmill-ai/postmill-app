@@ -68,6 +68,9 @@ const createMockCalendar = () => ({
   appliedFilterCount: 0,
   customRange: false,
   applyCustomRange: vi.fn(),
+  pauseStatus: null as any,
+  reloadCalendarView: vi.fn(),
+  reloadPauseStatus: vi.fn(),
 });
 let mockCalendar = createMockCalendar();
 
@@ -149,6 +152,9 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
@@ -371,6 +377,34 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     expect(mockCalendar.setListState).toHaveBeenCalledWith('published');
   });
 
+  it('offers the held list while the organization is not paused', () => {
+    mockCalendar.pauseStatus = {
+      paused: false,
+      missedPosts: [
+        {
+          id: 'post-1',
+          kind: 'repeat',
+          content: 'Weekly series',
+          publishDate: '2030-01-01T00:00:00.000Z',
+          pausedAt: '2026-12-14T09:00:00.000Z',
+          intervalInDays: 7,
+          integration: {
+            name: 'Main',
+            providerIdentifier: 'x',
+            providerVersion: 'v1',
+          },
+        },
+      ],
+    };
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Held posts/ }));
+
+    expect(mockOpenModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Held posts' })
+    );
+  });
+
   it('keeps the drawer status control on the same shared handler', () => {
     mockCalendar.listState = 'published';
     mockCalendar.appliedFilterCount = 1;
@@ -380,5 +414,40 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Draft' }));
 
     expect(mockCalendar.setListState).toHaveBeenCalledWith('draft');
+  });
+
+  it('uses logical padding for applied filter chips in RTL', () => {
+    mockCalendar.listState = 'published';
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const chip = screen.getByRole('button', { name: 'Remove filter' })
+      .parentElement!;
+    expect(chip.className).toContain('ps-[12px]');
+    expect(chip.className).toContain('pe-[6px]');
+    expect(chip.className).not.toMatch(/\bpl-\[/);
+    expect(chip.className).not.toMatch(/\bpr-\[/);
+  });
+
+  it('uses logical start/end utilities for the drawer content search in RTL', () => {
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const input = screen.getByPlaceholderText('Search post content...');
+    expect(input.className).toContain('ps-[38px]');
+    expect(input.className).toContain('pe-[10px]');
+    expect(input.className).not.toMatch(/\bpl-\[/);
+    expect(input.className).not.toMatch(/\bpr-\[/);
+
+    const icon = input.parentElement?.querySelector('svg');
+    expect(icon).toBeTruthy();
+    expect(icon!.getAttribute('class')).toContain('start-[12px]');
+    expect(icon!.getAttribute('class')).not.toMatch(/\bleft-\[/);
   });
 });

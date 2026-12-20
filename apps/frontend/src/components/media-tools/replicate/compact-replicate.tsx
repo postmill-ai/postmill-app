@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { MEDIA_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { useReplicateStore, type CategoryDefinition } from './replicate.store';
@@ -16,6 +17,11 @@ import { missingRequiredFields } from './use-generate';
 import { sanitizeModelInput } from './sanitize-input';
 import { hasVeoReferenceImages, validateModelInput } from './model-policy';
 import { replicateCharacterReferences, type CharacterReference } from '../designer/character-references';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from '../budget-error';
 import type { CompactOperation, CompactStudioResult } from '../studio-kit/compact-registry';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 
@@ -59,11 +65,14 @@ function useReplicateJobPoll(jobId: string | null) {
         result: {
           kind: string;
           urls: string[];
+          text?: string;
+          segments?: Array<{ text: string; start?: number; end?: number }>;
           fileId?: string | null;
           fileType?: string | null;
           metadata?: GeneratedMediaMetadata | null;
         } | null;
         error: string | null;
+        errorCode?: string | null;
       };
     },
     { refreshInterval: 6000 }
@@ -124,8 +133,29 @@ export const CompactReplicate: FC<{
   // Identifies the current run so a late response from a superseded run can
   // never write its result over a newer selection (KAN-1716 review).
   const runTokenRef = useRef(0);
+  const handledJobRef = useRef<string | null>(null);
+  // Captures the selection that started a polled job so its completion can be
+  // ignored if the shared store selection changes while it is pending.
+  const pendingJobRef = useRef<{
+    jobId: string;
+    runToken: number;
+    category: string;
+    modelId: string;
+  } | null>(null);
+  const isCurrentJobSelection = useCallback((jobIdToCheck: string) => {
+    const pending = pendingJobRef.current;
+    if (!pending || pending.jobId !== jobIdToCheck) return false;
+    const current = useReplicateStore.getState();
+    return (
+      runTokenRef.current === pending.runToken &&
+      current.selectedCategory === pending.category &&
+      current.selectedModel?.id === pending.modelId
+    );
+  }, []);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
   const fail = useCallback(
-    (message: string) => {
+    (message: string, budget = false) => {
+      setBudgetExceeded(budget);
       setError(message);
       onError?.(message);
     },
@@ -134,8 +164,18 @@ export const CompactReplicate: FC<{
 
   // A transcript belongs to one model/category run — clear it when either
   // changes so a stale result can't be mistaken for the current selection.
+  // A pending job started for the old selection is cancelled/ignored too.
   useEffect(() => {
     setTranscript(null);
+    const pending = pendingJobRef.current;
+    if (
+      pending &&
+      (pending.category !== selectedCategory || pending.modelId !== selectedModel?.id)
+    ) {
+      pendingJobRef.current = null;
+      handledJobRef.current = pending.jobId;
+      setJobId((current) => (current === pending.jobId ? null : current));
+    }
   }, [selectedCategory, selectedModel?.id]);
 
   const schema = selectedModel?.inputSchema as InputSchema | null | undefined;
@@ -209,7 +249,6 @@ export const CompactReplicate: FC<{
 
   // Async runs poll the shared job endpoint to completion.
   const { data: jobData } = useReplicateJobPoll(jobId);
-  const handledJobRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jobId) return;
     // Bound the poll: without it a wedged job spins the dialog forever. 20 min
@@ -231,22 +270,58 @@ export const CompactReplicate: FC<{
   }, [jobId, fail, t]);
   useEffect(() => {
     if (!jobId || !jobData || handledJobRef.current === jobId) return;
-    if (jobData.status === 'completed' && jobData.result?.urls?.[0]) {
+    if (jobData.status === 'completed') {
+      const result = jobData.result;
+      const isTextResult =
+        !!result &&
+        (result.kind === 'text' || typeof result.text === 'string');
       handledJobRef.current = jobId;
       setJobId(null);
-      onGenerated({
-        operation,
-        artifactUrl: jobData.result.urls[0],
-        fileId: jobData.result.fileId ?? '',
-        fileType: jobData.result.fileType,
-        metadata: jobData.result.metadata,
-      });
+      if (!isCurrentJobSelection(jobId)) return;
+      if (
+        jobData.errorCode === 'transcript_unavailable' ||
+        jobData.error ||
+        (isTextResult && typeof result?.text !== 'string')
+      ) {
+        // A missing/unreadable transcript must not render as an empty one
+        // ("No speech was detected"); surface the failure with a retry path.
+        fail(
+          jobData.errorCode === 'transcript_unavailable'
+            ? t(
+                'transcript_unavailable',
+                'Transcript could not be loaded. Please try again.'
+              )
+            : jobData.error
+              ? presentJobError(t, jobData.error).message
+              : t(
+                  'transcript_unavailable',
+                  'Transcript could not be loaded. Please try again.'
+                )
+        );
+        return;
+      }
+      if (isTextResult) {
+        // A slow STT run completes asynchronously with inline transcript text.
+        // An empty string is a genuine empty transcript and renders as such.
+        setTranscript(result!.text!);
+        return;
+      }
+      if (result?.urls?.[0]) {
+        onGenerated({
+          operation,
+          artifactUrl: result.urls[0],
+          fileId: result.fileId ?? '',
+          fileType: result.fileType,
+          metadata: result.metadata,
+        });
+      }
     } else if (jobData.status === 'failed') {
       handledJobRef.current = jobId;
       setJobId(null);
+      if (!isCurrentJobSelection(jobId)) return;
       fail(presentJobError(t, jobData.error).message);
     }
-  }, [jobData, jobId, operation, onGenerated, fail, t]);
+  }, [jobData, jobId, operation, onGenerated, fail, t, isCurrentJobSelection]);
 
   const onGenerate = useCallback(async () => {
     if (submitDisabled || !selectedModel || !categoryDef) return;
@@ -276,13 +351,13 @@ export const CompactReplicate: FC<{
     setStarting(true);
     setError(null);
     setTranscript(null);
+    setBudgetExceeded(false);
     try {
       const res = await fetch(`/media/replicate${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelId: selectedModel.id,
-          versionId: selectedModel.versionId || undefined,
           input,
           operation: operationForCategory(categoryDef),
           folderId: null,
@@ -290,6 +365,13 @@ export const CompactReplicate: FC<{
       });
       if (runTokenRef.current !== runToken) return;
       if (!res.ok) {
+        // Budget refusals reuse the 429 status: show the translated budget copy
+        // and a Settings → AI link instead of the raw error code.
+        const body = await res.clone().json().catch(() => null);
+        if (res.status === 429 && isBudgetExceededBody(body)) {
+          fail(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK), true);
+          return;
+        }
         throw new Error(await readErrorMessage(res, t('generation_failed', 'Generation failed')));
       }
       const data = await res.json();
@@ -338,6 +420,12 @@ export const CompactReplicate: FC<{
         });
       } else if (data.jobId) {
         // Async (or a sync run that timed out server-side): poll to completion.
+        pendingJobRef.current = {
+          jobId: data.jobId,
+          runToken,
+          category: startedCategory,
+          modelId: startedModelId,
+        };
         setJobId(data.jobId);
       } else {
         throw new Error(presentJobError(t, data.error).message);
@@ -457,6 +545,14 @@ export const CompactReplicate: FC<{
       {error && (
         <div role="alert" className="text-[12px] text-dangerText">
           {error}
+          {budgetExceeded && (
+            <>
+              {' '}
+              <a href={AI_SETUP_HREF} className="underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </>
+          )}
         </div>
       )}
     </div>

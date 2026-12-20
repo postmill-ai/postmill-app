@@ -157,6 +157,9 @@ The filter bar at the top of the dashboard narrows every tab at once:
   When a campaign is selected, a **"Post metrics only"** banner appears — channel-level metrics
   such as followers are not campaign-scoped (they belong to the channel, not the post), so only
   post-attributable metrics (views, likes, comments, shares, clicks) reflect the campaign filter.
+  Campaign KPIs and daily chart points use the same signed counter changes: a dip (for example,
+  lost likes or a corrected counter) is a negative day that nets against later growth, and the KPI
+  sums those net changes without ever going negative.
 
 ## Anomaly alerts
 
@@ -199,4 +202,4 @@ Competitor tracking integrates with the analytics dashboard. Watched accounts ar
 the analytics collection sweep, and their follower metrics appear on the **Watchlist** tab, charted
 against your own. See [Watchlist](watchlist.md) for setup and configuration.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

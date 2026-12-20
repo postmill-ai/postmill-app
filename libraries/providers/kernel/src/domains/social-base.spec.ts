@@ -18,7 +18,8 @@ class TestBadBodyError extends Error {
     public identifier: string,
     public json: string,
     public body: any,
-    message: string
+    message: string,
+    public status?: number
   ) {
     super(message);
   }
@@ -148,6 +149,204 @@ describe('SocialAbstract.fetch', () => {
     expect(undiciFetch).toHaveBeenCalledTimes(4);
   });
 
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s after an ambiguous HTTP 500',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () => new Response('{"errors":[{"message":"server error"}]}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://gql.hashnode.com', {
+          method,
+          body: '{"query":"mutation AddComment"}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  class MappedRetryProvider extends TestProvider {
+    override handleErrors(body: string) {
+      if (body.includes('Service Unavailable')) {
+        return { type: 'retry' as const, value: 'Service Unavailable' };
+      }
+      return undefined;
+    }
+  }
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new MappedRetryProvider()
+        .fetch('https://api.linkedin.com/rest/posts', {
+          method,
+          body: '{}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+        )
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new MappedRetryProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s on HTTP 500 with a rate-limit body',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['POST', 'PATCH'])(
+    'does not retry a non-idempotent %s on mapped HTTP 500 with a rate-limit body',
+    async (method) => {
+      class RateLimitedRetryProvider extends TestProvider {
+        override handleErrors(body: string) {
+          if (body.includes('RATE_LIMIT_EXCEEDED')) {
+            return { type: 'retry' as const, value: 'Rate limited by provider' };
+          }
+          return undefined;
+        }
+      }
+
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response(
+            '{"error":{"code":"RATE_LIMIT_EXCEEDED","message":"Rate limited"}}',
+            { status: 500 }
+          )
+      );
+      setPorts(undiciFetch);
+
+      const error = await new RateLimitedRetryProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('still retries an idempotent GET on HTTP 500 with a rate-limit body', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'GET' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('still retries a non-idempotent POST when a provider maps a non-500 response to retry', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"message":"Service Unavailable"}', { status: 503 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new MappedRetryProvider().fetch(
+      'https://api.linkedin.com/rest/posts',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s after an HTTP 500',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new TestProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still retries a POST after an explicit HTTP 429 rate limit', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 429 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('preserves non-2xx responses for SDK transports', async () => {
     const response = new Response('{"error":"invalid_grant"}', {
       status: 400,
@@ -176,7 +375,10 @@ describe('SocialAbstract.fetch', () => {
       new TestProvider().fetch('https://api.example.com/x', {
         timeoutMs: 20,
       } as any)
-    ).rejects.toThrow('timed out after 20ms');
+    ).rejects.toMatchObject({
+      name: 'TimeoutError',
+      message: 'Outbound request to https://api.example.com/x timed out after 20ms',
+    });
   });
 
   it('strips the transport-only timeoutMs from the request init', async () => {
@@ -231,6 +433,125 @@ describe('SocialAbstract.fetch', () => {
       expect(init.validateRedirects).toBeUndefined();
     }
     expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
+  });
+
+  it('validates every redirect hop for VPN requests without validateRedirects', async () => {
+    const vpnDispatcher = { vpn: true };
+    const privateUrl = 'https://service.vpn.internal/internal';
+    const isSafePublicHttpsUrl = vi.fn(
+      async (url: string) => url !== privateUrl
+    );
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: privateUrl },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher, isSafePublicHttpsUrl);
+
+    await expect(
+      new TestProvider().fetch('https://attacker.example/api/v1/statuses', {
+        method: 'POST',
+        body: 'hello',
+      })
+    ).rejects.toThrow('Blocked URL');
+
+    // The initial request must be manual and the private hop must never be sent.
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(undiciFetch.mock.calls[0][1]).toMatchObject({
+      dispatcher: vpnDispatcher,
+      redirect: 'manual',
+    });
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(
+      1,
+      'https://attacker.example/api/v1/statuses'
+    );
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, privateUrl);
+  });
+
+  it.each([
+    [303, 'POST'],
+    [302, 'POST'],
+    [301, 'POST'],
+    [303, 'PUT'],
+  ])(
+    'follows a VPN %i after %s as a body-less GET, like fetch',
+    async (status, method) => {
+      const vpnDispatcher = { vpn: true };
+      const targetUrl = 'https://api.example.com/next';
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { location: targetUrl },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch, vpnDispatcher);
+
+      await new TestProvider().fetch('https://api.example.com/start', {
+        method,
+        body: '{"status":"hi"}',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer t',
+        },
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+        method: 'GET',
+        body: undefined,
+      });
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+        Authorization: 'Bearer t',
+      });
+    }
+  );
+
+  it('keeps the method and body on a VPN 307', async () => {
+    const vpnDispatcher = { vpn: true };
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: 'https://api.example.com/next' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await new TestProvider().fetch('https://api.example.com/start', {
+      method: 'POST',
+      body: 'hello',
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      body: 'hello',
+    });
+  });
+
+  it('stops a VPN redirect chain after five hops', async () => {
+    const vpnDispatcher = { vpn: true };
+    let hop = 0;
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `https://api.example.com/hop-${++hop}` },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await expect(
+      new TestProvider().fetch('https://api.example.com/start')
+    ).rejects.toThrow('Too many redirects');
+    expect(undiciFetch).toHaveBeenCalledTimes(6);
   });
 
   it('strips credential headers on a cross-origin redirect hop', async () => {
@@ -310,6 +631,37 @@ describe('SocialAbstract.fetch', () => {
     expect(undiciFetch.mock.calls[1][1].headers).toEqual({
       authorization: 'secret',
     });
+  });
+
+  it('redacts access_token from the timeout message when no identifier is supplied', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?media_type=IMAGE&access_token=SECRET123', {
+        method: 'POST',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('Outbound request to');
+    expect(err.message).toContain('timed out after');
+    expect(err.message).not.toContain('SECRET123');
+    expect(err.message).toContain('access_token=[REDACTED]');
+  });
+
+  it('uses the supplied identifier instead of the URL in timeout messages', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?access_token=SECRET123', {}, 'threads')
+      .catch((e) => e);
+
+    expect(err.message).toBe(
+      'Outbound request to threads timed out after 30000ms'
+    );
+    expect(err.message).not.toContain('SECRET123');
   });
 });
 

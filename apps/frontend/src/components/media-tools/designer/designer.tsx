@@ -8,7 +8,8 @@ import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-hom
 import { moveDesignToFolder } from './designer-move';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
-import type { TimelineAwareness, ImageAwareness } from './collaboration';
+import type { TimelineAwareness, ImageAwareness, CollaborationUnavailableReason } from './collaboration';
+import { createCollaborationStatusStore, useCollaborationStatus } from './collaboration-status';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
@@ -75,7 +76,9 @@ import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
-import { runPdesignExport } from './pdesign-export';
+import { pdesignExportBlocker } from './pdesign-export';
+import { runPdesignExport } from './pdesign-export-flow';
+import { readErrorMessage } from './read-error-message';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
@@ -537,7 +540,24 @@ const DesignerContent: FC<
     [activeTool, setToolOption]
   );
 
-  const [collabEnabled, setCollabEnabled] = useState(false);
+  // Shared with the Share modal so an already-open dialog follows live socket
+  // refusals and peer counts instead of a snapshot from when it opened.
+  const collaborationStatus = useMemo(() => createCollaborationStatusStore(), []);
+  const {
+    collabEnabled,
+    collaborationUnavailable: collabUnavailable,
+    connectedCount,
+  } = useCollaborationStatus(collaborationStatus);
+  const setCollabEnabled = useCallback(
+    (enabled: boolean) => {
+      collaborationStatus.update(
+        enabled
+          ? { collabEnabled: enabled, collaborationUnavailable: null }
+          : { collabEnabled: enabled },
+      );
+    },
+    [collaborationStatus],
+  );
   // Read the live collaboration flag through a ref: putting it in the autosave
   // `useMemo` deps would rebuild the instance on toggle, and its subscription
   // cleanup drops a pending debounce while the new instance starts empty.
@@ -545,19 +565,24 @@ const DesignerContent: FC<
   useEffect(() => {
     collabEnabledRef.current = collabEnabled;
   }, [collabEnabled]);
-  const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
 
-  // 4.4: memoize the four collaboration callbacks so `useCollaboration`'s effect
+  // 4.4: memoize the collaboration callbacks so `useCollaboration`'s effect
   // deps are stable. Inline arrows here got a new identity on every doc/selection
   // render, tearing down and rebuilding the socket + Y.Doc on every keystroke/drag.
   const onRemoteDoc = useCallback((remoteDoc: any) => {
     applyRemoteDoc(store, migrateDoc(remoteDoc));
   }, [store]);
   const onConnectedChange = useCallback((count: number) => {
-    setConnectedCount(count);
-  }, []);
+    collaborationStatus.update({ connectedCount: count });
+  }, [collaborationStatus]);
+  const onCollaborationUnavailableChange = useCallback(
+    (reason: CollaborationUnavailableReason | null) => {
+      collaborationStatus.update({ collaborationUnavailable: reason });
+    },
+    [collaborationStatus],
+  );
   const onPeerTimeline = useCallback((peers: TimelineAwareness[]) => {
     setPeerTimelines(
       peers.map((p, i) => ({
@@ -576,6 +601,7 @@ const DesignerContent: FC<
     enabled: collabEnabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange: onCollaborationUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   });
@@ -589,13 +615,12 @@ const DesignerContent: FC<
       children: (
         <ShareDialog
           designId={id}
-          initialCollabEnabled={collabEnabled}
-          connectedCount={connectedCount}
+          collaborationStatus={collaborationStatus}
           onToggleCollaboration={setCollabEnabled}
         />
       ),
     });
-  }, [collabEnabled, connectedCount, modals, store, translate]);
+  }, [collaborationStatus, modals, setCollabEnabled, store, translate]);
 
   useEffect(() => {
     if (!collabEnabled || !currentDesignId) return;
@@ -621,7 +646,7 @@ const DesignerContent: FC<
       }),
     [store, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
 
   // Warn on tab-close while there are unsaved changes. Re-subscribes when
   // `isDirty` changes — but must NOT reset the doc here (that cleanup would run
@@ -1186,32 +1211,47 @@ const DesignerContent: FC<
   // previous revision, so the dirty check applies to it too.
   const handleExportPostmill = useCallback(async () => {
     if (pdesignExporting) return;
+    const state = store.getState();
+    const blocker = pdesignExportBlocker(state);
+    if (blocker) {
+      toaster.show(
+        blocker === 'no-design'
+          ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
+          : translate(
+              'designer_export_pdesign_unsaved',
+              'Save your changes first, then export the design file'
+            ),
+        'warning'
+      );
+      return;
+    }
+    const designId = state.designId;
+    if (!designId) return;
     setPdesignExporting(true);
+
     try {
-      const result = await runPdesignExport({
-        store,
-        fetchFn: fetch,
-        download: downloadPdesignArtifact,
-        failedMessage: translate('designer_export_pdesign_failed', 'Failed to export the design file'),
-        timeoutMessage: translate('designer_export_pdesign_timeout', 'Export is taking too long — try again'),
+      const outcome = await runPdesignExport({
+        designId,
+        revision: state.designUpdatedAt ?? state.lastSaved?.toISOString() ?? null,
+        fetchImpl: fetch,
+        download: (artifactUrl) => downloadPdesignArtifact(artifactUrl, state.designName || 'design'),
       });
-      if (result.status === 'blocked') {
+      if (outcome === 'background') {
         toaster.show(
-          result.reason === 'no-design'
-            ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
-            : translate(
-                'designer_export_pdesign_unsaved',
-                'Save your changes first, then export the design file'
-              ),
+          translate(
+            'designer_export_pdesign_background',
+            "Export is still running in the background. We'll notify you when it finishes."
+          ),
           'warning'
         );
-        return;
+      } else {
+        toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
       }
-      if (result.status === 'failed') {
-        toaster.show(result.message, 'warning');
-        return;
-      }
-      toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
+    } catch (err) {
+      toaster.show(
+        (err as Error)?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'),
+        'warning'
+      );
     } finally {
       setPdesignExporting(false);
     }
@@ -1239,10 +1279,13 @@ const DesignerContent: FC<
         const form = new FormData();
         form.append('file', file, file.name);
         const res = await fetch('/media/designs/import', { method: 'POST', body: form });
-        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+          throw new Error(await readErrorMessage(
+            res,
+            translate('designer_import_failed', 'Failed to import the design file')
+          ));
         }
+        const data = await res.json().catch(() => null);
         const outcome = await settleDesignImport(
           store,
           importToken,
@@ -1846,14 +1889,28 @@ const DesignerContent: FC<
           {currentDesignId && (
             <button
               className={`px-2.5 py-1 text-xs rounded border transition-colors ${
-                collabEnabled
-                  ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
-                  : 'border-studioBorder text-textColor/70 hover:text-textColor'
+                collabEnabled && collabUnavailable
+                  ? 'bg-dangerText/10 border-dangerText/30 text-dangerText'
+                  : collabEnabled
+                    ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
+                    : 'border-studioBorder text-textColor/70 hover:text-textColor'
               }`}
               onClick={handleShare}
-              title={collabEnabled ? translate('peers_connected_count', '{{count}} connected', { count: connectedCount }) : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
+              title={collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : translate('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
             >
-              {collabEnabled ? `👥 ${connectedCount}` : translate('share', 'Share')}
+              {collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : `👥 ${connectedCount}`
+                : translate('share', 'Share')}
             </button>
           )}
           <div className="w-px h-6 bg-studioBorder mx-1" />

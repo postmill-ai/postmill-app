@@ -44,6 +44,8 @@ describe('PostsController', () => {
   let postsService: {
     changeGroupDate: ReturnType<typeof vi.fn>;
     changePostStatus: ReturnType<typeof vi.fn>;
+    getPostById: ReturnType<typeof vi.fn>;
+    getPostRootsByGroup: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
@@ -52,13 +54,19 @@ describe('PostsController', () => {
   };
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
+  let permissionsService: { check: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
       changeGroupDate: vi.fn(),
       changePostStatus: vi.fn(),
+      getPostById: vi.fn().mockResolvedValue(null),
+      getPostRootsByGroup: vi.fn().mockResolvedValue([]),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
@@ -77,6 +85,7 @@ describe('PostsController', () => {
       {} as AgentGraphService,
       shortLinkService,
       postDeletionService,
+      permissionsService as any,
     );
   });
 
@@ -316,7 +325,8 @@ describe('PostsController', () => {
         postPauseService,
         {} as AgentGraphService,
         shortLinkService,
-        actualDeletionService
+        actualDeletionService,
+        permissionsService as any
       );
 
       const capabilities = await actualController.getDeletionCapabilities(
@@ -391,7 +401,7 @@ describe('PostsController', () => {
       expect(result).toEqual({ id: 'post-1', state: 'QUEUE' });
     });
 
-    it('keeps the route on RBAC and the monthly post quota, not the API plan', () => {
+    it('keeps the route on RBAC and the non-blocking monthly post action, not the API plan', () => {
       expect(
         Reflect.getMetadata(
           REQUIRE_PERMISSION_KEY,
@@ -403,7 +413,77 @@ describe('PostsController', () => {
           CHECK_POLICIES_KEY,
           PostsController.prototype.changePostStatus
         )
-      ).toEqual([[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]);
+      ).toEqual([[AuthorizationActions.Update, Sections.POSTS_PER_MONTH]]);
+    });
+
+    it('does not re-check schedule capacity when moving a post to draft', async () => {
+      postsService.changePostStatus.mockResolvedValue({
+        id: 'post-1',
+        state: 'DRAFT',
+      });
+
+      await controller.changePostStatus(
+        { id: 'org-1', createdAt: new Date() } as any,
+        'post-1',
+        { status: 'draft' }
+      );
+
+      expect(permissionsService.check).not.toHaveBeenCalled();
+      expect(postsService.changePostStatus).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        'draft'
+      );
+    });
+  });
+
+  describe('generatePosts', () => {
+    it('passes the requesting user id so saved pictures can notify them', async () => {
+      const body = {
+        research: 'Write about AI trends',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'company',
+      } as any;
+      const stream = (async function* () {
+        yield { event: 'post-time', data: { output: { content: [] } } };
+      })();
+      const agentGraphService = {
+        start: vi.fn().mockResolvedValue(stream),
+      };
+      const localController = new PostsController(
+        postsService as unknown as PostsService,
+        postPauseService,
+        agentGraphService as unknown as AgentGraphService,
+        shortLinkService,
+        postDeletionService,
+        permissionsService as any
+      );
+      const writes: string[] = [];
+      const req = { on: vi.fn() } as any;
+      const res = {
+        writableEnded: false,
+        destroyed: false,
+        setHeader: vi.fn(),
+        write: vi.fn((chunk: string) => writes.push(chunk)),
+        end: vi.fn(),
+      } as any;
+
+      await localController.generatePosts(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body,
+        req,
+        res
+      );
+
+      expect(agentGraphService.start).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'user-1'
+      );
+      expect(writes).toHaveLength(1);
+      expect(res.end).toHaveBeenCalled();
     });
   });
 

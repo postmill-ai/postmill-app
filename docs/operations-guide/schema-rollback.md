@@ -79,4 +79,4 @@ CI runs the same guard against `origin/main` on every PR. See the
 > the *only* path back to dropped data — the forward "rollback" migration restores structure, not
 > rows.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

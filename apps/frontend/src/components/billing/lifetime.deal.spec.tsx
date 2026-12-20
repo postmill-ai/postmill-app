@@ -40,6 +40,9 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => mocks.user,
 }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
 vi.mock('@postmill-ai/react/form/input', () => ({
   Input: ({ value, onChange, label }: any) => (
     <input aria-label={label} value={value} onChange={onChange} />

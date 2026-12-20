@@ -2,6 +2,11 @@ import type { DesignerElement } from '../../../media/designer-doc/designer-doc.s
 import { maskRecipeById } from '../../design-language/mask-recipes';
 import type { DesignSlot } from '../../ai-designer.types';
 import { aiDesignerFailureLog } from '../../conductor/failure-recovery';
+import {
+  isCancellationError,
+  raceWithAbort,
+  throwIfAborted,
+} from '../../util/throw-if-aborted';
 
 /**
  * Cutting the subject out of its background so type can pass behind it.
@@ -42,10 +47,10 @@ export const knockoutRequests = (
 };
 
 export interface KnockoutDeps {
-  /** `AiMediaService.removeBackground`, or whatever stands in for it. */
+  /** `AiDefaultsService.imageBgRemove` (gated media background removal), or whatever stands in for it. */
   removeBackground(url: string, orgId?: string): Promise<string | undefined>;
   /** Bring the cut-out back under our own storage, as every other asset is. */
-  importFromUrl(url: string, orgId?: string): Promise<{ path: string; id?: string } | undefined>;
+  importFromUrl(url: string, orgId?: string): Promise<{ path: string; id: string } | undefined>;
   warn(message: string): void;
 }
 
@@ -68,16 +73,23 @@ export const MAX_KNOCKOUTS_PER_DESIGN = 1;
 export const applyKnockouts = async (
   requests: KnockoutRequest[],
   deps: KnockoutDeps,
-  orgId?: string
+  orgId?: string,
+  signal?: AbortSignal
 ): Promise<Map<string, Partial<DesignerElement>>> => {
   const patches = new Map<string, Partial<DesignerElement>>();
+  throwIfAborted(signal);
 
   for (const request of requests.slice(0, MAX_KNOCKOUTS_PER_DESIGN)) {
+    throwIfAborted(signal);
     const source = request.element.src;
     if (!source) continue;
 
     try {
-      const cut = await deps.removeBackground(source, orgId);
+      const cut = await raceWithAbort(
+        deps.removeBackground(source, orgId),
+        signal
+      );
+      throwIfAborted(signal);
       if (!cut) {
         deps.warn(
           `Subject knockout unavailable for "${request.slot.id}" — no provider returned a cut-out; using the photograph as supplied.`
@@ -85,8 +97,12 @@ export const applyKnockouts = async (
         continue;
       }
 
-      const imported = await deps.importFromUrl(cut, orgId);
-      if (!imported?.path) {
+      const imported = await raceWithAbort(
+        deps.importFromUrl(cut, orgId),
+        signal
+      );
+      throwIfAborted(signal);
+      if (!imported?.path || !imported.id) {
         deps.warn(
           `Subject knockout for "${request.slot.id}" could not be stored; using the photograph as supplied.`
         );
@@ -99,11 +115,20 @@ export const applyKnockouts = async (
         // A cut-out has transparency, so `cover` would crop the subject to fill
         // a box it no longer fills. `contain` keeps the whole silhouette.
         fitMode: 'contain',
-        // The ORIGINAL stays reachable: a knockout is a treatment, and the
-        // Designer must be able to show what it was applied to.
-        originalSrc: request.element.originalSrc || source,
+        // The cut-out is the pre-filter source. `originalSrc` is what
+        // `smartFilterSource` (and therefore the renderer and the Designer's
+        // re-bake) reads first, so pointing it at the uncut photo would make a
+        // filter treatment draw — and re-bake — the photo the knockout
+        // replaced. Its file id must travel with it so retention and the
+        // session purge keep the asset the design actually references.
+        originalSrc: imported.path,
+        originalFileId: imported.id,
       });
     } catch (err) {
+      throwIfAborted(signal);
+      if (isCancellationError(err)) {
+        throw err;
+      }
       deps.warn(
         `Subject knockout failed for "${request.slot.id}" (${aiDesignerFailureLog(err)}). Using the photograph as supplied.`
       );

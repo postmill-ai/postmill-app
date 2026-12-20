@@ -78,4 +78,26 @@ describe('DesignShareService concurrent enable', () => {
     expect(a.token).toBe(stored.token);
     expect(repository.updateShare).not.toHaveBeenCalled();
   });
+
+  it('keeps a link revoked when a dialog save (enabled: true) interleaves with a disable', async () => {
+    const { repository, service } = makeService();
+    let stored = share({ enabled: true });
+    repository.findShareByDesign.mockImplementationOnce(async () => {
+      const read = { ...stored };
+      stored = { ...stored, enabled: false };
+      return read;
+    });
+    repository.findShareByDesign.mockImplementation(async () => stored);
+    repository.updateShare.mockImplementation(async (_org, _design, data) => {
+      stored = { ...stored, ...data };
+      return stored;
+    });
+
+    const result = await service.saveShare('org-1', 'design-1', { enabled: true, commentsEnabled: true });
+
+    expect(repository.updateShare.mock.calls[0][2]).not.toHaveProperty('enabled');
+    expect(stored.enabled).toBe(false);
+    expect(result.enabled).toBe(false);
+    expect(repository.rotateTokenIfDisabled).not.toHaveBeenCalled();
+  });
 });

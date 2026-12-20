@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
+import { HttpException } from '@nestjs/common';
 
 const safeFetchMock = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -50,9 +51,20 @@ describe('GenerateImageTool', () => {
   const org = makeOrganization();
   const user = makeUser();
   let aiDefaults: { textToImage: ReturnType<typeof vi.fn> };
-  let fileService: { saveFile: ReturnType<typeof vi.fn> };
+  let fileService: {
+    saveFile: ReturnType<typeof vi.fn>;
+    findBySaveAttemptKey: ReturnType<typeof vi.fn>;
+  };
   let writeBuffer: ReturnType<typeof vi.fn>;
-  let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
+  let removeFile: ReturnType<typeof vi.fn>;
+  let storageService: {
+    getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
+    assertWithinQuota: ReturnType<typeof vi.fn>;
+  };
+  let notificationService: {
+    notifyGeneratedImageSaved: ReturnType<typeof vi.fn>;
+    notifyGeneratedImageNotSaved: ReturnType<typeof vi.fn>;
+  };
   let tool: GenerateImageTool;
 
   beforeEach(() => {
@@ -60,13 +72,39 @@ describe('GenerateImageTool', () => {
     capOverride.bytes = undefined;
     safeFetchMock.mockReset();
     aiDefaults = { textToImage: vi.fn().mockResolvedValue('https://cdn/img.png') };
-    fileService = { saveFile: vi.fn().mockResolvedValue({ id: 'file-1', path: '/uploads/x.png' }) };
-    writeBuffer = vi.fn().mockResolvedValue('/uploads/x.png');
-    storageService = {
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+    fileService = {
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      }),
+      findBySaveAttemptKey: vi.fn().mockResolvedValue(null),
     };
-    tool = new GenerateImageTool(aiDefaults as any, fileService as any, storageService as any);
+    writeBuffer = vi.fn().mockResolvedValue('/uploads/x.png');
+    removeFile = vi.fn().mockResolvedValue(undefined);
+    storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+    };
+    notificationService = {
+      notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
+    };
+    tool = new GenerateImageTool(
+      aiDefaults as any,
+      fileService as any,
+      storageService as any,
+      notificationService as any,
+    );
   });
+
+  const run = () =>
+    executeTool(tool, {
+      inputData: { prompt: 'a cat' },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
 
   const okResponse = () => ({
     ok: true,
@@ -77,14 +115,239 @@ describe('GenerateImageTool', () => {
 
   it('generates and saves an image in user mode', async () => {
     safeFetchMock.mockResolvedValue(okResponse());
-    const res = await executeTool(tool, {
-      inputData: { prompt: 'a cat' },
-      organization: org,
-      user,
-      access: { mode: 'user' },
-    });
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat');
+    const res = await run();
+    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat', { userId: user.id });
     expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, 3);
+    expect(writeBuffer).toHaveBeenCalled();
+    expect(fileService.saveFile.mock.calls[0][5]).toBe(3);
+    expect(fileService.saveFile.mock.calls[0][6]).toEqual({
+      saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
+  });
+
+  it('decodes and saves an inline data:image/png;base64 result without calling safeFetch', async () => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    aiDefaults.textToImage.mockResolvedValue(
+      `data:image/png;base64,${bytes.toString('base64')}`,
+    );
+
+    const res = await run();
+
+    expect(safeFetchMock).not.toHaveBeenCalled();
+    expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, bytes.length);
+    expect(writeBuffer).toHaveBeenCalledWith(bytes, 'image/png');
+    expect(fileService.saveFile).toHaveBeenCalledWith(
+      org.id,
+      expect.stringMatching(/^generated-image-\d+\.png$/),
+      '/uploads/x.png',
+      expect.stringMatching(/^generated-image-\d+\.png$/),
+      undefined,
+      bytes.length,
+      { saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+    );
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
+  });
+
+  it('still downloads an https result through safeFetch', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+
+    await expect(run()).resolves.toEqual({
+      id: 'file-1',
+      path: '/uploads/x.png',
+    });
+
+    expect(safeFetchMock).toHaveBeenCalledTimes(1);
+    expect(safeFetchMock).toHaveBeenCalledWith('https://cdn/img.png');
+    expect(writeBuffer).toHaveBeenCalledWith(Buffer.from([1, 2, 3]), 'image/png');
+  });
+
+  it('still returns the saved image when the saved notice fails', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    notificationService.notifyGeneratedImageSaved.mockRejectedValue(
+      new Error('notifications down'),
+    );
+
+    await expect(run()).resolves.toEqual({
+      id: 'file-1',
+      path: '/uploads/x.png',
+    });
+
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
+  });
+
+  it('checks storage admission before writing and records the real byte count', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    const events: string[] = [];
+    storageService.assertWithinQuota.mockImplementation(async () => {
+      events.push('quota');
+    });
+    writeBuffer.mockImplementation(async () => {
+      events.push('write');
+      return '/uploads/x.png';
+    });
+    fileService.saveFile.mockImplementation(async () => {
+      events.push('save');
+      return { id: 'file-1', path: '/uploads/x.png' };
+    });
+
+    await run();
+
+    expect(events).toEqual(['quota', 'write', 'save']);
+  });
+
+  it('refuses an over-quota image before writing and leaves a requester record', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException('Hosted storage limit reached', 402),
+    );
+
+    await expect(run()).rejects.toThrow('Hosted storage limit reached');
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'storage-quota',
+    );
+  });
+
+  it('removes the written object and leaves a requester record when the row save fails', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    const saveError = new Error('db down');
+    fileService.saveFile.mockRejectedValue(saveError);
+
+    await expect(run()).rejects.toBe(saveError);
+
+    const saveAttemptKey = fileService.saveFile.mock.calls[0][6].saveAttemptKey;
+    expect(fileService.findBySaveAttemptKey).toHaveBeenCalledWith(org.id, saveAttemptKey);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/x.png');
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'save-failed',
+    );
+  });
+
+  it('returns the committed row and keeps the object when saveFile rejects after commit', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    fileService.saveFile.mockRejectedValue(new Error('response lost after commit'));
+    fileService.findBySaveAttemptKey.mockResolvedValue({
+      id: 'file-committed',
+      name: 'generated-image-123.png',
+      path: '/uploads/x.png',
+    });
+
+    await expect(run()).resolves.toEqual({
+      id: 'file-committed',
+      path: '/uploads/x.png',
+    });
+
+    const saveAttemptKey = fileService.saveFile.mock.calls[0][6].saveAttemptKey;
+    expect(fileService.findBySaveAttemptKey).toHaveBeenCalledWith(org.id, saveAttemptKey);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-committed',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
+  });
+
+  it('keeps the object when the reconciliation lookup is inconclusive', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    const saveError = new Error('db down');
+    fileService.saveFile.mockRejectedValue(saveError);
+    fileService.findBySaveAttemptKey.mockRejectedValue(new Error('lookup failed'));
+
+    await expect(run()).rejects.toBe(saveError);
+
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'save-failed',
+    );
+  });
+
+  it('still surfaces the save error when cleanup and the loss notice fail', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    const saveError = new Error('db down');
+    fileService.saveFile.mockRejectedValue(saveError);
+    removeFile.mockRejectedValue(new Error('storage down'));
+    notificationService.notifyGeneratedImageNotSaved.mockRejectedValue(new Error('notifications down'));
+
+    await expect(run()).rejects.toBe(saveError);
+  });
+
+  it('leaves a requester record when the paid download fails before any write', async () => {
+    safeFetchMock.mockResolvedValue({ ok: false, status: 502, headers: { get: () => null } });
+
+    await expect(run()).rejects.toThrow('Image download failed (502)');
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
+    );
+  });
+
+  it('leaves a requester record when the paid download throws a network error', async () => {
+    const networkError = new Error('socket hang up');
+    safeFetchMock.mockRejectedValue(networkError);
+
+    await expect(run()).rejects.toBe(networkError);
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
+    );
+  });
+
+  it('does not leave a loss record when the provider never billed', async () => {
+    aiDefaults.textToImage.mockRejectedValue(new Error('provider refused'));
+
+    await expect(run()).rejects.toThrow('provider refused');
+
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 
   it('denies write in headless mode before any spend', async () => {
@@ -131,6 +394,11 @@ describe('GenerateImageTool', () => {
         access: { mode: 'user' },
       })
     ).rejects.toThrow('exceeds the 512 MB limit');
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
+    );
   });
 
   it.each([
@@ -190,6 +458,11 @@ describe('GenerateImageTool', () => {
       expect(arrayBuffer).not.toHaveBeenCalled();
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        org.id,
+        user.id,
+        'download-failed',
+      );
     },
   );
 
@@ -265,6 +538,9 @@ describe('GenerateImageTool', () => {
       expect.stringMatching(/^generated-image-\d+\.png$/),
       '/uploads/x.png',
       expect.stringMatching(/^generated-image-\d+\.png$/),
+      undefined,
+      4,
+      { saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
     );
   });
 });

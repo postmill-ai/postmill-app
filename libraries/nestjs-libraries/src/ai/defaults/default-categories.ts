@@ -10,6 +10,45 @@ export const AI_MODEL_CATEGORIES = [
 
 export type AiModelCategory = (typeof AI_MODEL_CATEGORIES)[number];
 
+interface CategorizedAiModel {
+  reasoning?: boolean;
+  capabilities?: {
+    text?: boolean;
+    vision?: boolean;
+  };
+}
+
+/**
+ * Does this catalog entry belong in an AI text category? Speech-only entries
+ * such as Whisper must not be offered as text/chat models even though the
+ * catalog kind has no dedicated audio value. Providers that omit capabilities
+ * entirely are left unfiltered (older/minimal catalogs).
+ */
+export function modelSupportsCategory(
+  model: CategorizedAiModel,
+  category: string,
+): boolean {
+  const capabilities = model.capabilities;
+  if (!capabilities) return true;
+  switch (category) {
+    case 'vision':
+      return capabilities.vision === true;
+    case 'high-reasoning':
+      return model.reasoning === true || capabilities.text === true;
+    case 'workflow':
+    case 'low-reasoning':
+    default:
+      return capabilities.text === true;
+  }
+}
+
+export function filterModelsByCategory<T extends CategorizedAiModel>(
+  models: T[],
+  category: string,
+): T[] {
+  return models.filter((model) => modelSupportsCategory(model, category));
+}
+
 /** AI media categories surfaced under Settings → Content → Media Defaults. */
 export const AI_MEDIA_CATEGORIES = [
   'text-to-speech',

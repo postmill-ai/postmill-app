@@ -46,6 +46,14 @@ vi.mock('twitter-api-v2', () => {
   return { TwitterApi: MockTwitterApi };
 });
 
+import {
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
+import {
+  BadBodyError,
+  RefreshTokenError,
+} from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { XProvider } from './x.provider';
 
 function resp(data: any) {
@@ -74,8 +82,13 @@ describe('X - comment capabilities', () => {
   });
 
   describe('commentsCapabilities', () => {
-    it('returns read, reply, and like as true', () => {
-      expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: true });
+    it('declares comment support and the seven-day Recent Search window', () => {
+      expect(provider.commentsCapabilities).toEqual({
+        read: true,
+        reply: true,
+        like: true,
+        readWindowDays: 7,
+      });
     });
   });
 
@@ -120,11 +133,52 @@ describe('X - comment capabilities', () => {
       expect(result.content).toBe('Thanks!');
     });
 
-    it('handles API error gracefully', async () => {
+    it('reports a lost response as an ambiguous reply outcome', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
+    });
+
+    it('rejects a definite 4xx error with its typed error', async () => {
+      const rejection = new BadBodyError('x', '{}', '{}', 'X rejected the reply', 403);
+      globalThis.fetch = vi.fn().mockRejectedValue(rejection);
+      await expect(
+        provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('rejects a rate-limit error with its typed error', async () => {
+      const rejection = new SocialRateLimitError('x', 429, 'X is rate-limiting requests');
+      globalThis.fetch = vi.fn().mockRejectedValue(rejection);
+      await expect(
+        provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('rejects a refresh-token error with its typed error', async () => {
+      const rejection = new RefreshTokenError('x', '{}', '{}', 'refresh required');
+      globalThis.fetch = vi.fn().mockRejectedValue(rejection);
+      await expect(
+        provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('treats a 5xx server error as ambiguous', async () => {
+      const rejection = new BadBodyError('x', '{}', '{}', 'Unknown Error', 502);
+      globalThis.fetch = vi.fn().mockRejectedValue(rejection);
+      const error = await provider
+        .replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+        .catch((err) => err);
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error.status).toBe(502);
+    });
+
+    it('treats a missing reply id as ambiguous', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ data: {} }));
+      await expect(
+        provider.replyToComment('user-123', 'at:as', 'post-123', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
     });
 
     it('sends POST to tweet endpoint with reply settings', async () => {

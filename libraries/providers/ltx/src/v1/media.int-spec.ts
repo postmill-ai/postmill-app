@@ -135,3 +135,44 @@ describe('ltx media adapter (op-routed submit-and-poll, namespaced job id)', () 
     await expect(adapter.generateVideo('x', {})).rejects.toThrow('API key is required');
   });
 });
+
+describe('ltx video orientation', () => {
+  it('keeps a stored landscape resolution for horizontal and swaps it for vertical', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'abc' }));
+    const adapter: any = ltxMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '16:9', input: { resolution: '2560x1440' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '9:16', input: { resolution: '2560x1440' },
+    });
+    expect(JSON.parse(recs[0].body).resolution).toBe('2560x1440');
+    expect(JSON.parse(recs[1].body).resolution).toBe('1440x2560');
+  });
+
+  it('uses the fixed frame size when no stored resolution is present', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'abc' }));
+    const adapter: any = ltxMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '16:9',
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '9:16',
+    });
+    expect(JSON.parse(recs[0].body).resolution).toBe('1920x1080');
+    expect(JSON.parse(recs[1].body).resolution).toBe('1080x1920');
+  });
+
+  it('falls back to the fixed frame size when the stored resolution is square', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'abc' }));
+    const adapter: any = ltxMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '16:9', input: { resolution: '960x960' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'ltx-key', model: 'ltx-2-3-pro', aspectRatio: '9:16', input: { resolution: '960x960' },
+    });
+    expect(JSON.parse(recs[0].body).resolution).toBe('1920x1080');
+    expect(JSON.parse(recs[1].body).resolution).toBe('1080x1920');
+  });
+});

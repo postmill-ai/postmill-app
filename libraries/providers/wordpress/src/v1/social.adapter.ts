@@ -7,7 +7,12 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import {
+  SocialAbstract,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+  isRefreshTokenError,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -17,6 +22,7 @@ import slugify from 'slugify';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -82,6 +88,17 @@ function parseWordPressCallback(token: string): { domain: string; username: stri
     password: body.password,
   };
 }
+
+function normalizeWordPressCommentId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) {
+    return value.trim();
+  }
+  return undefined;
+}
+
 export class WordpressProvider
   extends SocialAbstract
   implements SocialProvider
@@ -301,7 +318,9 @@ export class WordpressProvider
           username: c.author_name,
           picture: c.author_avatar_urls?.['96'],
         },
-        content: c.content?.rendered || '',
+        // WordPress comments arrive as rendered HTML; the plain-text inbox and
+        // post thread render them literally, so normalize to readable text.
+        content: htmlToText(c.content?.rendered, { preserveAnchorText: true }),
         createdAt: c.date,
         raw: c,
       }));
@@ -316,6 +335,98 @@ export class WordpressProvider
     }
   }
 
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration
+  ): Promise<SocialCommentDTO> {
+    const body = parseWordPressCallback(accessToken);
+    const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+
+    // WordPress distinguishes the post (`post`) from a parent comment
+    // (`parent`); a root comment sends only the post id.
+    const requestBody = JSON.stringify({
+      post: parseInt(postId, 10),
+      content: message,
+    });
+    const ambiguousOutcomeMessage =
+      'WordPress did not confirm whether the comment was posted. Check WordPress before retrying.';
+
+    let response: Response;
+    try {
+      response = await this.fetch(
+        `${body.domain}/wp-json/wp/v2/comments`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: requestBody,
+        },
+        this.identifier
+      );
+    } catch (err) {
+      // A definitive provider rejection stays intact. Transport failures after
+      // the POST was sent are ambiguous: WordPress may already have created
+      // the comment, so retrying automatically could publish a duplicate.
+      if (
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
+        isRefreshTokenError(err)
+      ) {
+        throw err;
+      }
+      if ((err as Error)?.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousOutcomeMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    let data: any;
+    try {
+      data = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    const commentId = normalizeWordPressCommentId(data?.id);
+    if (!commentId) {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    return {
+      platformCommentId: commentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,
@@ -324,45 +435,87 @@ export class WordpressProvider
     message: string,
     integration: Integration
   ): Promise<SocialCommentDTO> {
+    const body = parseWordPressCallback(accessToken);
+    const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+    const ambiguousOutcomeMessage =
+      'WordPress did not confirm whether the reply was posted. Check WordPress before retrying.';
+
+    let response: Response;
     try {
-      const body = parseWordPressCallback(accessToken);
-      const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
-
-      const response = await this.fetch(`${body.domain}/wp-json/wp/v2/comments`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
+      response = await this.fetch(
+        `${body.domain}/wp-json/wp/v2/comments`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            post: parseInt(postId, 10),
+            parent: parseInt(parentCommentId, 10),
+            content: message,
+          }),
         },
-        body: JSON.stringify({
-          post: parseInt(postId, 10),
-          parent: parseInt(parentCommentId, 10),
-          content: message,
-        }),
-      });
-      const data = await response.json() as any;
-
-      return {
-        platformCommentId: String(data.id),
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+        this.identifier
+      );
     } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      // Keep definite pre-write outcomes intact; convert 5xx, lost responses,
+      // and other post-send failures into the typed ambiguous outcome so the
+      // idempotency layer can retain the claim and replay the guidance.
+      if (
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
+        isRefreshTokenError(err)
+      ) {
+        throw err;
+      }
+      if ((err as Error)?.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousOutcomeMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
     }
+
+    let data: any;
+    try {
+      data = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    const commentId = normalizeWordPressCommentId(data?.id);
+    if (!commentId) {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousOutcomeMessage
+      );
+    }
+
+    return {
+      platformCommentId: commentId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async deletePost(

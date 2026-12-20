@@ -212,3 +212,36 @@ describe('StartDialog design-file import ownership', () => {
     expect(onDone).toHaveBeenCalledOnce();
   });
 });
+
+describe('StartDialog throttled design import', () => {
+  it('shows the localized rate-limit notice instead of the throttled framework body', async () => {
+    const fetchFn = vi.fn(async () =>
+      ({
+        ok: false,
+        status: 429,
+        json: async () => ({
+          statusCode: 429,
+          message: 'ThrottlerException: Too Many Requests',
+        }),
+      }) as unknown as Response,
+    );
+    renderDialog([], fetchFn);
+
+    pickFile();
+
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(toast).not.toHaveBeenCalledWith(
+      expect.stringContaining('ThrottlerException'),
+      expect.anything(),
+    );
+    expect(toast).toHaveBeenCalledWith(
+      'Too many requests. Please slow down and try again in a moment.',
+      'warning',
+    );
+    expect(fetchFn).toHaveBeenCalledWith(
+      '/media/designs/import',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+});

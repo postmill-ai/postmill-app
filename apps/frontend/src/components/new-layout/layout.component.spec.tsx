@@ -20,10 +20,12 @@ vi.mock('@postmill-ai/frontend/components/new-layout/jakarta-sans', () => ({
 }));
 
 const mockReplace = vi.fn();
+let mockPathname = '/dashboard';
+let mockBillingEnabled = false;
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(''),
-  usePathname: () => '/dashboard',
+  usePathname: () => mockPathname,
   useRouter: () => ({ replace: mockReplace }),
 }));
 
@@ -51,6 +53,7 @@ const stubbedUser = {
   email: 'test@example.com',
   picture: null,
   tier: { current: 'PRO' },
+  hasLivePlan: true,
   setupCompleted: true,
 };
 
@@ -90,7 +93,11 @@ vi.mock('swr', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
-  useVariables: () => ({ billingEnabled: false, isGeneral: true, sentryDsn: '' }),
+  useVariables: () => ({
+    billingEnabled: mockBillingEnabled,
+    isGeneral: true,
+    sentryDsn: '',
+  }),
 }));
 
 vi.mock('../layout/user.context', () => ({
@@ -231,7 +238,7 @@ vi.mock('../layout/pre-condition.component', () => ({
 }));
 
 vi.mock('../billing/first.billing.component', () => ({
-  FirstBillingComponent: () => null,
+  FirstBillingComponent: () => <div data-testid="first-billing-gate" />,
 }));
 
 let mockPermissions = {
@@ -250,10 +257,20 @@ vi.mock('../layout/use-permissions', () => ({
 }));
 
 import { LayoutComponent } from './layout.component';
+import {
+  readNoWorkspacePendingMedia,
+  readNoWorkspaceSavedMedia,
+  stashNoWorkspacePendingMedia,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 describe('LayoutComponent header', () => {
   beforeEach(() => {
     useRealSwr = false;
+    mockPathname = '/dashboard';
+    mockBillingEnabled = false;
+    stubbedUser.hasLivePlan = true;
+    stubbedUser.setupCompleted = true;
     mockReplace.mockClear();
     mockOpenModal.mockClear();
     mockCloseAll.mockClear();
@@ -268,6 +285,20 @@ describe('LayoutComponent header', () => {
       hasPermission: () => true,
       refresh: vi.fn(),
     };
+  });
+
+  it('retires a no-workspace media handoff once an active workspace renders', () => {
+    stashNoWorkspaceSavedMedia({ count: 2, names: ['a.png'] });
+    stashNoWorkspacePendingMedia(1);
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(readNoWorkspacePendingMedia()).toBeNull();
   });
 
   it('renders header icons without SettingsComponent gear', () => {
@@ -590,6 +621,10 @@ describe('LayoutComponent header', () => {
 describe('LayoutComponent throttling (C4)', () => {
   beforeEach(() => {
     useRealSwr = true;
+    mockPathname = '/dashboard';
+    mockBillingEnabled = false;
+    stubbedUser.hasLivePlan = true;
+    stubbedUser.setupCompleted = true;
     mockReplace.mockClear();
     mockPermissions = {
       isLoaded: true,
@@ -706,5 +741,104 @@ describe('LayoutComponent throttling (C4)', () => {
       expect(screen.getByText('Child Content')).toBeDefined();
     });
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('LayoutComponent first-purchase gate', () => {
+  beforeEach(() => {
+    useRealSwr = false;
+    mockPathname = '/dashboard';
+    mockBillingEnabled = true;
+    stubbedUser.hasLivePlan = true;
+    stubbedUser.setupCompleted = true;
+    mockReplace.mockClear();
+    mockPermissions = {
+      isLoaded: true,
+      isResolved: true,
+      role: 'owner',
+      isSuperAdmin: false,
+      isOwner: true,
+      isAdmin: true,
+      hasPermission: () => true,
+      refresh: vi.fn(),
+    };
+  });
+
+  it('shows the plan picker and no app shell for a workspace without a live plan', () => {
+    stubbedUser.hasLivePlan = false;
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.getByTestId('first-billing-gate')).toBeDefined();
+    expect(screen.queryByText('Child Content')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create new' })).toBeNull();
+  });
+
+  it('keeps a new owner on the gate instead of redirecting to setup', () => {
+    stubbedUser.hasLivePlan = false;
+    stubbedUser.setupCompleted = false;
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.getByTestId('first-billing-gate')).toBeDefined();
+    expect(mockReplace).not.toHaveBeenCalledWith('/setup');
+  });
+
+  it('renders the app shell when the workspace has a live plan', () => {
+    stubbedUser.hasLivePlan = true;
+    stubbedUser.setupCompleted = true;
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.queryByTestId('first-billing-gate')).toBeNull();
+    expect(screen.getByText('Child Content')).toBeDefined();
+  });
+
+  it('renders the app shell when billing is disabled regardless of plan state', () => {
+    mockBillingEnabled = false;
+    stubbedUser.hasLivePlan = false;
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.queryByTestId('first-billing-gate')).toBeNull();
+    expect(screen.getByText('Child Content')).toBeDefined();
+  });
+
+  it.each([
+    '/billing',
+    '/billing/lifetime',
+    '/settings/subscription',
+    '/user/me',
+    '/user/me/security',
+  ])('does not gate %s, even for a new owner before setup', (pathname) => {
+    mockPathname = pathname;
+    stubbedUser.hasLivePlan = false;
+    stubbedUser.setupCompleted = false;
+
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.queryByTestId('first-billing-gate')).toBeNull();
+    expect(screen.getByText('Child Content')).toBeDefined();
+    expect(mockReplace).not.toHaveBeenCalledWith('/setup');
   });
 });

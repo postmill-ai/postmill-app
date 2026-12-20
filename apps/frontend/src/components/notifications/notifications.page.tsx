@@ -116,7 +116,7 @@ export const NotificationsPage: FC = () => {
           <p className="text-[13px] text-newTableText">
             {t(
               'notifications_page_description',
-              'Every notification for this workspace — read, dismiss, or manage delivery preferences.'
+              'Your notifications for this workspace — read, dismiss, or manage delivery preferences.'
             )}
           </p>
         </div>

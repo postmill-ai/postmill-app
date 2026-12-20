@@ -2,12 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { FarcasterProvider } from './social.adapter';
 
-const getOrgCredentialMock = vi.fn(() => 'neynar-api-key-123');
-vi.mock('@postmill-ai/provider-kernel', async (importActual) => ({
-  ...(await importActual<typeof import('@postmill-ai/provider-kernel')>()),
-  getOrgCredential: (...args: unknown[]) => getOrgCredentialMock(...args),
-}));
-
 const searchChannelsMock = vi.fn(async () => ({
   channels: [{ name: 'postmill', id: 'postmill' }],
 }));
@@ -114,23 +108,23 @@ describe('FarcasterProvider.authenticate (S-19)', () => {
 });
 
 describe('FarcasterProvider.subreddits (channel search)', () => {
-  it('authenticates with the Neynar API key from org credentials, not the org id', async () => {
+  it('authenticates with the Neynar API key from the channel-bound config, not the signer token or org id', async () => {
     const provider = new FarcasterProvider();
     const result = await provider.subreddits(
       'signer-uuid',
       { word: 'post' },
       'internal-1',
-      { organizationId: 'org-uuid-9' } as any
+      { organizationId: 'org-uuid-9' } as any,
+      {
+        client_id: 'neynar-client-id',
+        client_secret: 'neynar-api-key-123',
+        instanceUrl: '',
+      }
     );
 
     // The integration token is the user's signer UUID and the org id is a
-    // UUID — neither is the Neynar key. The key comes from the org credential
-    // cache (gap-filled from NEYNAR_SECRET_KEY for the env platform app).
-    expect(getOrgCredentialMock).toHaveBeenCalledWith(
-      'org-uuid-9',
-      'wrapcast',
-      'clientSecret'
-    );
+    // UUID — neither is the Neynar key. The key is resolved from the channel's
+    // bound OrgProviderConfiguration (env platform app when unbound).
     expect(neynarConstructorSpy).toHaveBeenCalledWith({
       apiKey: 'neynar-api-key-123',
     });

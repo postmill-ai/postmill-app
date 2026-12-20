@@ -35,6 +35,17 @@ const BASE = 'https://dashscope-intl.aliyuncs.com/api/v1';
 // resolution, duration, n, seed, prompt_extend, watermark…) ride into `parameters`.
 const INPUT_KEYS = new Set(['negative_prompt', 'img_url', 'audio_url']);
 
+// Image-to-video models derive the frame from `img_url`/`sourceUrl` and declare
+// `resolution`, not `size`; only text-to-video accepts the orientation size.
+const IMAGE_TO_VIDEO_MODEL = /(?:^|[-_/])i2v(?:$|[-_/])/i;
+function isImageToVideoModel(
+  model: string,
+  input?: MediaGenerateOptions['input'],
+  sourceUrl?: string,
+): boolean {
+  return IMAGE_TO_VIDEO_MODEL.test(model) || Boolean(input?.img_url || sourceUrl);
+}
+
 // 2.1 — a 429/5xx on a status poll is transient: THROW so the lifecycle retries the render
 // rather than permanently failing a job whose generation may still be fine.
 
@@ -127,6 +138,13 @@ export class WanAdapter implements MediaProviderAdapter {
     throw new Error('Wan image generation timed out');
   }
 
+  // Only text-to-video accepts an orientation; image-to-video is fixed by its
+  // source frame (and declares `resolution`, not `size`).
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const model = options?.model || 'wan2.2-t2v-plus';
+    return !isImageToVideoModel(model, options?.input, options?.sourceUrl);
+  }
+
   // Wan2.x text-to-video and image-to-video share one endpoint — the model id and the presence of
   // `input.img_url` (resolved server-side from the studio media picker) select the mode. No webhook →
   // completion comes from pollJob via the poll cron.
@@ -136,7 +154,32 @@ export class WanAdapter implements MediaProviderAdapter {
     // a source-driven call is never submitted to a text-to-video model.
     const source = resolveSourceUrl(options, ['img_url']);
     const model = options?.model || (source ? 'wan2.2-i2v-plus' : 'wan2.2-t2v-plus');
-    const input = source ? { ...options?.input, img_url: source } : options?.input || {};
+    const input: Record<string, MediaInputValue> = source ? { ...options?.input, img_url: source } : { ...(options?.input || {}) };
+    // DashScope takes explicit `size` dimensions. Keep a non-square stored size
+    // that already matches the caller's orientation, swap width/height otherwise;
+    // a missing, invalid, or square stored size falls back to the fixed oriented
+    // frame. Image-to-video must keep the source frame.
+    if (
+      !isImageToVideoModel(model, input, options?.sourceUrl) &&
+      (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9')
+    ) {
+      const vertical = options.aspectRatio === '9:16';
+      const stored =
+        typeof input.size === 'string'
+          ? input.size.match(/^(\d+)\s*([*x])\s*(\d+)$/i)
+          : null;
+      const width = stored ? Number(stored[1]) : 0;
+      const height = stored ? Number(stored[3]) : 0;
+      if (width > 0 && height > 0 && width !== height) {
+        const matches = vertical ? height > width : width > height;
+        const separator = stored?.[2] || '*';
+        input.size = matches
+          ? `${width}${separator}${height}`
+          : `${height}${separator}${width}`;
+      } else {
+        input.size = vertical ? '720*1280' : '1280*720';
+      }
+    }
     const res = await this._fetch(`${BASE}/services/aigc/video-generation/video-synthesis`, {
       method: 'POST',
       headers: this._headers(options, true),

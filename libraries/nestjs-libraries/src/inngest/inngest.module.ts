@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '@postmill-ai/nestjs-libraries/database/prisma/database.module';
+import { UploadModule } from '@postmill-ai/nestjs-libraries/upload/upload.module';
 import { PostActivity } from './activities/post.activity';
 import { AnalyticsActivity } from './activities/analytics.activity';
 import { CommentsActivity } from './activities/comments.activity';
@@ -17,7 +18,7 @@ import { InngestService } from './inngest.service';
 import { InngestRunService } from './inngest-run.service';
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, UploadModule],
   providers: [
     PostActivity,
     AnalyticsActivity,

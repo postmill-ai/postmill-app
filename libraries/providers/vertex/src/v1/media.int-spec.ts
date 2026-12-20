@@ -162,3 +162,18 @@ describe('vertex media adapter (Imagen image + Veo long-running video)', () => {
     await expect(adapter.generateAvatar('x', { credentials: CREDS })).rejects.toThrow();
   });
 });
+
+describe('vertex video orientation', () => {
+  it('maps the requested orientation to parameters.aspectRatio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ name: 'op-1' }));
+    const adapter: any = vertexMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      credentials: CREDS, model: 'veo-2.0-generate-001', aspectRatio: '9:16', input: { aspectRatio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      credentials: CREDS, model: 'veo-2.0-generate-001', aspectRatio: '16:9', input: { aspectRatio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).parameters.aspectRatio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).parameters.aspectRatio).toBe('16:9');
+  });
+});

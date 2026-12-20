@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from './tool.helpers';
+import { parseOrg, requireToolPermission } from './tool.helpers';
 
 @Injectable()
 export class AnalyticsPostTool implements AgentToolInterface {
@@ -63,7 +63,7 @@ export class AnalyticsPostTool implements AgentToolInterface {
         ),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
+        requireToolPermission(context as any, 'analyticsPost', inputData);
         const org = parseOrg(context as any);
 
         try {

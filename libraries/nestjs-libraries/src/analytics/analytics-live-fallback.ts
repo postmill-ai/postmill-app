@@ -88,20 +88,36 @@ export class AnalyticsLiveFallbackService {
     org: Organization,
     integrationIds: string[],
     from: Date,
-    to: Date
+    to: Date,
+    dbIntegrations?: { id: string; providerIdentifier: string; providerVersion?: string | null }[]
   ) {
     const providerData: Record<string, any[]> = {};
     const failedIntegrationIds = new Set<string>();
+    const integrationById = new Map(
+      (dbIntegrations ?? []).map((integration) => [integration.id, integration])
+    );
 
     // Bounded concurrency (5): this is the live-provider fan-out that caused a past prod
     // CPU/mem incident — an unbounded Promise.all here would re-create it. Each worker
     // writes a distinct integrationId key, so the shared record has no write race.
     await mapWithConcurrency(integrationIds, 5, async (integrationId) => {
       try {
+        const requestedDays = Math.max(
+          0,
+          dayjs(to).diff(dayjs(from), 'day')
+        );
+        const dbIntegration = integrationById.get(integrationId);
+        const maxWindowDays = dbIntegration
+          ? this.analyticsMaxWindowDays(dbIntegration)
+          : undefined;
+        const days =
+          maxWindowDays && requestedDays > maxWindowDays
+            ? maxWindowDays
+            : requestedDays;
         const data = await this.integrationService.checkAnalytics(
           org,
           integrationId,
-          dayjs(to).diff(dayjs(from), 'day').toString()
+          days.toString()
         );
         if (!Array.isArray(data)) {
           throw new Error('Invalid analytics response');
@@ -118,12 +134,28 @@ export class AnalyticsLiveFallbackService {
     };
   }
 
+  private analyticsMaxWindowDays(integration: {
+    providerIdentifier: string;
+    providerVersion?: string | null;
+  }): number | undefined {
+    try {
+      const provider = this.integrationManager.getSocialIntegrationUnchecked(
+        integration.providerIdentifier,
+        integration.providerVersion ?? undefined
+      );
+      return provider?.analyticsMaxWindowDays;
+    } catch {
+      return undefined;
+    }
+  }
+
   convertLiveToSnapshots(
     providerData: Record<string, any[]>,
     orgId: string,
     integrationMap: Record<string, string>,
     from: Date,
-    to: Date
+    to: Date,
+    utcDayWindow = false
   ) {
     const rows: {
       organizationId: string;
@@ -132,6 +164,14 @@ export class AnalyticsLiveFallbackService {
       value: number;
       date: Date;
     }[] = [];
+
+    // Provider datapoints are date-only strings, stamped as UTC midnight below.
+    // Overview callers pass *local* start/end of the display days, so compare
+    // calendar days in the host zone by default; callers whose windows are UTC
+    // days (post detail, channel refresh) opt into UTC day strings.
+    const dayOf = utcDayWindow ? dayjs.utc : dayjs;
+    const fromDay = dayOf(from).format('YYYY-MM-DD');
+    const toDay = dayOf(to).format('YYYY-MM-DD');
 
     for (const [integrationId, data] of Object.entries(providerData)) {
       if (!data) continue;
@@ -149,12 +189,13 @@ export class AnalyticsLiveFallbackService {
           item.label.toLowerCase().replace(/\s+/g, '_');
 
         for (const dp of item.data || []) {
-          // R4.1(b): normalize to midnight so a refresh persists on the same
+          // R4.1(b): normalize to UTC midnight so a refresh persists on the same
           // (integrationId, metric, date) key the daily sweep uses — otherwise a
           // raw timestamp adds a second same-day row buildFilledDayMap
           // double-counts forever.
-          const dpDate = dayjs(dp.date).startOf('day').toDate();
-          if (dpDate >= from && dpDate <= to) {
+          const dpDate = dayjs.utc(dp.date).startOf('day').toDate();
+          const dpDay = dayjs.utc(dp.date).format('YYYY-MM-DD');
+          if (dpDay >= fromDay && dpDay <= toDay) {
             rows.push({
               organizationId: orgId,
               integrationId,
@@ -189,7 +230,8 @@ export class AnalyticsLiveFallbackService {
         org,
         fallbackIntegrationIds,
         fromDate,
-        toDate
+        toDate,
+        dbIntegrations
       );
       const integrationMap = Object.fromEntries(
         dbIntegrations.map((i) => [i.id, i.providerIdentifier])
@@ -201,7 +243,7 @@ export class AnalyticsLiveFallbackService {
 
       const merged = new Map<string, SnapshotLike>();
       const keyOf = (row: SnapshotLike) =>
-        `${row.integrationId}:${row.metric}:${dayjs(row.date).startOf('day').toISOString()}`;
+        `${row.integrationId}:${row.metric}:${dayjs.utc(row.date).startOf('day').toISOString()}`;
       for (const row of snapshots) {
         merged.set(keyOf(row), row);
       }

@@ -6,8 +6,12 @@ const mockRepo = {
   getOrgsByUserId: vi.fn(),
   getOwnerRoleIds: vi.fn(),
   deleteTeamMember: vi.fn(),
+  leaveOrganization: vi.fn(),
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
+  assertInviteUsable: vi.fn(),
+  reEnableNonOwnerUsers: vi.fn(),
+  reEnableTeamMember: vi.fn(),
 };
 
 const mockOrgAiSettingsService = {
@@ -40,6 +44,7 @@ import { OrganizationService } from './organization.service';
 
 const ownerActor = { id: 'u-owner', isSuperAdmin: false } as any;
 const adminActor = { id: 'u-admin', isSuperAdmin: false } as any;
+const superAdminActor = { id: 'u-sa', isSuperAdmin: true } as any;
 
 // The org attached to the request carries the caller's membership row.
 const orgAs = (roleId: string) =>
@@ -56,6 +61,21 @@ describe('OrganizationService', () => {
       mockOrgAiSettingsService as any,
       mockRolesService as any
     );
+  });
+
+  describe('assertInviteUsable', () => {
+    it('delegates the read-only invite check to the repository', async () => {
+      const invite = {
+        orgId: 'org-1',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-editor',
+      };
+      mockRepo.assertInviteUsable.mockResolvedValue(undefined);
+
+      await expect(service.assertInviteUsable(invite)).resolves.toBeUndefined();
+      expect(mockRepo.assertInviteUsable).toHaveBeenCalledWith(invite);
+    });
   });
 
   describe('completeSetup', () => {
@@ -278,6 +298,17 @@ describe('OrganizationService', () => {
       mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
     });
 
+    it('rejects removing your own membership even as the owner', async () => {
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-owner', 'u-owner')
+      ).rejects.toMatchObject({
+        message: 'You cannot remove your own membership',
+        status: 403,
+      });
+      expect(mockRepo.getOrgsByUserId).not.toHaveBeenCalled();
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
+
     it('rejects deleting the sole owner', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
@@ -285,7 +316,7 @@ describe('OrganizationService', () => {
       mockRolesService.countOwners.mockResolvedValue(1);
 
       await expect(
-        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
       ).rejects.toThrow('Cannot remove the last owner');
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
@@ -310,7 +341,7 @@ describe('OrganizationService', () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([]);
 
       await expect(
-        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
       ).rejects.toMatchObject({ status: 404 });
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
@@ -322,7 +353,7 @@ describe('OrganizationService', () => {
       mockRolesService.countOwners.mockResolvedValue(2);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
@@ -333,10 +364,79 @@ describe('OrganizationService', () => {
       ]);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRolesService.countOwners).not.toHaveBeenCalled();
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
+    });
+  });
+
+  describe('leaveOrganization', () => {
+    beforeEach(() => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+    });
+
+    it('lets a regular member leave and selects the next active org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: false }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      const result = await service.leaveOrganization(orgAs('role-member'), adminActor);
+
+      expect(mockRolesService.countOwners).not.toHaveBeenCalled();
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-admin');
+      expect(result).toEqual({ nextOrgId: 'org-2' });
+    });
+
+    it('returns no next org when the member has no other active organization', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: true }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).resolves.toEqual({ nextOrgId: null });
+    });
+
+    it('refuses the last enabled owner without touching the membership', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).rejects.toMatchObject({
+        message: 'Cannot leave as the last owner',
+        status: 403,
+      });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner leave when another enabled owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).resolves.toEqual({ nextOrgId: null });
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-owner');
+    });
+
+    it('404s when the caller is not a member of the selected org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
     });
   });
 
@@ -384,6 +484,50 @@ describe('OrganizationService', () => {
       expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
     });
 
+    it('403s when a non-owner admin demotes another owner through an explicit roleId', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.changeTeamMemberRole(orgAs('role-admin'), adminActor, 'u-target', 'USER', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith(
+        'org-1',
+        'u-target',
+        'USER',
+        'role-admin'
+      );
+    });
+
+    it('lets a non-owner superadmin demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-admin'), superAdminActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith('org-1', 'u-target', 'USER', 'role-admin');
+    });
+
     it('keeps the level guard on the pure legacy role-string path', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
@@ -414,6 +558,75 @@ describe('OrganizationService', () => {
         'USER',
         undefined
       );
+    });
+  });
+
+  describe('reEnableNonOwnerUsers', () => {
+    it('delegates the seat-limit reconciliation to the repository', async () => {
+      mockRepo.reEnableNonOwnerUsers.mockResolvedValue({ count: 7 });
+
+      await expect(service.reEnableNonOwnerUsers('org-1', 10)).resolves.toEqual({
+        count: 7,
+      });
+      expect(mockRepo.reEnableNonOwnerUsers).toHaveBeenCalledWith('org-1', 10);
+    });
+  });
+
+  describe('reEnableTeamMember', () => {
+    beforeEach(() => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+    });
+
+    it('re-enables a disabled member for an owner actor', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member' }] },
+      ]);
+      mockRepo.reEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-owner'), ownerActor, 'u-target')
+      ).resolves.toEqual({ id: 'uo-1' });
+      expect(mockRepo.reEnableTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
+    });
+
+    it('404s when the target is not a member of the organization', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-other', users: [{ roleId: 'role-member' }] },
+      ]);
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-owner'), ownerActor, 'u-target')
+      ).rejects.toMatchObject({
+        status: 404,
+        message: 'User is not part of this organization',
+      });
+      expect(mockRepo.reEnableTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('rejects an admin trying to re-enable an owner', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-admin'), adminActor, 'u-target')
+      ).rejects.toMatchObject({
+        status: 403,
+        message: 'You do not have permission to re-enable this user',
+      });
+      expect(mockRepo.reEnableTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin re-enable a non-owner member', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member' }] },
+      ]);
+      mockRepo.reEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-admin'), adminActor, 'u-target')
+      ).resolves.toEqual({ id: 'uo-1' });
+      expect(mockRepo.reEnableTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
   });
 });

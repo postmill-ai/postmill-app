@@ -20,6 +20,7 @@ import {
 } from '@postmill-ai/frontend/components/auth/login';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
 import i18next from 'i18next';
 import useCookie from 'react-use-cookie';
 import {
@@ -30,6 +31,8 @@ import {
   SsoStatus,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 // Provider-side OAuth denial codes that mean the user backed out of consent —
 // not an application failure, so they get a cancellation message instead of
 // the raw provider code.
@@ -69,18 +72,32 @@ type Inputs = {
   providerToken: string;
   provider: string;
 };
-export function Register() {
+export function Register({ initialError }: { initialError?: string } = {}) {
   const getQuery = useSearchParams();
   const fetch = useFetch();
   const t = useT();
-  const [provider] = useState(getQuery?.get('provider')?.toUpperCase());
-  const [code, setCode] = useState(getQuery?.get('code') || '');
-  // OAuth state echoed by the provider (X binds its PKCE verifier to it).
+  // OAuth state echoed by the provider (X binds its PKCE verifier to it;
+  // GitHub and generic OIDC tag it with the login provider).
   const [state] = useState(getQuery?.get('state') || '');
+  const [provider] = useState(
+    () =>
+      getQuery?.get('provider')?.toUpperCase() ||
+      // GitHub / generic OIDC callbacks tag their state with the provider that
+      // started the login. The proxy normally forwards it as ?provider=, but
+      // fall back to the tag so a direct /auth callback never exchanges
+      // against LOCAL by accident.
+      oauthProviderFromState(state) ||
+      undefined
+  );
+  const [code, setCode] = useState(getQuery?.get('code') || '');
   // A provider that denied/cancelled consent returns error (+ optional
   // error_description) and no code. Read it here so the callback never falls
-  // through to the spinner or the local signup form.
-  const [callbackError] = useState(getQuery?.get('error') || '');
+  // through to the spinner or the local signup form. The native form fallback
+  // reuses `error` for a fixed local error code; leave those to RegisterAfter.
+  const queryError = getQuery?.get('error') || '';
+  const [callbackError] = useState(
+    nativeAuthErrorMessage(queryError) ? '' : queryError,
+  );
   // A denial has no code to exchange, and a provider callback with neither a
   // code nor an error is broken — both must finish on an outcome instead of
   // spinning forever. Compute the message once, without touching browser-only
@@ -118,6 +135,10 @@ export function Register() {
   const [error, setError] = useState<{ message: string; popup: boolean } | null>(
     callbackFailure ? { ...callbackFailure, popup: false } : null
   );
+  // A successful sign-in whose invite could not be joined (already used, or a
+  // STARTER workspace). The response carries no `reload` header then, so this
+  // full-page callback shows the same notice the login page does.
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const load = useCallback(() => {
     // Decide once whether this callback runs inside the sign-in popup — the
     // `reload` / `onboarding` response headers are then handed to the opener
@@ -139,13 +160,33 @@ export function Register() {
         }
         return response.json();
       })
-      .then(({ token, emailRequired }: { token: string; emailRequired?: boolean }) => {
-        if (token) {
-          setCode(token);
-          setEmailRequired(!!emailRequired);
-          setShow(true);
+      .then(
+        ({
+          token,
+          emailRequired,
+          inviteError,
+        }: {
+          token?: string;
+          emailRequired?: boolean;
+          inviteError?: string;
+        }) => {
+          if (inviteError) {
+            setInviteError(inviteError);
+            if (popup) {
+              // Hand the reason to the opener; the login page shows the
+              // notice (with its returnUrl-aware dashboard link). The inline
+              // notice above is the fallback when close() is ignored.
+              completeSsoPopup({ action: 'reload', inviteError });
+            }
+            return;
+          }
+          if (token) {
+            setCode(token);
+            setEmailRequired(!!emailRequired);
+            setShow(true);
+          }
         }
-      })
+      )
       .catch((e: unknown) => {
         // A fetch aborted because the popup is already closing (success
         // signalled by afterRequest) is not a failure to report.
@@ -183,7 +224,7 @@ export function Register() {
     }
   }, [provider, code, callbackFailure, load]);
   if (!code && !provider && !callbackError) {
-    return <RegisterAfter token="" provider="LOCAL" />;
+    return <RegisterAfter token="" provider="LOCAL" initialError={initialError} />;
   }
   if (error) {
     return (
@@ -205,6 +246,15 @@ export function Register() {
       </div>
     );
   }
+  if (inviteError) {
+    // Signed in, but the invite was refused — explain it and let the user
+    // continue into their own workspace.
+    return (
+      <div className="flex flex-col gap-[16px] flex-1">
+        <InviteNotice inviteError={inviteError} />
+      </div>
+    );
+  }
   if (!show) {
     return <LoadingComponent />;
   }
@@ -213,6 +263,7 @@ export function Register() {
       token={code}
       provider={provider?.toUpperCase() || 'LOCAL'}
       emailRequired={emailRequired}
+      initialError={initialError}
     />
   );
 }
@@ -220,15 +271,18 @@ export function RegisterAfter({
   token,
   provider,
   emailRequired = false,
+  initialError,
 }: {
   token: string;
   provider: string;
   // True when the OAuth provider returned no email (see AuthService.checkExists)
   // — the email input then stays visible in the provider registration form.
   emailRequired?: boolean;
+  initialError?: string;
 }) {
   const t = useT();
   const { data: providersData, error: providersError } = useAuthProviders();
+  const nativeError = nativeAuthErrorMessage(initialError);
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
   // label and "OR" divider render only when at least one button will.
   const visibleProviders = (providersData?.providers ?? []).filter(
@@ -301,6 +355,7 @@ export function RegisterAfter({
             })}
           </div>
           <SsoStatusLine status={ssoStatus} />
+          <InviteNotice inviteError={ssoStatus.inviteError} />
         </SsoStatusContext.Provider>
       );
     }
@@ -322,6 +377,7 @@ export function RegisterAfter({
       <form
         className="flex-1 flex"
         method="post"
+        action="/auth/native/register"
         onSubmit={form.handleSubmit(onSubmit)}
       >
         <div className="flex flex-col flex-1">
@@ -330,6 +386,14 @@ export function RegisterAfter({
               {t('sign_up', 'Sign Up')}
             </h1>
           </div>
+          {nativeError && (
+            <div
+              role="alert"
+              className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
+            >
+              {t(nativeError.key, nativeError.fallback)}
+            </div>
+          )}
           {!isAfterProvider && visibleProviders.length > 0 && (
             <div className="text-[14px] mt-[32px] mb-[12px]">
               {t('continue_with', 'Continue With')}

@@ -142,4 +142,59 @@ describe('runPdesignExport', () => {
       })
     ).resolves.toEqual({ status: 'failed', message: 'Design not found' });
   });
+
+  it('replaces a throttled export start body with the rate-limit notice', async () => {
+    const store = loadSavedDesign();
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+          429
+        )
+      );
+
+    const result = await runPdesignExport({
+      store,
+      fetchFn,
+      download: vi.fn(),
+      failedMessage: 'Export failed',
+      timeoutMessage: 'Timed out',
+      wait: async () => {},
+    });
+
+    expect(result.status).toBe('failed');
+    if (result.status !== 'failed') return;
+    expect(result.message).not.toContain('ThrottlerException');
+    expect(result.message).toMatch(/too many requests/i);
+  });
+
+  it('replaces a throttled export poll body with the rate-limit notice', async () => {
+    const store = loadSavedDesign();
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ id: 'job-1' }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+          429
+        )
+      );
+    const download = vi.fn();
+
+    const result = await runPdesignExport({
+      store,
+      fetchFn,
+      download,
+      failedMessage: 'Export failed',
+      timeoutMessage: 'Timed out',
+      wait: async () => {},
+    });
+
+    expect(result.status).toBe('failed');
+    if (result.status !== 'failed') return;
+    expect(result.message).not.toContain('ThrottlerException');
+    expect(result.message).toMatch(/too many requests/i);
+    expect(download).not.toHaveBeenCalled();
+  });
 });

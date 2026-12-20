@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { AttentionItemDto, AttentionResponseDto } from '@postmill-ai/nestjs-libraries/dtos/dashboard/attention.dto';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { createFetchError } from '../dashboard.utils';
@@ -12,6 +13,12 @@ export type { AttentionItemDto, AttentionResponseDto };
 export const useAttention = () => {
   const fetch = useFetch();
   const t = useT();
+  const timezone = useSyncExternalStore(
+    () => () => {},
+    getTimezone,
+    () => 'UTC'
+  );
+  const url = `/dashboard/attention?timezone=${encodeURIComponent(timezone)}`;
   const load = useCallback(
     async (url: string): Promise<AttentionResponseDto> => {
       const res = await fetch(url);
@@ -24,7 +31,7 @@ export const useAttention = () => {
   );
 
   const { data, error, isLoading, mutate } = useSWR<AttentionResponseDto>(
-    '/dashboard/attention',
+    url,
     load,
     {
       revalidateOnFocus: false,

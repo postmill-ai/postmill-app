@@ -65,10 +65,6 @@ function buildService(overrides: Record<string, unknown> = {}) {
     countByOrg: vi.fn().mockResolvedValue(0),
     ...((overrides.watchlistRepository as any) || {}),
   };
-  const fileRepository = {
-    getStorageBytes: vi.fn().mockResolvedValue(0),
-    ...((overrides.fileRepository as any) || {}),
-  };
   const storageService = {
     getMountedConfigs: vi.fn().mockResolvedValue([]),
     ...((overrides.storageService as any) || {}),
@@ -87,7 +83,6 @@ function buildService(overrides: Record<string, unknown> = {}) {
     organizationService as any,
     brandsRepository as any,
     watchlistRepository as any,
-    fileRepository as any,
     storageService as any,
     aiSettingsRepository as any
   );
@@ -101,7 +96,6 @@ function buildService(overrides: Record<string, unknown> = {}) {
     organizationService,
     brandsRepository,
     watchlistRepository,
-    fileRepository,
     storageService,
     aiSettingsRepository,
   };
@@ -351,6 +345,66 @@ describe('PermissionsService — subscription matrix', () => {
       });
       expect(await can(service, Sections.TEAM_MEMBERS)).toBe(true);
     });
+
+    it.each([
+      { position: 'at', extraSeats: 0 },
+      { position: 'above', extraSeats: 2 },
+    ])(
+      'blocks only seat additions $position the cap',
+      async ({ extraSeats }) => {
+        const { service, subscriptionService, organizationService } =
+          buildService();
+        subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+          subscriptionFixture('PRO')
+        );
+        organizationService.getTeam.mockResolvedValue({
+          users: Array.from(
+            { length: pricing.PRO.team_members + extraSeats },
+            () => ({})
+          ),
+        });
+
+        expect(
+          await can(service, Sections.TEAM_MEMBERS, AuthorizationActions.Create)
+        ).toBe(false);
+        for (const action of [
+          AuthorizationActions.Read,
+          AuthorizationActions.Update,
+          AuthorizationActions.Delete,
+        ]) {
+          expect(
+            await can(service, Sections.TEAM_MEMBERS, action),
+            `${action} should remain available at the seat cap`
+          ).toBe(true);
+        }
+      }
+    );
+  });
+
+  describe('seat count is loaded only for a seat addition', () => {
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    });
+
+    it.each([
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Read],
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Update],
+      [Sections.TEAM_MEMBERS, AuthorizationActions.Delete],
+      [Sections.POSTS_PER_MONTH, AuthorizationActions.Create],
+    ] as Array<[Sections, AuthorizationActions]>)(
+      'does not load the team for %s %s',
+      async (section, action) => {
+        const { service, subscriptionService, organizationService } =
+          buildService();
+        subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+          subscriptionFixture('PRO')
+        );
+
+        await can(service, section, action);
+
+        expect(organizationService.getTeam).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('WEBHOOKS', () => {
@@ -737,68 +791,36 @@ describe('PermissionsService — subscription matrix', () => {
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
     });
 
-    it.each([
-      { tier: 'STARTER', cap: 1 },
-      { tier: 'PRO', cap: 5 },
-      { tier: 'TEAM', cap: 20 },
-      { tier: 'AGENCY', cap: 100 },
-    ] as const)('$tier cap ${cap}GB blocks over the limit', async ({ tier, cap }) => {
-      const { service, subscriptionService, fileRepository } = buildService();
-      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
-        subscriptionFixture(tier, { extraStorageGb: 0 })
-      );
+    // The guard is a plan-capability gate only. The hosted byte cap is
+    // destination-aware (platform/root writes only) and is enforced in
+    // StorageService.assertWithinQuota — see storage-quota.spec.ts. Keeping the
+    // byte comparison out of the guard is what stops a mounted BYO bucket from
+    // waiving the cap for a platform write before the folder is even parsed.
+    it.each(['STARTER', 'PRO', 'TEAM', 'AGENCY'] as const)(
+      'grants STORAGE as a plan capability on $tier',
+      async (tier) => {
+        const { service, subscriptionService } = buildService();
+        subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+          subscriptionFixture(tier, { extraStorageGb: 0 })
+        );
 
-      const gb = 1024 * 1024 * 1024;
-      fileRepository.getStorageBytes.mockResolvedValue(cap * gb - 1);
-      expect(await can(service, Sections.STORAGE)).toBe(true);
+        expect(await can(service, Sections.STORAGE)).toBe(true);
+      }
+    );
 
-      fileRepository.getStorageBytes.mockResolvedValue(cap * gb);
-      expect(await can(service, Sections.STORAGE)).toBe(false);
-    });
-
-    it('waives the cap for a BYO-entitled tier when a non-LOCAL provider is mounted', async () => {
+    it('does not depend on whether a BYO provider is mounted', async () => {
       const { service, subscriptionService, storageService } = buildService();
       subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
-        subscriptionFixture('TEAM')
+        subscriptionFixture('STARTER')
       );
+
+      storageService.getMountedConfigs.mockResolvedValue([]);
+      expect(await can(service, Sections.STORAGE)).toBe(true);
+
       storageService.getMountedConfigs.mockResolvedValue([
         { type: StorageProviderType.S3 },
       ]);
-
       expect(await can(service, Sections.STORAGE)).toBe(true);
-    });
-
-    it('meters a non-entitled tier even when a non-LOCAL provider is mounted (F2)', async () => {
-      const { service, subscriptionService, storageService, fileRepository } =
-        buildService();
-      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
-        subscriptionFixture('STARTER', { extraStorageGb: 0 })
-      );
-      storageService.getMountedConfigs.mockResolvedValue([
-        { type: StorageProviderType.S3 },
-      ]);
-
-      // STARTER cap is 1GB — the mount no longer waives the meter.
-      const gb = 1024 * 1024 * 1024;
-      fileRepository.getStorageBytes.mockResolvedValue(gb - 1);
-      expect(await can(service, Sections.STORAGE)).toBe(true);
-
-      fileRepository.getStorageBytes.mockResolvedValue(gb);
-      expect(await can(service, Sections.STORAGE)).toBe(false);
-    });
-
-    it('adds extraStorageGb to the cap', async () => {
-      const { service, subscriptionService, fileRepository } = buildService();
-      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
-        subscriptionFixture('STARTER', { extraStorageGb: 5 })
-      );
-
-      const gb = 1024 * 1024 * 1024;
-      fileRepository.getStorageBytes.mockResolvedValue(5 * gb + 1 * gb - 1);
-      expect(await can(service, Sections.STORAGE)).toBe(true);
-
-      fileRepository.getStorageBytes.mockResolvedValue(5 * gb + 1 * gb);
-      expect(await can(service, Sections.STORAGE)).toBe(false);
     });
   });
 
@@ -853,6 +875,36 @@ describe('PermissionsService — subscription matrix', () => {
       expect(subscription).not.toBeNull();
       expect(options.team_members).toBe(pricing.TEAM.team_members);
       expect(options.byo_storage).toBe(pricing.TEAM.byo_storage);
+    });
+
+    it('treats a period-end cancellation more than a day past cancelAt as lapsed', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).toBeNull();
+      expect(options.channel).toBe(pricing.STARTER.channel);
+      expect(options.team_members).toBe(pricing.STARTER.team_members);
+    });
+
+    it('keeps the paid tier while a scheduled cancellation is still current', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() + 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).not.toBeNull();
+      expect(options.channel).toBe(-10);
+      expect(options.team_members).toBe(pricing.TEAM.team_members);
     });
   });
 });

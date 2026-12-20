@@ -16,7 +16,8 @@ type FillFields = {
 
 export const FillSection: FC<{
   element: FillFields;
-  set: (patch: Partial<FillFields>, commit?: boolean) => void;
+  /** Return `false` when the write was rejected (e.g. a frozen format). */
+  set: (patch: Partial<FillFields>, commit?: boolean) => boolean | void;
   onCommit?: () => void;
   onDraw?: () => void;
   label?: string;

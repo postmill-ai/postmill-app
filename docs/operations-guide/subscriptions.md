@@ -103,13 +103,18 @@ catalog on first use (`Postmill PRO MONTHLY`, `… TRIAL`, …), so nothing need
 Setup: [developer.paypal.com](https://developer.paypal.com) → **Apps & Credentials** → create a
 REST app (a sandbox app for testing, a live app for production) → copy the client id and secret →
 **Webhooks** → add `https://<your-domain>/payments/webhooks/paypal` subscribed to
-`BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED` → copy the **Webhook ID**. For sandbox
+`BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`
+and `CUSTOMER.DISPUTE.CREATED` → copy the **Webhook ID**. For sandbox
 testing create a business and a personal sandbox account under **Sandbox → Accounts** and set
 `PAYPAL_ENV=sandbox`.
 
 What differs from Stripe: refund amounts are not reported per transaction by PayPal's subscription API, so the invoice list marks refunded transactions without an amount. PayPal has no customer portal (the buyer manages the agreement at
-paypal.com), no proration preview (PayPal prorates plan revisions itself), no coupons, and no
-add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
+paypal.com), no proration preview (PayPal does not prorate plan revisions; an approved revision
+takes effect at the next billing cycle, and Postmill keeps the paid tier and billing period until
+that renewal payment succeeds, then applies the approved tier and period together). Until the
+customer approves a revision in PayPal, Postmill stores the requested target only as an
+approval-pending marker: abandoning the approval page leaves the current plan and billing period
+unchanged. No coupons and no add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
 the paid-through date and a daily job (`payments-expire-canceled`) downgrades it after that; a
 cancelled PayPal subscription cannot be resumed — the customer subscribes again. PayPal webhooks
 can lag the approval redirect by a minute or two; the post-checkout page reconciles from the
@@ -242,6 +247,10 @@ Operational notes:
   admin-granted (manual) subscription, or with no subscription at all cannot purchase add-ons (the
   UI hides the section and the backend rejects the purchase) — they have no base Stripe
   subscription for add-on items to ride on, and no local row to hold the add-on capacity.
+- **Scheduled cancellation:** while `Subscription.cancelAt` is set the UI also hides the add-on
+  section and `POST /billing/addons` answers **409** — buying or changing an add-on clears the
+  scheduled cancellation on that Stripe item, so it would keep billing past the end date. Resume
+  the subscription to change add-ons again.
 
 ### Manual overrides
 
@@ -263,6 +272,24 @@ Overrides are stored on `Subscription.limitOverrides` (JSON) and win last in the
 merge. The endpoint requires super-admin authentication: the admin app sends the super-admin
 user's JWT in the custom `auth` header (`auth: <jwt>`) — CSRF is skipped for header auth, and
 there is no API-key path.
+
+### Releasing a stuck deletion claim
+
+When an organization or account erasure cancels the payment-vendor subscription and then fails
+locally, the durable `OrganizationDeletionIntent` keeps `vendorCanceledAt` set so a retry can
+finish erasing the organization. While that claim exists, new invites and member adds are refused
+with "Organization is being deleted". The intent records the cancelled subscription binding; the
+claim is released automatically only once the organization has a live subscription with a new
+binding (for example the owner resubscribes or an operator grants a plan), not while the
+just-cancelled local row is still present for teardown. An operator can also release it without a
+new subscription:
+
+```
+DELETE /admin/orgs/:orgId/deletion-claim
+```
+
+This uses the same super-admin authentication as the limit-override endpoint and returns
+`{ "id": "<orgId>", "released": true|false }`.
 
 ## Self-hosted default
 
@@ -297,11 +324,31 @@ Subscribe to these events:
 - `invoice.upcoming`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
+- `charge.refunded`
+- `charge.dispute.created`
 
 Copy the webhook signing secret into `STRIPE_SIGNING_KEY`. The controller rejects events whose
-`metadata.service !== 'postmill'` (except for the invoice events, which are inspected per
-subscription). Events are recorded in the payment-event ledger (the `StripeEvent` table, shared by
-every provider) for idempotency; redeliveries of the same `event.id` are ignored.
+`metadata.service !== 'postmill'` (except for the invoice and charge-refund/dispute events, which
+are inspected through their subscription or payment intent). Events are recorded in the
+payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
+redeliveries of the same `event.id` are ignored.
+
+A full `charge.refunded` or an opened `charge.dispute.created` immediately cancels the
+organization's subscription and falls back to the Starter limits only when that charge paid for the
+live base subscription. A charge for an add-on, a cancelled duplicate or previous subscription, or
+one whose subscription cannot be resolved leaves the live plan untouched and raises an operator
+alert instead; a partial `charge.refunded` also leaves the subscription active for an operator to
+judge. When the refund came
+from `POST /billing/refund-charges`, the endpoint records that choice before calling Stripe, so the
+resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
+in flight: `false` keeps the subscription active, while the default `true` path recognizes that the
+operator request already cancelled it instead of reporting it as left active. A delayed webhook for
+an already-cancelled operator refund never tears down a later resubscription (the recorded row id,
+vendor ref and purchase identifier must still match, including legacy rows with a null vendor ref),
+and a failed or partial retry preserves any decision already recorded for a charge — finalized or
+pending for an earlier attempt — without overwriting it. Every refund/dispute webhook raises an
+operator alert (logged warning, audit row when the organization resolves, and an email to
+`ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 
@@ -325,8 +372,9 @@ unpaid.
 ### Terminal cancellation
 
 `customer.subscription.deleted` downgrades the org to `STARTER` and prunes excess channels/team
-members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:70-76`, via
-`deleteMany`); the `deletedAt` column exists but is not used for cancellation.
+members. The `Subscription` row is **hard-deleted** (`deleteSubscriptionByCustomerId` in
+`subscription.repository.ts`, via `deleteMany`); the `deletedAt` column exists but is not used for
+cancellation.
 
 ### Plan changes
 
@@ -336,25 +384,68 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
   uses the lower amount, and apply the new limits at the next billing period (triggered by
   `invoice.payment_succeeded`).
 
+## Operator plan grants
+
+`POST /billing/add-subscription` is a super-admin/operator action that applies a plan without a
+vendor purchase. If the organization is still bound to a payment provider, the backend first
+cancels that live vendor subscription immediately, with no proration and no refund, then rebinds the
+organization to the manual plan. Any refund the customer is owed has to go through
+`POST /billing/refund-charges` **before** the grant: afterwards the org is bound to `manual`, so
+there is no customer ref and refunds answer `400 No payment customer found for this organization`.
+
+If the vendor cannot cancel — a provider that is no longer configured, or a failed vendor call —
+the grant is refused with an error asking the operator to cancel first. An App Store or Google Play
+subscription is billed by the store, so only the customer can cancel it in their store settings;
+the grant succeeds once it has expired. Auto-renew off still counts as live until then.
+
+If the vendor reports the subscription as already cancelled or absent — for example because a
+`customer.subscription.deleted` webhook was missed — the grant proceeds and overwrites the stale
+local row in place. No Starter teardown runs, so the grant does not prune channels or team members
+before reapplying the new tier. Vendor authentication and network failures are real errors, so they
+still refuse the grant. Organizations with no vendor binding are granted without any vendor call.
+A grant to an organization on a lifetime plan is refused with a 400: a lifetime plan cannot be replaced.
+
 ## Lifetime codes
 
-Operators can mint encrypted lifetime codes. `POST /billing/lifetime` accepts a code encrypted with
-`AuthService.fixedEncryption` (a `v2:` AES-256-GCM value, not a JWT), decrypts it with
-`AuthService.fixedDecryption`, and applies the `AGENCY` plan permanently (`isLifetime: true`). Mint
-codes out-of-band: encrypt a unique plaintext with `AuthService.fixedEncryption` in a script that runs
-with the backend's `ENCRYPTION_KEY` (or `JWT_SECRET` when `ENCRYPTION_KEY` is unset). A code encrypted
-under any other key is rejected. `CodesService.generateCodes(encryptedSeed)` mints a batch, but no
-route or CLI command calls it: it decrypts the seed and emits
-`AuthService.fixedEncryption('<seed>:<index>')` for indexes 0–9,999, one per line. A code can only be
-used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse.
+Operators can mint lifetime codes through the super-admin API. A code is an AES-256-GCM
+(`v2:`) value encrypted with the deployment key (`ENCRYPTION_KEY`, or a key derived from
+`JWT_SECRET`) — **not** a JWT — so the operator never handles the key directly.
+
+```
+POST /admin/lifetime-codes
+```
+
+The separate admin app authenticates as a super-admin and sends the JWT in the custom `auth`
+header. Body `{ "count": 1 }` is optional (`1`–`10000`, default `1`); the response is
+`{ "codes": ["v2:…"], "count": 1 }`. The route carries `SuperAdminGuard` and an explicit
+`isSuperAdmin` check, so a tenant org owner gets `403` and no code is minted. Treat the returned
+codes as bearer entitlements: they are not logged or stored at mint time.
+
+Redeem a code with `POST /billing/lifetime` and body `{ "code": "v2:…" }`. The handler decrypts it
+with `AuthService.fixedDecryption`, applies the `AGENCY` plan permanently (`isLifetime: true`), and
+records the decrypted plaintext in `UsedCodes` so the same code cannot be reused and in
+`RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
+the redeeming org (or its owner user) cannot free the code for a second redemption. `UsedCodes` is
+kept as a detached legacy-visible receipt (`orgId` becomes `NULL`) so v1.7.0 replicas still reject
+the code during a rolling upgrade, and an insert trigger mirrors legacy-written receipts into
+`RedeemedLifetimeCode` before detached rows can be cleaned up. Redemption is
+tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
+is operator-only.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
-  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/refund-charges` refunds specific charge IDs and, by default, immediately cancels
+  the vendor subscription so a refunded customer cannot keep renewing. Body
+  `{ "chargeIds": ["ch_…"], "cancelSubscription": true }`; pass `"cancelSubscription": false` to
+  keep the subscription active for a goodwill or partial refund (the later `charge.refunded`
+  webhook honors that choice and only alerts/audits). The response is
+  `{ refunded, failed, cancelled }`. **Operator-only:** the caller must be a super-admin
+  (`User.isSuperAdmin`); a tenant org owner gets 403. If the refund succeeds but vendor
+  cancellation fails, the request answers 400 with the refunded charge IDs and the operator can
+  retry cancellation with `POST /billing/cancel-subscription`.
 - `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
   (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined
@@ -378,4 +469,4 @@ Every billing mutation requires the `billing:manage` RBAC permission. Billing-st
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricGroup,
   AnalyticsMetricGroupChannel,
@@ -6,6 +7,8 @@ import {
   SnapshotLike,
 } from './analytics.types';
 import { computePercentageChange } from './analytics-aggregation';
+
+dayjs.extend(utc);
 
 export interface PublishedPostActivity {
   integrationId: string;
@@ -126,6 +129,10 @@ export const isMetricGroup = (metric: unknown): metric is string =>
   GROUPS.some((g) => g.id === metric.slice(6));
 
 const dateKey = (date: Date) => dayjs(date).format('YYYY-MM-DD');
+// Snapshot rows are `@db.Date` (Prisma hands back UTC midnight) and the writers
+// stamp provider dates as UTC days, so snapshot keys must be UTC days. Post
+// `publishDate`s are real instants and keep the local `dateKey` above.
+const snapshotDateKey = (date: Date) => dayjs.utc(date).format('YYYY-MM-DD');
 
 function dateKeys(from: Date, to: Date) {
   const keys: string[] = [];
@@ -163,7 +170,7 @@ function followerDeltaSeries(
   const stock = new Map(
     rows
       .filter((row) => row.integrationId === integrationId && row.metric === 'followers')
-      .map((row) => [dateKey(row.date), row.value])
+      .map((row) => [snapshotDateKey(row.date), row.value])
   );
   let previous = baseline;
   for (const key of keys) {

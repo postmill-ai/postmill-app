@@ -269,7 +269,7 @@ paths:
           schema:
             type: string
         - name: state
-          required: true
+          required: false
           in: query
           schema:
             type: string
@@ -323,6 +323,24 @@ paths:
           schema:
             maxLength: 2048
             type: string
+        - name: code_challenge
+          required: false
+          in: query
+          description: |-
+            Native/mobile PKCE binding: the client supplies an S256 challenge when it
+            requests the authorize link, then proves possession of the verifier at the
+            versioned native exchange endpoint.
+          schema:
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]{43,128}$
+            type: string
+        - name: code_challenge_method
+          required: false
+          in: query
+          schema:
+            type: string
+            enum:
+              - S256
       responses:
         "200":
           description: ""
@@ -336,6 +354,27 @@ paths:
     post:
       operationId: AuthController_activate
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateUserDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
+  /auth/verify-email:
+    post:
+      operationId: AuthController_verifyEmail
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailDto"
       responses:
         "201":
           description: ""
@@ -354,6 +393,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -365,6 +408,32 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OAuthExchangeDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
+  /auth/native/v1/oauth/{provider}/exists:
+    post:
+      operationId: AuthController_oauthNativeExists
+      parameters:
+        - name: provider
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NativeOAuthExchangeDto"
       responses:
         "201":
           description: ""
@@ -905,17 +974,19 @@ paths:
       operationId: CommsOauthController_slackCallback
       parameters:
         - name: code
-          required: true
+          required: false
           in: query
-          schema:
-            type: string
-        - name: state
-          required: true
-          in: query
+          description: Authorization code returned by Slack on approval.
           schema:
             type: string
         - name: error
-          required: true
+          required: false
+          in: query
+          description: Error returned by Slack when access is denied.
+          schema:
+            type: string
+        - name: state
+          required: false
           in: query
           schema:
             type: string
@@ -1117,6 +1188,19 @@ paths:
       responses:
         "201":
           description: ""
+      tags:
+        - User
+  /user/email-verification:
+    post:
+      operationId: UsersController_requestEmailVerification
+      parameters: []
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - User
   /user/change-password:
@@ -1381,6 +1465,26 @@ paths:
           description: ""
       tags:
         - Integrations
+  /integrations/social/{integration}/credentials:
+    post:
+      operationId: IntegrationsController_prepareChannelCredentials
+      parameters:
+        - name: integration
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareChannelCredentialsDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Integrations
   /integrations/social/{integration}:
     get:
       operationId: IntegrationsController_getIntegrationUrl
@@ -1628,16 +1732,17 @@ paths:
       tags:
         - Integrations
   /integrations/moltbook/status:
-    get:
+    post:
       operationId: IntegrationsController_moltbookStatus
-      parameters:
-        - name: apiKey
-          required: true
-          in: query
-          schema:
-            type: string
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoltbookStatusDto"
       responses:
-        "200":
+        "201":
           description: ""
       tags:
         - Integrations
@@ -1707,6 +1812,20 @@ paths:
           description: ""
       tags:
         - Settings
+  /settings/team/{id}/re-enable:
+    post:
+      operationId: SettingsController_reEnableTeamMember
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Settings
   /settings/shortlink:
     get:
       operationId: SettingsController_getShortlinkPreference
@@ -1727,6 +1846,15 @@ paths:
               $ref: "#/components/schemas/ShortlinkPreferenceDto"
       responses:
         "201":
+          description: ""
+      tags:
+        - Settings
+  /settings/team/leave:
+    post:
+      operationId: LeaveOrganizationController_leaveOrganization
+      parameters: []
+      responses:
+        "200":
           description: ""
       tags:
         - Settings
@@ -2207,6 +2335,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
   /campaigns/{id}:
@@ -2240,6 +2372,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
     delete:
@@ -2353,6 +2489,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the already-copied campaign is returned instead of creating a duplicate.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -2362,6 +2504,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
   /campaigns/{id}/drafts:
@@ -2483,6 +2629,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
     delete:
@@ -3029,10 +3179,16 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
           schema:
             minimum: 0
             type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
+          schema:
+            type: string
         - name: display
           required: false
           in: query
@@ -3682,7 +3838,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/GeneratedImageFileDto"
       tags:
         - Media
   /media/remove-background:
@@ -4205,6 +4361,24 @@ paths:
                 type: object
       tags:
         - Files
+  /files/save-attempt/{saveAttemptKey}:
+    get:
+      operationId: FilesController_findSavedByAttemptKey
+      parameters:
+        - name: saveAttemptKey
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      summary: |-
+        Authenticated org-scoped reconciliation lookup for a save attempt. Returns
+        the exact committed row (or null) regardless of whether a cross-provider
+        copy or canonicalization changed the stored path.
+      tags:
+        - Files
   /files/{id}:
     delete:
       operationId: FilesController_deleteFile
@@ -4217,6 +4391,25 @@ paths:
       responses:
         "200":
           description: ""
+      tags:
+        - Files
+  /files/saved-notice:
+    post:
+      operationId: FilesController_savedMediaNotice
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SavedMediaNoticeDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        A completed upload whose destination cannot hold media is already a File
+        row (and quota). Record a persistent in-app notice for the uploader so the
+        media is discoverable later instead of only in the passive Files list.
       tags:
         - Files
   /files/information:
@@ -4421,7 +4614,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/BulkMoveMediaResponseDto"
       tags:
         - Files
   /files/search:
@@ -4632,6 +4825,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Billing
   /billing/embedded:
@@ -4902,6 +5099,40 @@ paths:
           description: ""
       tags:
         - Notifications
+  /notifications/media-saved:
+    post:
+      operationId: NotificationsController_mediaSaved
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportMediaSavedDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        Record rows that a partially failed save-media batch did persist. The notice
+        is private to the uploader (`Notifications.targetUserId`), not an org event, so
+        it never lands in another member's list.
+      tags:
+        - Notifications
+  /notifications/media-save-failed:
+    post:
+      operationId: NotificationsController_mediaSaveFailed
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSaveMediaFailureDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
   /notifications/{id}/read:
     patch:
       operationId: NotificationsController_markAsRead
@@ -4952,6 +5183,26 @@ paths:
       responses:
         "200":
           description: ""
+      tags:
+        - Notifications
+  /notifications/upload-complete:
+    post:
+      operationId: NotificationsController_uploadComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadCompleteNotificationDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        Record a finished upload as a persistent, per-user notification. The
+        uploader is the only recipient: this is their activity, not an org event.
+        Folder ids are resolved through the org-scoped files service, so a caller
+        can never attach someone else's folder name to their notice.
       tags:
         - Notifications
   /notifications/preferences:
@@ -5039,6 +5290,42 @@ paths:
             application/json:
               schema:
                 type: object
+      tags:
+        - Copilot
+  /copilot/confirmations/{id}:
+    post:
+      operationId: CopilotController_confirmAgentAction
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the persisted outcome (result or definitive error) is replayed instead of executing the action twice.
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: |-
+        Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
+        The human click is the trust boundary: the unguessable confirmation id is
+        claimed one-shot (org/user-scoped) before the parked tool call is re-run
+        server-side, so a model-initiated call can never execute an outward or
+        destructive tool on its own.
+
+        The claim persists an `executing` / `completed` / `failed` outcome under the
+        confirmation id; retries replay that outcome (including generated-artifact
+        result data and definitive errors) instead of returning 404 for a consumed
+        record. The optional X-Idempotency-Key is bound to the outcome so a
+        retry with a different key is refused rather than replaying.
       tags:
         - Copilot
   /copilot/{thread}/list:
@@ -6750,6 +7037,12 @@ paths:
     put:
       operationId: RagController_saveSettings
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveRagSettingsBodyDto"
       responses:
         "200":
           description: ""
@@ -6772,6 +7065,12 @@ paths:
     post:
       operationId: RagController_testConnection
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestRagConnectionBodyDto"
       responses:
         "201":
           description: ""
@@ -7570,6 +7869,16 @@ paths:
           schema:
             maxLength: 64
             type: string
+        - name: designId
+          required: false
+          in: query
+          description: |-
+            Designer remount re-attach: return only the jobs owned by this design.
+            Null-design jobs (dashboard/API/legacy) never match.
+          schema:
+            minLength: 1
+            maxLength: 64
+            type: string
         - name: cursor
           required: false
           in: query
@@ -7605,7 +7914,12 @@ paths:
   /dashboard/attention:
     get:
       operationId: DashboardController_getAttention
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7618,7 +7932,12 @@ paths:
   /dashboard/brief:
     get:
       operationId: DashboardController_getBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7630,7 +7949,12 @@ paths:
         - Dashboard
     post:
       operationId: DashboardController_generateBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "201":
           description: ""
@@ -9652,6 +9976,35 @@ paths:
                 type: object
       tags:
         - Admin Orgs
+  /admin/orgs/{orgId}/deletion-claim:
+    delete:
+      operationId: AdminOrgsController_releaseDeletionClaim
+      parameters:
+        - name: orgId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Admin Orgs
+  /admin/lifetime-codes:
+    post:
+      operationId: AdminLifetimeCodesController_mint
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MintLifetimeCodesDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Admin Lifetime Codes
   /providers/catalog:
     get:
       operationId: ProvidersController_catalog
@@ -10088,10 +10441,16 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
           schema:
             minimum: 0
             type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
+          schema:
+            type: string
         - name: display
           required: false
           in: query
@@ -10099,7 +10458,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the offset for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; `nextCursor` is the opaque keyset cursor for the next page and is null on the last page.
       security:
         - bearer: []
         - api-key: []
@@ -10465,6 +10824,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/campaign/{id}:
@@ -10489,6 +10851,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}:
@@ -10528,6 +10893,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/posts:
@@ -10634,6 +11002,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/post/{postId}:
@@ -10653,6 +11024,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/metric/{metric}:
@@ -10696,6 +11070,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/day:
@@ -10722,6 +11099,16 @@ paths:
           in: query
           schema:
             type: string
+        - name: from
+          required: false
+          in: query
+          schema:
+            type: string
+        - name: to
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -10729,6 +11116,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -10773,6 +11163,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/best-time:
@@ -10797,6 +11190,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/recommendations:
@@ -10811,6 +11207,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/health:
@@ -10826,6 +11225,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/refresh/{integrationId}:
@@ -10840,6 +11242,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/content-insights:
@@ -10849,6 +11254,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/narrate:
@@ -10883,6 +11291,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/export:
@@ -10929,6 +11340,9 @@ paths:
             application/json:
               schema:
                 type: string
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies:
@@ -10954,6 +11368,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10968,6 +11385,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules:
@@ -10977,6 +11397,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -10991,6 +11414,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules/{id}:
@@ -11011,6 +11437,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11024,6 +11453,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/share:
@@ -11033,6 +11465,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11047,6 +11482,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11055,6 +11493,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist:
@@ -11070,6 +11511,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11088,6 +11532,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -11117,6 +11564,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}:
@@ -11141,6 +11591,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11154,6 +11607,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks:
@@ -11173,6 +11629,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks/timeseries:
@@ -11192,6 +11651,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/campaign-report/{token}:
@@ -11385,7 +11847,7 @@ paths:
 info:
   title: Postmill API
   description: OpenAPI description of the Postmill backend (NestJS). Generated from the controllers — do not hand-edit; run `pnpm run openapi:generate`.
-  version: 1.7.0
+  version: 2.0.0
   contact: {}
 tags: []
 servers: []
@@ -11395,10 +11857,12 @@ components:
       type: apiKey
       in: header
       name: Authorization
+      description: Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.
     bearer:
       scheme: bearer
       bearerFormat: Token
       type: http
+      description: "OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted."
   schemas:
     CreateOrgUserDto:
       type: object
@@ -11521,6 +11985,32 @@ components:
         - password
         - repeatPassword
         - token
+    ActivateUserDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+        password:
+          type: string
+          minLength: 3
+          maxLength: 64
+        repeatPassword:
+          type: string
+        datafast_visitor_id:
+          type: string
+      required:
+        - code
+        - password
+        - repeatPassword
+    VerifyEmailDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+      required:
+        - code
     ResendActivationDto:
       type: object
       properties:
@@ -11529,6 +12019,46 @@ components:
           format: email
       required:
         - email
+    OAuthExchangeDto:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Authorization code returned by the provider callback.
+          maxLength: 2048
+        redirect_uri:
+          type: string
+          description: Redirect URI used when the login or channel connect was started.
+          maxLength: 2048
+        state:
+          type: string
+          description: OAuth state echoed by the provider callback.
+          maxLength: 512
+      required:
+        - code
+    NativeOAuthExchangeDto:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Authorization code returned by the provider callback.
+          maxLength: 2048
+        redirect_uri:
+          type: string
+          description: Redirect URI used when the login was started.
+          maxLength: 2048
+        state:
+          type: string
+          description: OAuth state echoed by the provider callback.
+          maxLength: 512
+        code_verifier:
+          type: string
+          description: PKCE code verifier proving possession of the S256 challenge.
+          minLength: 43
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._~-]{43,128}$
+      required:
+        - code
     RefreshTokenDto:
       type: object
       properties:
@@ -11886,6 +12416,17 @@ components:
       required:
         - name
         - picture
+    PrepareChannelCredentialsDto:
+      type: object
+      properties:
+        state:
+          type: string
+          maxLength: 4096
+        credentials:
+          type: object
+      required:
+        - state
+        - credentials
     IntegrationValidateTimeDto:
       type: object
       properties:
@@ -11963,6 +12504,14 @@ components:
       required:
         - name
         - description
+    MoltbookStatusDto:
+      type: object
+      properties:
+        apiKey:
+          type: string
+          maxLength: 8192
+      required:
+        - apiKey
     AddTeamMemberDto:
       type: object
       properties:
@@ -12678,6 +13227,45 @@ components:
       required:
         - content
         - len
+    TimelineDesignTargetDto:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - clip
+            - segment
+        outputIndex:
+          type: number
+          minimum: 0
+        trackId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        clipId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sourceFingerprint:
+          type: string
+          description: Fingerprint of the clip source the transform started from.
+          minLength: 1
+          maxLength: 128
+        sourceSrc:
+          type: string
+          description: Originating clip src (short values only) for readable target matching.
+          minLength: 1
+          maxLength: 2048
+        sourceFileId:
+          type: string
+          description: Originating clip fileId when present at request time.
+          minLength: 1
+          maxLength: 200
+      required:
+        - kind
+        - outputIndex
+        - trackId
+        - clipId
     GenerateVideoDto:
       type: object
       properties:
@@ -12689,6 +13277,12 @@ components:
           type: string
         output:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     DesignerAssistantSelectionDto:
       type: object
       properties:
@@ -12811,6 +13405,19 @@ components:
       required:
         - identifier
         - functionName
+    GeneratedImageFileDto:
+      type: object
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - path
+        - name
     RemoveBackgroundDto:
       type: object
       properties:
@@ -12923,6 +13530,12 @@ components:
           type: number
           minimum: 1
           maximum: 8
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     RemoveVideoBackgroundDto:
@@ -12938,6 +13551,12 @@ components:
             backgrounds, `arielreplicate/robust_video_matting` for green screens).
             Must be on the 'video-background' allowlist — anything else is a 400.
             Omitted = the org's configured default (Auto).
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     VideoToVideoDto:
@@ -12948,6 +13567,12 @@ components:
           format: uri
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -12965,6 +13590,12 @@ components:
         trimEndMs:
           type: number
           minimum: 1
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -12975,6 +13606,12 @@ components:
       properties:
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - prompt
     GenerateAvatarDto:
@@ -12985,6 +13622,12 @@ components:
         imageUrl:
           type: string
           format: uri
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - script
     GenerateSlideDto:
@@ -13016,6 +13659,12 @@ components:
           type: number
           minimum: 16
           maximum: 16384
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     VoiceoverScriptDto:
       type: object
       properties:
@@ -13056,12 +13705,18 @@ components:
         sourceDesignName:
           type: string
           maxLength: 200
+        saveAttemptKey:
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
     UploadSimpleBodyDto:
       type: object
       properties:
         folderId:
           type: string
         preventSave:
+          type: boolean
+        voiceoverRecording:
           type: boolean
         internal:
           type: string
@@ -13107,9 +13762,23 @@ components:
           maxLength: 255
         folderId:
           type: string
+        saveAttemptKey:
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
       required:
         - name
         - path
+    SavedMediaNoticeDto:
+      type: object
+      properties:
+        fileIds:
+          minItems: 1
+          type: array
+          items:
+            type: string
+      required:
+        - fileIds
     SaveMediaInformationDto:
       type: object
       properties:
@@ -13119,7 +13788,6 @@ components:
           type: string
         thumbnail:
           type: string
-          format: uri
         thumbnailTimestamp:
           type: number
       required:
@@ -13215,6 +13883,20 @@ components:
           type: string
       required:
         - ids
+    BulkMoveMediaResponseDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of files moved into the destination folder.
+        failedIds:
+          description: Ids of selected files that could not be moved.
+          type: array
+          items:
+            type: string
+      required:
+        - count
+        - failedIds
     BulkSaveMediaItemDto:
       type: object
       properties:
@@ -13365,6 +14047,13 @@ components:
           type: array
           items:
             type: string
+        cancelSubscription:
+          type: boolean
+          description: |-
+            Cancel the organization's vendor subscription immediately after a refund
+            succeeds. Defaults to true so a refunded customer cannot keep renewing;
+            pass false when the refund is a goodwill/partial refund that should leave
+            the subscription running.
       required:
         - chargeIds
     AddSubscriptionDto:
@@ -13408,6 +14097,7 @@ components:
         packs:
           type: number
           minimum: 1
+          maximum: 1000
       required:
         - type
         - packs
@@ -13424,6 +14114,47 @@ components:
       required:
         - provider
         - payload
+    ReportMediaSavedDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were saved to Files.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total saved files when the client only sent the first 50.
+      required:
+        - files
+    ReportSaveMediaFailureDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were not saved.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total failed files when the client sent only the first 50.
+        status:
+          type: number
+          minimum: 0
+          maximum: 599
+          description: HTTP status of the refused save (200 when the body had no saved row).
+      required:
+        - files
     DesignerExportCompleteDto:
       type: object
       properties:
@@ -13433,7 +14164,31 @@ components:
           maximum: 1000
       required:
         - count
-    ChannelTogglesDto:
+    UploadCompleteDestinationDto:
+      type: object
+      properties:
+        folderId:
+          type: string
+          description: Null/absent when the batch was filed at the library root (All Files).
+          maxLength: 64
+        fileCount:
+          type: number
+          minimum: 1
+          maximum: 10000
+      required:
+        - fileCount
+    UploadCompleteNotificationDto:
+      type: object
+      properties:
+        destinations:
+          minItems: 1
+          maxItems: 20
+          type: array
+          items:
+            $ref: "#/components/schemas/UploadCompleteDestinationDto"
+      required:
+        - destinations
+    PartialChannelTogglesDto:
       type: object
       properties:
         email:
@@ -13442,38 +14197,34 @@ components:
           type: boolean
         inApp:
           type: boolean
-      required:
-        - email
-        - push
-        - inApp
     NotificationPreferenceCategoriesDto:
       type: object
       properties:
         post_published:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         post_failed:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         channels:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         comments:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         budget:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         media:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         announcements:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         streak:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         agent:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         analytics:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
     UpdateNotificationPreferenceDto:
       type: object
       properties:
         masters:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         categories:
           $ref: "#/components/schemas/NotificationPreferenceCategoriesDto"
         digestFrequency:
@@ -13495,6 +14246,19 @@ components:
       required:
         - token
         - platform
+    ChannelTogglesDto:
+      type: object
+      properties:
+        email:
+          type: boolean
+        push:
+          type: boolean
+        inApp:
+          type: boolean
+      required:
+        - email
+        - push
+        - inApp
     BroadcastNotificationDto:
       type: object
       properties:
@@ -14043,6 +14807,74 @@ components:
           type: string
       required:
         - query
+    SaveRagSettingsBodyDto:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        vectorStore:
+          type: string
+        qdrantUrl:
+          type: string
+        qdrantApiKey:
+          type: string
+          nullable: true
+        qdrantCollection:
+          type: string
+        distance:
+          type: string
+        pgUrl:
+          type: string
+          nullable: true
+        pgTable:
+          type: string
+        pineconeApiKey:
+          type: string
+          nullable: true
+        pineconeIndex:
+          type: string
+        pineconeHost:
+          type: string
+        embeddingModel:
+          type: string
+          nullable: true
+          description: Empty string or null clears the override and falls back to the provider default.
+        embeddingDimension:
+          type: number
+        chunkSize:
+          type: number
+        chunkOverlap:
+          type: number
+    TestRagConnectionBodyDto:
+      type: object
+      properties:
+        vectorStore:
+          type: string
+        qdrantUrl:
+          type: string
+        qdrantApiKey:
+          type: string
+          nullable: true
+        qdrantCollection:
+          type: string
+        distance:
+          type: string
+        pgUrl:
+          type: string
+          nullable: true
+        pgTable:
+          type: string
+        pineconeApiKey:
+          type: string
+          nullable: true
+        pineconeIndex:
+          type: string
+        pineconeHost:
+          type: string
+        embeddingDimension:
+          type: number
+      required:
+        - vectorStore
     UpsertShortlinkConfigDto:
       type: object
       properties:
@@ -14905,6 +15737,14 @@ components:
           $ref: "#/components/schemas/LimitOverridesMapDto"
       required:
         - overrides
+    MintLifetimeCodesDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of codes to mint. Defaults to one.
+          minimum: 1
+          maximum: 10000
     CreateOrgExportDto:
       type: object
       properties:
@@ -15044,7 +15884,7 @@ components:
             - vertical
             - horizontal
           type: string
-          description: Output orientation.
+          description: Required output orientation. Honoured only when the selected provider/model has an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame; MiniMax has no aspect control; image-to-video on Kling, fal, Wan and Qwen as well as Replicate/ElevenLabs/fal models without aspect_ratio (or whose schema ignores it for a supplied image, such as Replicate Kling/Seedance image-to-video) cannot change the frame. In those cases the job response sets outputOrientationApplied=false.
         customParams:
           type: object
           description: Generator-specific parameters.

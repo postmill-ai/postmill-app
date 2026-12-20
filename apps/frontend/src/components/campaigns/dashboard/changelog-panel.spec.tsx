@@ -31,6 +31,17 @@ const log = (overrides: Record<string, any>) => ({
 });
 
 describe('ChangelogPanel', () => {
+  it('uses the translated teammate fallback instead of an email or user id', () => {
+    render(
+      <ChangelogPanel
+        logs={[log({ user: { name: null, email: 'private@example.com' }, userId: 'user-1' })]}
+      />
+    );
+
+    expect(screen.getByText('Team member added this campaign to Spring/Summer')).toBeTruthy();
+    expect(screen.queryByText(/private@example.com|user-1/)).toBeNull();
+  });
+
   it('renders interpolated user and item text literally instead of HTML entities', () => {
     render(<ChangelogPanel logs={[log({})]} />);
 
@@ -77,7 +88,10 @@ describe('ChangelogPanel full date localization', () => {
   });
 
   it('renders the tooltip date in the selected UI language', () => {
-    render(<ChangelogPanel logs={[log({ createdAt: '2026-03-07T12:00:00Z' })]} />);
+    // Use a local wall time so the activity date is March 7 in every host zone;
+    // the tooltip intentionally renders true instants in local time.
+    const createdAt = new Date(2026, 2, 7, 12).toISOString();
+    render(<ChangelogPanel logs={[log({ createdAt })]} />);
 
     expect(screen.getByTitle(/7\. März 2026/)).toBeTruthy();
     expect(screen.queryByTitle(/Mar 7, 2026/)).toBeNull();

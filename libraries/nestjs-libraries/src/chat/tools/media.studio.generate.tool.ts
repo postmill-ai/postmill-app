@@ -1,14 +1,14 @@
 import { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { createTool } from '@mastra/core/tools';
-import { Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { z } from 'zod';
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -79,7 +79,7 @@ export class MediaStudioGenerateTool implements AgentToolInterface {
       ]),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireWrite(context);
+        requireToolPermission(context, 'mediaStudioGenerate', inputData);
         const org = parseOrg(context);
         const user = parseUser(context);
 
@@ -135,13 +135,28 @@ export class MediaStudioGenerateTool implements AgentToolInterface {
           } as any;
         }
 
-        const { jobId } = await this._mediaStudio.generate(org.id, user.id, provider, {
-          operation: inputData.operation,
-          model: inputData.model,
-          input: inputData.input,
-          mediaInputs: inputData.mediaInputs,
-          folderId: inputData.folderId,
-        });
+        let jobId: string;
+        try {
+          ({ jobId } = await this._mediaStudio.generate(org.id, user.id, provider, {
+            operation: inputData.operation,
+            model: inputData.model,
+            input: inputData.input,
+            mediaInputs: inputData.mediaInputs,
+            folderId: inputData.folderId,
+          }));
+        } catch (err) {
+          // A hosted org at its storage cap gets the same storage-specific 402
+          // the REST route returns; surface it as a model-readable error rather
+          // than an opaque tool failure. The studio service refuses before the
+          // provider call, so nothing was billed.
+          if (
+            err instanceof HttpException &&
+            err.getStatus() === HttpStatus.PAYMENT_REQUIRED
+          ) {
+            return { error: err.message } as any;
+          }
+          throw err;
+        }
 
         return {
           jobId,

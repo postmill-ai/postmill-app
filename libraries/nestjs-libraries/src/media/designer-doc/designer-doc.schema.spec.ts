@@ -330,12 +330,13 @@ describe('DesignerDoc schema', () => {
 
   it('round-trips a clip textReveal through BOTH parsers, and tolerates its absence', () => {
     const doc = JSON.parse(JSON.stringify(videoDocFixture));
-    doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'chars', durationMs: 880 };
+    doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'chars', durationMs: 880, offsetMs: 440 };
     for (const schema of [DesignerDocLenientSchema, DesignerDocStrictSchema]) {
       const parsed = schema.parse(migrateDoc(doc));
       expect(parsed.outputs[0].tracks[0].clips[0].textReveal).toEqual({
         mode: 'chars',
         durationMs: 880,
+        offsetMs: 440,
       });
     }
     // Optional-additive: the fixture without the field keeps parsing.
@@ -348,6 +349,23 @@ describe('DesignerDoc schema', () => {
     const doc = JSON.parse(JSON.stringify(videoDocFixture));
     doc.outputs[0].tracks[0].clips[0].textReveal = { mode: 'glyphs' };
     expect(DesignerDocStrictSchema.safeParse(migrateDoc(doc)).success).toBe(false);
+  });
+
+  it('round-trips a caption clip wordsOffsetMs through BOTH parsers', () => {
+    const doc = JSON.parse(JSON.stringify(videoDocFixture));
+    doc.outputs[0].tracks[0].clips[0].words = [{ word: 'hello', startMs: 0, endMs: 400 }];
+    doc.outputs[0].tracks[0].clips[0].wordsOffsetMs = 800;
+    for (const schema of [DesignerDocLenientSchema, DesignerDocStrictSchema]) {
+      const parsed = schema.parse(migrateDoc(doc));
+      expect(parsed.outputs[0].tracks[0].clips[0].wordsOffsetMs).toBe(800);
+      expect(parsed.outputs[0].tracks[0].clips[0].words).toEqual([
+        { word: 'hello', startMs: 0, endMs: 400 },
+      ]);
+    }
+    // Optional-additive: the fixture without the field keeps parsing.
+    expect(
+      DesignerDocStrictSchema.safeParse(migrateDoc(videoDocFixture)).success
+    ).toBe(true);
   });
 
   it('drops non-finite keyframe props in lenient mode instead of rejecting the doc', () => {

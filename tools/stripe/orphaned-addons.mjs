@@ -2,7 +2,7 @@
  * Selection logic for the one-off Stripe add-on reconciliation tool.
  *
  * Add-ons are separate Stripe subscriptions marked with `metadata.addon` and
- * `metadata.service: postmill`. Since v1.7.0 the app cancels them when their
+ * `metadata.service: postmill`. Since v2.0.0 the app cancels them when their
  * base subscription ends, but add-ons whose base ended before that change can
  * still be live and billing. This
  * module decides which of those subscriptions are orphaned. It is pure so the

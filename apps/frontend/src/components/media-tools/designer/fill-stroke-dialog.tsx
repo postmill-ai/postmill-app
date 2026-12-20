@@ -8,6 +8,7 @@ import type {
   DesignerBlendMode,
   FillContents,
 } from './designer.store';
+import { BLEND_LABELS, blendLabelKey } from './panels/layers-panel';
 
 /**
  * Edit ▸ Fill and Edit ▸ Stroke, laid out as Photoshop lays them out: Contents
@@ -27,25 +28,6 @@ export interface StrokeSettings extends FillSettings {
   location: 'inside' | 'center' | 'outside';
 }
 
-const BLEND_LABELS: Record<string, string> = {
-  normal: 'Normal',
-  multiply: 'Multiply',
-  screen: 'Screen',
-  overlay: 'Overlay',
-  darken: 'Darken',
-  lighten: 'Lighten',
-  'color-dodge': 'Color Dodge',
-  'color-burn': 'Color Burn',
-  'hard-light': 'Hard Light',
-  'soft-light': 'Soft Light',
-  difference: 'Difference',
-  exclusion: 'Exclusion',
-  hue: 'Hue',
-  saturation: 'Saturation',
-  color: 'Color',
-  luminosity: 'Luminosity',
-};
-
 const Blending: FC<{
   value: FillSettings;
   onChange: (next: Partial<FillSettings>) => void;
@@ -63,7 +45,9 @@ const Blending: FC<{
           className="h-[30px] px-2 rounded-md bg-newBgColor border border-studioBorder text-[12px] text-textColor outline-hidden"
         >
           {SELECTABLE_BLEND_MODES.map((m) => (
-            <option key={m} value={m}>{BLEND_LABELS[m] || m}</option>
+            <option key={m} value={m}>
+              {t(blendLabelKey(m), BLEND_LABELS[m] || m)}
+            </option>
           ))}
         </select>
       </label>

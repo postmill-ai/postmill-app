@@ -55,13 +55,15 @@ function makeBudgetPostsService(used: number) {
   const postRepository = {
     countPostsFromDay: vi.fn().mockResolvedValue(used),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
-    createOrUpdatePost: vi.fn().mockResolvedValue({
-      posts: [{
-        id: 'p-1',
-        state: 'QUEUE',
-        integration: { providerVersion: 'v1' },
-      }],
-    }),
+    createOrUpdatePosts: vi.fn(async (...args: any[]) =>
+      (args[3] as any[]).map(() => ({
+        posts: [{
+          id: 'p-1',
+          state: 'QUEUE',
+          integration: { providerVersion: 'v1' },
+        }],
+      }))
+    ),
   };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
@@ -149,7 +151,7 @@ describe('IntegrationSchedulePostTool', () => {
       response: { message },
     });
     expect(subscriptionService.getSubscriptionByOrganizationId).toHaveBeenCalledWith('org-test-1');
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
   });
 
   it('1.3 — allows an org without a subscription to create when under the cap', async () => {
@@ -172,7 +174,7 @@ describe('IntegrationSchedulePostTool', () => {
 
     expect(result.output).toBeTruthy();
     expect(subscriptionService.getSubscriptionByOrganizationId).toHaveBeenCalledWith('org-test-1');
-    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePosts).toHaveBeenCalledTimes(1);
   });
 
   it('1.3 — checks the whole non-draft batch before creating anything', async () => {
@@ -199,7 +201,7 @@ describe('IntegrationSchedulePostTool', () => {
       status: HttpStatus.PAYMENT_REQUIRED,
       response: { message },
     });
-    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(postRepository.createOrUpdatePosts).not.toHaveBeenCalled();
   });
 
   it('4.2d — refuses to schedule onto a disabled/refresh-needed channel', async () => {

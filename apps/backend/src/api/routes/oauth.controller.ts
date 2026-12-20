@@ -1,6 +1,8 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpException,
   HttpStatus,
@@ -10,6 +12,8 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { clampConsentScopeToRole } from '@postmill-ai/nestjs-libraries/chat/mcp-scopes';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { User, Organization } from '@prisma/client';
@@ -23,6 +27,9 @@ export class OAuthController {
 
   @Get('/authorize')
   async authorize(@Query() query: AuthorizeOAuthQueryDto) {
+    if (query.state !== undefined && typeof query.state !== 'string') {
+      throw new BadRequestException('Invalid state');
+    }
     const app = await this._oauthService.validateAuthorizationRequest(
       query.client_id,
       query.redirect_uri,
@@ -74,7 +81,10 @@ export class OAuthController {
 @ApiTags('OAuth')
 @Controller('/oauth')
 export class OAuthAuthorizedController {
-  constructor(private _oauthService: OAuthService) {}
+  constructor(
+    private _oauthService: OAuthService,
+    private _rolesService: RolesService
+  ) {}
 
   @Post('/authorize')
   async approveOrDeny(
@@ -96,6 +106,22 @@ export class OAuthAuthorizedController {
       return { redirect: redirectUrl.toString() };
     }
 
+    // Never persist a scope above the approving user's current role. Resolve
+    // the effective role the same way RBAC does (including legacy roleless
+    // memberships) and clamp through the shared MCP role ceiling.
+    const effective = await this._rolesService.getEffectivePermissions(
+      org.id,
+      user.id,
+    );
+    if (!effective && !user.isSuperAdmin) {
+      throw new ForbiddenException('Not a member of this organization');
+    }
+    const scope = clampConsentScopeToRole(
+      body.scope,
+      effective ? { key: effective.role, isSystem: effective.isSystem } : null,
+      user.isSuperAdmin === true,
+    );
+
     const code = await this._oauthService.createAuthorizationCode(
       app.id,
       user.id,
@@ -104,7 +130,7 @@ export class OAuthAuthorizedController {
         redirectUri: body.redirect_uri,
         codeChallenge: body.code_challenge,
         codeChallengeMethod: body.code_challenge_method,
-        scope: body.scope,
+        scope,
       },
     );
 

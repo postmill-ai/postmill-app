@@ -98,6 +98,10 @@ export class SendGridAdapter implements EmailCapability {
     // deliveries — the log service would otherwise set deliveredAt and
     // corrupt delivery metrics.
     return events.flatMap((e) => {
+      // SendGrid reports temporary "blocked" bounces with the same `bounce`
+      // event as hard bounces. Only hard bounces are terminal; ignore blocked
+      // (soft) bounces so they do not suppress the address from later campaigns.
+      if (e.event === 'bounce' && e.type === 'blocked') return [];
       const status = statusMap[e.event];
       if (!status) return [];
       return [{

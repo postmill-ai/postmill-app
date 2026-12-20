@@ -23,7 +23,12 @@ const makeService = () =>
 const makeMaps = () => ({
   organizationId: 'org-destination',
   defaultLocalProviderId: null,
-  ids: { Post: new Map([['post-source', 'post-destination']]) },
+  ids: {
+    Post: new Map<string, string | null>([['post-source', 'post-destination']]),
+    Notifications: new Map<string, string | null>([['notification-source', 'notification-destination']]),
+    File: new Map<string, string | null>(),
+    StorageProviderConfig: new Map<string, string | null>(),
+  },
   roles: new Map(),
   systemRoles: new Map(),
   permissions: new Map(),
@@ -153,7 +158,10 @@ describe('OrgImportService._stageAssets File inventory', () => {
       const service = new OrgImportService(
         {} as any,
         repository as any,
-        { getLocalAdapterForOrg: async () => adapter } as any,
+        {
+          getLocalAdapterForOrg: async () => adapter,
+          withHostedStorageQuota: async (_org: string, _bytes: number, write: () => Promise<void>) => write(),
+        } as any,
         {} as any,
         {} as any,
         {} as any,
@@ -196,5 +204,104 @@ describe('OrgImportService._stageAssets File inventory', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+describe('OrgImportService._mapRow File provenance', () => {
+  it('drops the archived backend because imported assets are staged on the platform base', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+    maps.ids.StorageProviderConfig.set('archived-s3-config', 'imported-s3-config');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://cdn.archived.example.com/key.png',
+        storageProviderId: 'archived-s3-config',
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row).toMatchObject({ id: 'file-destination' });
+    expect(row.storageProviderId).toBeNull();
+  });
+
+  it('clears a retained original TIFF path because the archive does not carry those bytes', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://source.example.com/scan.png',
+        metadata: {
+          mimeType: 'image/png',
+          width: 640,
+          originalTiffPath: 'https://source.example.com/scan.tif',
+        },
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row.metadata).toEqual({ mimeType: 'image/png', width: 640 });
+    expect(row.metadata).not.toHaveProperty('originalTiffPath');
+  });
+
+  it('clears a source generatedPosterUrl because the archive does not carry the poster bytes', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://source.example.com/clip.mp4',
+        metadata: {
+          mime: 'video/mp4',
+          generatedPosterUrl: 'https://source.example.com/poster.jpg',
+        },
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row.metadata).toEqual({ mime: 'video/mp4' });
+    expect(row.metadata).not.toHaveProperty('generatedPosterUrl');
+  });
+});
+
+describe('OrgImportService._mapRow notification targeting', () => {
+  const mapNotification = (targetUserId?: string | null) => {
+    const maps = makeMaps();
+    maps.users.set('member-source', 'owner-destination');
+    return (makeService() as any)._mapRow(
+      'Notifications',
+      {
+        id: 'notification-source',
+        organizationId: 'org-source',
+        content: 'Targeted notice',
+        ...(targetUserId !== undefined ? { targetUserId } : {}),
+      },
+      maps,
+      new Map(),
+    );
+  };
+
+  it('remaps a targeted imported notification to the destination owner', () => {
+    expect(mapNotification('member-source').targetUserId).toBe('owner-destination');
+  });
+
+  it('falls back to the destination owner when the archived target user is not a member', () => {
+    expect(mapNotification('removed-source-user').targetUserId).toBe('owner-destination');
+  });
+
+  it('keeps org-wide imported notifications untargeted', () => {
+    expect(mapNotification(null).targetUserId).toBeNull();
   });
 });

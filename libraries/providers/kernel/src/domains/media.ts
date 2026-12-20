@@ -14,6 +14,21 @@ export interface MediaProviderCapabilities {
   videoBg?: boolean;
   videoUpscale?: boolean;
   videoToVideo?: boolean;
+
+  /**
+   * Whether video generation can honour a requested output orientation
+   * (`MediaGenerateOptions.aspectRatio` / `aspect`). Omitted means yes.
+   * Source/avatar-driven adapters whose frame is fixed by the input (D-ID,
+   * Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and providers with
+   * no aspect/size request parameter (MiniMax) set this to false so the public
+   * API can report `outputOrientationApplied: false` instead of silently
+   * implying the request changed the output.
+   *
+   * This is the provider-wide default; per-request exceptions (e.g. an
+   * image-to-video model that has no aspect parameter) are decided by
+   * `videoOrientationApplies()`.
+   */
+  videoOrientation?: boolean;
 }
 
 export interface MediaArtifactMetadata {
@@ -74,6 +89,13 @@ export function resolveApiKey(options?: MediaCredentialOptions): string | undefi
 export interface MediaCredentialOptions {
   apiKey?: string;
   credentials?: Record<string, string>;
+}
+
+// Optional poll-time context for adapters whose status endpoint returns a
+// different result shape per operation (e.g. Replicate STT returns transcript
+// text instead of an artifact URL).
+export interface MediaPollOptions extends MediaCredentialOptions {
+  operation?: string;
 }
 
 export interface MediaGenerateOptions extends MediaCredentialOptions {
@@ -154,6 +176,11 @@ export interface MediaSlideshowResult {
 export interface MediaPollResult {
   status: 'pending' | 'completed' | 'failed';
   artifactUrl?: string;
+  // Inline text result for text-producing operations (STT transcripts). When
+  // present on a completed poll the lifecycle stores it as a document rather
+  // than downloading artifactUrl.
+  text?: string;
+  segments?: { text: string; start?: number; end?: number }[];
   slideshow?: MediaSlideshowResult;
   // Additional finished artifacts from the SAME generation (e.g. Suno returns 2 clips). The
   // primary lands as the job's artifact; each extra is landed by the lifecycle as its own
@@ -219,7 +246,19 @@ export interface MediaCapability {
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
   generateAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
 
-  pollJob?(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult>;
+  /**
+   * Whether this adapter can honour a requested output orientation for the
+   * specific model/operation in `options`. Only consulted when the provider's
+   * `capabilities.videoOrientation` is not false. Return false for a request
+   * whose selected model/operation has no aspect/size input (e.g. Kling/fal/
+   * Wan/Qwen image-to-video, a Replicate/ElevenLabs/fal model that does not
+   * declare `aspect_ratio`, or a Replicate image-to-video model that ignores it
+   * once a source image is supplied); the caller then sends no orientation settings and
+   * reports `outputOrientationApplied: false` instead of pretending it applied.
+   */
+  videoOrientationApplies?(options: MediaGenerateOptions): boolean;
+
+  pollJob?(jobId: string, options?: MediaPollOptions): Promise<MediaPollResult>;
   listModels?(operation: MediaOperation, options?: MediaCredentialOptions): Promise<MediaModelOption[]>;
   testConnection?(options?: MediaCredentialOptions): Promise<MediaTestConnectionResult>;
 

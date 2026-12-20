@@ -42,6 +42,10 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
     createColor: undefined as string | null | undefined,
     storedColor: undefined as string | null | undefined,
     redSelectedAfterReload: false,
+    createGoals: null as any,
+    storedGoals: null as any,
+    editGoalTarget: null as string | null,
+    updatedGoals: null as any,
     updateColor: undefined as string | null | undefined,
     clearedColor: undefined as string | null | undefined,
     defaultSelectedAfterClear: false,
@@ -59,13 +63,15 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   let createdId = '';
   let campaignsUrl = '';
 
-  const readCampaignColor = async () => {
+  const readCampaign = async () => {
     if (!createdId || !campaignsUrl) return undefined;
     const response = await page.request.get(campaignsUrl);
     if (!response.ok()) return undefined;
     const campaigns = await response.json();
-    return campaigns.find((campaign: any) => campaign.id === createdId)?.color;
+    return campaigns.find((campaign: any) => campaign.id === createdId);
   };
+
+  const readCampaignColor = async () => (await readCampaign())?.color;
 
   const openEdit = async () => {
     const card = page.locator(`a[href="/campaigns/${createdId}"]`);
@@ -149,6 +155,11 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
 
       await page.getByRole('button', { name: '#e5484d', exact: true }).click();
 
+      // Add a goal on the v1.7.0 New Campaign form (KAN-95): type + target.
+      await page.getByRole('button', { name: /add goal/i }).click();
+      await page.locator('select[name="goals.0.metric"]').selectOption('likes');
+      await page.getByLabel('Target', { exact: true }).fill('250');
+
       const saveBtn = page.getByRole('button', { name: /^create campaign$/i }).first();
       if (await saveBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
         const createResponsePromise = page.waitForResponse(
@@ -165,6 +176,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
           findings.createColor = createResponse.request().postDataJSON().color;
           const createdCampaign = await createResponse.json();
           createdId = createdCampaign.id;
+          findings.createGoals = createdCampaign.goals;
         }
       } else {
         findings.gaps.push('GAP: Create campaign button not found');
@@ -178,7 +190,9 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
       // Verify the new campaign appears in the list.
       const created = page.getByText(uniqueName).first();
       findings.created = await created.isVisible({ timeout: 6000 }).catch(() => false);
-      findings.storedColor = await readCampaignColor();
+      const storedCampaign = await readCampaign();
+      findings.storedColor = storedCampaign?.color;
+      findings.storedGoals = storedCampaign?.goals ?? null;
       if (!findings.created) {
         findings.notes.push(
           `created campaign "${uniqueName}" did not appear in list (status=${findings.createStatus})`,
@@ -212,6 +226,11 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
           findings.notes.push('EDIT_FILL_ERROR: ' + String(e.message).slice(0, 60)),
         );
 
+        // The saved goal round-trips into the edit dialog; change its target.
+        const goalTarget = page.getByLabel('Target', { exact: true }).first();
+        findings.editGoalTarget = await goalTarget.inputValue().catch(() => null);
+        await goalTarget.fill('300');
+
         await page.getByRole('button', { name: /^default$/i }).click();
         const updateBtn = page.getByRole('button', { name: /^save changes$/i }).first();
         if (await updateBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
@@ -241,6 +260,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
         }
 
         findings.clearedColor = await readCampaignColor();
+        findings.updatedGoals = (await readCampaign())?.goals ?? null;
         await page.reload({ waitUntil: 'networkidle' });
         await openEdit();
         const defaultSwatch = page.getByRole('button', { name: /^default$/i });
@@ -327,6 +347,7 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   console.log(`deleted     : ${findings.deleted} (DELETE status ${findings.deleteStatus})`);
   console.log(`color       : POST ${findings.createColor} → GET ${findings.storedColor} → PUT ${findings.updateColor} → GET ${findings.clearedColor}`);
   console.log(`color UI    : red after reload=${findings.redSelectedAfterReload}, default after clear=${findings.defaultSelectedAfterClear}`);
+  console.log(`goals       : POST ${JSON.stringify(findings.createGoals)} → GET ${JSON.stringify(findings.storedGoals)} → edit target ${findings.editGoalTarget} → PUT ${JSON.stringify(findings.updatedGoals)}`);
   if (findings.gaps.length) {
     console.log('\nGAPS:');
     for (const g of findings.gaps) console.log(`    🔴 ${g}`);
@@ -351,5 +372,9 @@ test('campaigns CRUD — create / update / delete', async ({ page }) => {
   expect(findings.updateColor).toBeNull();
   expect(findings.clearedColor).toBeNull();
   expect(findings.defaultSelectedAfterClear).toBe(true);
+  expect(findings.createGoals).toEqual([{ metric: 'likes', target: 250 }]);
+  expect(findings.storedGoals).toEqual([{ metric: 'likes', target: 250 }]);
+  expect(findings.editGoalTarget).toBe('250');
+  expect(findings.updatedGoals).toEqual([{ metric: 'likes', target: 300 }]);
   expect(findings.deleted).toBe(true);
 });

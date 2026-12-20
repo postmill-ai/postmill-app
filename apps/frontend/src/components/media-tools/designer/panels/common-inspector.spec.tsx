@@ -5,9 +5,12 @@ import { CommonInspector } from './common-inspector';
 import { createDesignerStore, type DesignerElement } from '../designer.store';
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = { designer_blend_multiply: 'Multiplizieren' };
+  return {
+    useT: () => (key: string, fallback: string) => translations[key] ?? fallback,
+  };
+});
 
 const element = (type: DesignerElement['type']): DesignerElement =>
   ({
@@ -44,7 +47,7 @@ describe('CommonInspector blend modes', () => {
     const select = screen.getByRole('combobox', { name: 'Blend mode' });
     expect(select.querySelectorAll('option')).toHaveLength(SELECTABLE_BLEND_MODES.length);
     expect(screen.getByRole('option', { name: 'Normal' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'Multiply' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Multiplizieren' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Screen' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Overlay' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Soft Light' })).toBeTruthy();
@@ -277,6 +280,112 @@ describe('CommonInspector geometry history', () => {
     expect(store.getState().isDirty).toBe(false);
   });
 
+  it('aligns a single layer flush with the canvas edges like release', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('shape'), id: 'a', x: 10, y: 10, width: 100.4, height: 50.6,
+    });
+    const ids = ['a'];
+    store.getState().setSelectedIds(ids);
+    const { rerender } = render(<CommonInspector selected={children(store)} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align right' }));
+    rerender(<CommonInspector selected={children(store)} ids={ids} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Align bottom' }));
+
+    expect(children(store)[0]).toMatchObject({ x: 1080 - 100.4, y: 1080 - 50.6 });
+  });
+
+  it('adds no history when aligning fractional left edges that already match', () => {
+    const store = createDesignerStore();
+    for (const [id, y] of [['a', 0], ['b', 200]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: 100.5, y, width: 100, height: 100,
+      });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('adds no history when aligning layers that are already aligned', () => {
+    const store = createDesignerStore();
+    for (const [id, y] of [['a', 0], ['b', 200]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: 100, y, width: 100, height: 100,
+      });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('does not move a locked layer when aligning', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      ...element('shape'), id: 'free', x: 100, y: 0, width: 100, height: 100,
+    });
+    store.getState().addElement({
+      ...element('shape'), id: 'locked', x: 300, y: 200, width: 100, height: 100,
+    });
+    store.getState().updateElement('locked', { locked: true });
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align left edges' }));
+
+    expect(children(store).find((el) => el.id === 'locked')).toMatchObject({ x: 300 });
+    expect(children(store).find((el) => el.id === 'free')).toMatchObject({ x: 100 });
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a locked middle layer in place when distributing', () => {
+    const store = createDesignerStore();
+    for (const [id, x] of [['a', 0], ['locked', 10], ['c', 300]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x, y: 0, width: 100, height: 100,
+      });
+    }
+    store.getState().updateElement('locked', { locked: true });
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+
+    expect(children(store).find((el) => el.id === 'locked')).toMatchObject({ x: 10 });
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('commits a typed width once on blur so one Undo restores the original width', () => {
     const store = createDesignerStore();
     store.getState().addElement({ ...element('image'), width: 486, height: 864 });
@@ -347,5 +456,52 @@ describe('CommonInspector tab ownership', () => {
     expect(backward.textContent).toBe('↓ Backward');
     expect(forward.textContent).toBe('↑ Forward');
     expect(backward.parentElement?.className).toContain('grid-cols-2');
+  });
+});
+
+describe('CommonInspector distribution history', () => {
+  it('does not dirty or add history when distribution leaves a group and its members in place', () => {
+    const store = createDesignerStore();
+    for (const [id, position] of [['a', 100], ['b', 300]] as const) {
+      store.getState().addElement({
+        ...element('shape'), id, x: position, y: position,
+      });
+    }
+    store.getState().groupSelection(['a', 'b']);
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute vertically' }));
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('commits one Undo entry when distribution moves a layer', () => {
+    const store = createDesignerStore();
+    for (const [id, position] of [['a', 0], ['b', 10], ['c', 300]] as const) {
+      store.getState().addElement({ ...element('shape'), id, x: position });
+    }
+    const selected = children(store);
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+
+    expect(children(store).map((el) => el.x)).toEqual([0, 150, 300]);
+    expect(store.getState().history).toHaveLength(before.history.length + 1);
+    expect(store.getState().isDirty).toBe(true);
+    act(() => store.getState().undo());
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().isDirty).toBe(false);
   });
 });

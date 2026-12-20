@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
+import { ValidationPipe } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import fs from 'fs';
@@ -9,7 +10,7 @@ import { AdminOrgsController } from './admin.orgs.controller';
 import {
   LimitOverridesDto,
 } from '@postmill-ai/nestjs-libraries/dtos/billing/limit-overrides.dto';
-import { ManageAddonsDto } from '@postmill-ai/nestjs-libraries/dtos/billing/manage-addons.dto';
+import { ManageAddonsDto, MAX_ADDON_PACKS } from '@postmill-ai/nestjs-libraries/dtos/billing/manage-addons.dto';
 import { ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { User } from '@prisma/client';
 
@@ -40,7 +41,7 @@ describe('AdminOrgsController — registration (proves auth middleware applies)'
 describe('AdminOrgsController.setLimitOverrides', () => {
   const makeController = () => {
     const service = { setLimitOverrides: vi.fn().mockResolvedValue({}) };
-    const controller = new AdminOrgsController(service as any);
+    const controller = new AdminOrgsController(service as any, {} as any);
     return { controller, service };
   };
 
@@ -63,6 +64,39 @@ describe('AdminOrgsController.setLimitOverrides', () => {
       channel: 500,
       team_members: null,
     });
+  });
+});
+
+describe('AdminOrgsController.releaseDeletionClaim', () => {
+  const makeController = () => {
+    const deletionService = {
+      releaseOrganizationDeletionClaim: vi
+        .fn()
+        .mockResolvedValue({ id: 'org-1', released: true }),
+    };
+    const controller = new AdminOrgsController(
+      {} as any,
+      deletionService as any
+    );
+    return { controller, deletionService };
+  };
+
+  it('rejects non-super-admin callers with 403', () => {
+    const { controller, deletionService } = makeController();
+    expect(() => controller.releaseDeletionClaim(member, 'org-1')).toThrowError(
+      expect.objectContaining({ status: 403 })
+    );
+    expect(deletionService.releaseOrganizationDeletionClaim).not.toHaveBeenCalled();
+  });
+
+  it('delegates the release to DeletionService for super-admins', async () => {
+    const { controller, deletionService } = makeController();
+    await expect(
+      controller.releaseDeletionClaim(superAdmin, 'org-1')
+    ).resolves.toEqual({ id: 'org-1', released: true });
+    expect(
+      deletionService.releaseOrganizationDeletionClaim
+    ).toHaveBeenCalledWith('org-1');
   });
 });
 
@@ -147,5 +181,30 @@ describe('ManageAddonsDto', () => {
     const dto = plainToInstance(ManageAddonsDto, { type: 'channels', packs: 0 });
     const errors = await validate(dto, PIPE);
     expect(errors.some((e) => e.property === 'packs')).toBe(true);
+  });
+
+  it('accepts the maximum number of packs and rejects packs above it', async () => {
+    const atMax = plainToInstance(ManageAddonsDto, {
+      type: 'channels',
+      packs: MAX_ADDON_PACKS,
+    });
+    expect(await validate(atMax, PIPE)).toHaveLength(0);
+
+    const aboveMax = plainToInstance(ManageAddonsDto, {
+      type: 'channels',
+      packs: MAX_ADDON_PACKS + 1,
+    });
+    const errors = await validate(aboveMax, PIPE);
+    expect(errors.some((e) => e.property === 'packs')).toBe(true);
+  });
+
+  it('rejects packs above the bound with 400 through the validation pipe', async () => {
+    const pipe = new ValidationPipe(PIPE);
+    await expect(
+      pipe.transform(
+        { type: 'channels', packs: MAX_ADDON_PACKS + 1 },
+        { type: 'body', metatype: ManageAddonsDto }
+      )
+    ).rejects.toMatchObject({ status: 400 });
   });
 });

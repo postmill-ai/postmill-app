@@ -54,9 +54,16 @@ export interface ProviderModule<Caps = unknown, Capability = unknown> {
   metadata?: ProviderMetadata;             // kernel/src/domains/metadata.ts
   create(ctx: ProviderRuntimeContext): Capability;
   validateCredentials?(ctx: ProviderRuntimeContext): Promise<CredentialValidationResult>;
+  invalidate?(): void;  // drop process-level client caches on credential/config change
   health?: ProviderHealth;
 }
 ```
+
+- `invalidate()` is called by `ProviderResolutionService.invalidate` / `invalidateOrg`. Modules whose
+  `create()` returns a process-level singleton adapter with a credential-keyed client cache (e.g.
+  OpenRouter) must clear it here; `createOpenAI`-style clients should use the kernel's bounded
+  `BoundedProviderCache` and forward its `clear()` from this hook. Do not retain rotated credentials
+  past the config write that replaced them.
 
 - `ProviderRuntimeContext` = `{ credentials, encryption, fetch, logger, telemetry, redis?, orgId?, extras? }` (`redis` is the shared backend client for cross-replica provider state such as webhook replay-token claims).
   `create()` must be pure — no network at construction (conformance-tested).
@@ -182,7 +189,7 @@ interface. Required-method matrix (verified against the spec, which cross-checks
 |---|---|
 | social | `post`, `generateAuthUrl`, `authenticate`, `maxLength`, `checkValidity` |
 | media | `generateImage`, `generateVideo`, `generateAudio`, `generateAvatar` |
-| storage | `uploadSimple`, `uploadFile`, `removeFile`, `readFile`, `writeBuffer`, `testConnection`, `listFiles`, `getFileUrl`, `deleteFile`, `getUsageBytes` (10) |
+| storage | `uploadSimple`, `uploadFile`, `removeFile`, `testConnection`, `listFiles`, `getFileUrl`, `deleteFile`, `getUsageBytes`, `writeBuffer`, `writeFileStream`, `readFile`, `readFileStream` (12) |
 | shortlink | `createShortLink`, `validateCredentials`, `resolveDomain` |
 | ai | `listModels`, `validateCredentials`, `createLanguageModel`, `createLangchainModel` |
 | vpn | `validateConfig` |
@@ -214,9 +221,9 @@ generator script exists in-repo — maintain it by hand:
 - Add a row `| package | domain | providerId | version | status | has-spec? |` (alphabetical
   within its domain section).
 - Update the header counts: **Modules** (`providerModules.length`), **Packages**, **Packages
-  with at least one spec**, and the per-domain module counts
-  (currently: ai=30, auth=10, comms=5, contentpack=4, email=7, media=37, payments=4,
-  shortlink=20, social=45, storage=14, vpn=16 — verify against the file, they drift).
+  with at least one spec**, and the per-domain module counts. Copy the current values from
+  `PROVIDERS_INVENTORY.md` at the time of the update rather than relying on a copy kept here,
+  which can drift out of date.
 
 ## Resolution & APIs
 
@@ -238,7 +245,7 @@ generator script exists in-repo — maintain it by hand:
 | `agents/providers/ai.md` | Adding an LLM provider (BYOK); model categories, hubs vs direct. |
 | `agents/providers/social.md` | Adding a posting channel; OAuth flow, composer UI, 45+ channels. |
 | `agents/providers/media.md` | Adding a media-generation studio; descriptors, studio page, nav. |
-| `agents/providers/storage.md` | Adding an upload/storage backend (S3-family, 10-method contract). |
+| `agents/providers/storage.md` | Adding an upload/storage backend (S3-family, 12-method contract). |
 | `agents/providers/shortlink.md` | Adding a URL shortener; `BaseShortLinkAdapter`. |
 | `agents/providers/vpn.md` | Adding a VPN egress region (SOCKS5/HTTP-CONNECT). |
 | `agents/providers/contentpack.md` | Adding a premium stock/content-pack source. |
@@ -258,7 +265,7 @@ generator script exists in-repo — maintain it by hand:
 | shortlink, vpn, contentpack, storage | No | Catalog-driven settings kits render from manifest `credentialFields`. |
 | email | No | Env-only credentials (e.g. `resend` reads `process.env.EMAIL_API_KEY`); no per-org config UI. |
 | payments | No (usually) | Env-only. The billing pages read `GET /billing/config` and the layout-injected `useVariables().payments` to pick the checkout flow (`embedded` = Stripe.js, `hosted` = redirect, `native` = app-store copy); a new hosted provider needs no UI work. |
-| auth | No | Managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
+| auth | **Yes** | Add the provider's button to `providerComponents` in `apps/frontend/src/components/auth/login.tsx` — advertised providers without an entry are filtered out of the login page's "Continue With" row. Add its callback path to `callbackProvider` in `apps/frontend/src/proxy.ts` only when its OAuth callback lands outside `/auth`. See `agents/providers/auth.md` § Frontend registration. Credentials are managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
 
 ## Checklist
 

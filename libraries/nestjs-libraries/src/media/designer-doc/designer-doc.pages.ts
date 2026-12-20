@@ -11,6 +11,7 @@ import type {
   DesignerElement,
   DesignerOutput,
   DesignerPageContent,
+  VideoOutput,
 } from './designer-doc.schema';
 import { MAX_PAGES_PER_OUTPUT } from './designer-doc.limits';
 import { genId } from './designer-doc.migrate';
@@ -135,6 +136,67 @@ export const removePageAt = (
   }
   const pages = (output.pages ?? []).filter((_, i) => i !== pageNumber - 1);
   return { ...output, pages: pages.length ? pages : undefined };
+};
+
+/**
+ * Page index to keep selected after `movePage(from, to)` reorders an output:
+ * the moved page stays selected when it was current, and a current page the
+ * move crosses stays selected (its index shifts one slot to keep the same page
+ * under the cursor). Any other page's index is unchanged. Mirrors
+ * `movePage`'s no-op/no-invalid rule.
+ */
+export const currentPageAfterReorder = (
+  currentPage: number,
+  from: number,
+  to: number
+): number => {
+  if (from === to) return currentPage;
+  if (currentPage === from) return to;
+  // Moving later (from < to) shifts pages in (from, to] one slot earlier.
+  if (from < currentPage && currentPage <= to) return currentPage - 1;
+  // Moving earlier (to < from) shifts pages in [to, from) one slot later.
+  if (to <= currentPage && currentPage < from) return currentPage + 1;
+  return currentPage;
+};
+
+/** Index of the page with this exact children array, or null when absent. */
+const indexOfChildren = (
+  output: Pick<DesignerOutput, 'children' | 'pages'>,
+  children: DesignerElement[]
+): number | null => {
+  if (output.children === children) return 0;
+  const index =
+    output.pages?.findIndex((candidate) => candidate.children === children) ?? -1;
+  return index >= 0 ? index + 1 : null;
+};
+
+/**
+ * Page index to keep selected after an undo/redo swaps the current output for a
+ * historical snapshot. Reorders preserve page objects (and extra-page ids), so
+ * follow the edited page instead of keeping its old index. Page 1 has no id, so
+ * its children array is used as the identity and can be found in either slot.
+ * Falls back to clamping when the page no longer exists in the snapshot.
+ */
+export const currentPageAfterHistory = (
+  from: DesignerOutput | VideoOutput | undefined,
+  currentPage: number,
+  to: DesignerOutput | VideoOutput | undefined
+): number => {
+  const source = from && 'children' in from ? from : undefined;
+  const target = to && 'children' in to ? to : undefined;
+  const targetCount = target ? pageCount(target) : 1;
+  const clamp = (page: number) => Math.max(0, Math.min(page, targetCount - 1));
+  if (!source || !target) return clamp(currentPage);
+
+  const page = Math.max(0, Math.min(currentPage, pageCount(source) - 1));
+  const extra = page > 0 ? source.pages?.[page - 1] : undefined;
+  if (extra) {
+    const byId =
+      target.pages?.findIndex((candidate) => candidate.id === extra.id) ?? -1;
+    if (byId >= 0) return byId + 1;
+    return indexOfChildren(target, extra.children) ?? clamp(page);
+  }
+  return indexOfChildren(target, source.children) ?? clamp(page);
 };
 
 /**

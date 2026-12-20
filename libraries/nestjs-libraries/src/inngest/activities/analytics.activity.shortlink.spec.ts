@@ -1,6 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -176,7 +180,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     it('collects a historical link through its recorded provider, not the active one', async () => {
       const bitly = stubAdapter({ identifier: 'bitly' });
       const rebrandly = stubAdapter({ identifier: 'rebrandly' });
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -407,7 +411,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('fetches link stats and upserts snapshots', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -494,7 +498,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('parses clicks as integer and defaults to 0 for NaN', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue([
@@ -630,6 +634,31 @@ describe('AnalyticsActivity — short-link snapshots', () => {
   // pruneShortLinkSnapshots
   // ---------------------------------------------------------------------------
   describe('pruneShortLinkSnapshots', () => {
+    // 2026-11-01 23:30 America/Los_Angeles (PST, after the Nov 1 fall-back).
+    // Pinning the clock keeps these tests independent of when they run; the
+    // 90-day window crosses the DST transition, where subtracting hours in
+    // local time used to land on a different calendar day than subtracting
+    // calendar days. Simulating the Los Angeles host zone matters on UTC CI,
+    // where a local-time dayjs() cutoff otherwise matches the UTC one.
+    const pinnedNow = new Date('2026-11-02T07:30:00.000Z');
+    const expectedCutoff = (days: number) =>
+      dayjs.utc(pinnedNow).subtract(days * 24, 'hour').startOf('day').toDate();
+
+    beforeEach(() => {
+      // Pin both the fake-timer clock and the real Date constructor captured by
+      // createHostDate, so HostDate's no-argument constructor sees pinnedNow.
+      vi.spyOn(Date, 'now').mockReturnValue(pinnedNow.getTime());
+      vi.useFakeTimers();
+      vi.setSystemTime(pinnedNow);
+      vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
     it('prunes snapshots older than the default 90-day retention', async () => {
       mockPruneSnapshots.mockResolvedValue({ count: 5 });
 
@@ -637,8 +666,8 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
       expect(mockPruneSnapshots).toHaveBeenCalledWith('org-1', expect.any(Date));
       const before = mockPruneSnapshots.mock.calls[0][1];
-      const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
-      expect(before.getTime()).toBe(expectedBefore.getTime());
+      expect(before.toISOString()).toBe('2026-08-04T00:00:00.000Z');
+      expect(before.getTime()).toBe(expectedCutoff(90).getTime());
     });
 
     it('honors ANALYTICS_POST_RETENTION_DAYS env override', async () => {
@@ -651,10 +680,35 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         await activity.pruneShortLinkSnapshots('org-1');
 
         const before = mockPruneSnapshots.mock.calls[0][1];
-        const expectedBefore = dayjs().subtract(30, 'day').startOf('day').toDate();
+        const expectedBefore = expectedCutoff(30);
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
+      }
+    });
+
+    it('keeps fractional retention windows in hours on the UTC cutoff', async () => {
+      const prev = process.env.ANALYTICS_POST_RETENTION_DAYS;
+      process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+
+      try {
+        mockPruneSnapshots.mockResolvedValue({ count: 0 });
+
+        await activity.pruneShortLinkSnapshots('org-1');
+
+        const before = mockPruneSnapshots.mock.calls[0][1];
+        expect(before.toISOString()).toBe('2026-11-01T00:00:00.000Z');
+        expect(before.getTime()).toBe(expectedCutoff(0.5).getTime());
+      } finally {
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -668,10 +722,14 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         await activity.pruneShortLinkSnapshots('org-1');
 
         const before = mockPruneSnapshots.mock.calls[0][1];
-        const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
+        const expectedBefore = expectedCutoff(90);
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -685,10 +743,14 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         await activity.pruneShortLinkSnapshots('org-1');
 
         const before = mockPruneSnapshots.mock.calls[0][1];
-        const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
+        const expectedBefore = expectedCutoff(90);
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -702,10 +764,14 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         await activity.pruneShortLinkSnapshots('org-1');
 
         const before = mockPruneSnapshots.mock.calls[0][1];
-        const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
+        const expectedBefore = expectedCutoff(90);
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
   });

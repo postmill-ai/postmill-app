@@ -122,6 +122,37 @@ describe('MeweProvider.groups (FETCH-06)', () => {
 
     expect(result).toEqual([]);
   });
+
+  it('signs group listing with the channel-bound app credentials', async () => {
+    const provider = new MeweProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValue(mockResponse({ groups: [], nextPage: null }));
+
+    await provider.groups(
+      'access-token',
+      {},
+      'provider-id',
+      makeIntegration(),
+      {
+        client_id: 'second-app-id',
+        client_secret: 'second-api-key',
+        instanceUrl: 'https://mewe.example',
+      }
+    );
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://mewe.example/api/dev/groups',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-App-Id': 'second-app-id',
+          'X-Api-Key': 'second-api-key',
+          Authorization: 'Bearer access-token',
+        }),
+      }),
+      'mewe-groups'
+    );
+  });
 });
 
 describe('MeweProvider authenticate / post / upload SSRF guard (B-02)', () => {

@@ -267,7 +267,7 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       return [];
     }
     if (state.status === 'canceled') {
-      return [{ type: 'subscription.canceled', customerRef: token }];
+      return [{ type: 'subscription.canceled', customerRef: token, providerSubscriptionRef: token }];
     }
     const events: NormalizedPaymentEvent[] = [];
     if (kind === 'renewed') {
@@ -348,7 +348,13 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       return {
         eventId,
         eventType: 'rtdn.voided',
-        events: [{ type: 'subscription.canceled', customerRef: notification.voidedPurchaseNotification.purchaseToken }],
+        events: [
+          {
+            type: 'subscription.canceled',
+            customerRef: notification.voidedPurchaseNotification.purchaseToken,
+            providerSubscriptionRef: notification.voidedPurchaseNotification.purchaseToken,
+          },
+        ],
       };
     }
     const sub = notification.subscriptionNotification;
@@ -423,7 +429,11 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
       case RTDN.REVOKED:
       case RTDN.EXPIRED:
         // By ref only: for a rotated-out token this finds nothing and no-ops.
-        return { eventId, eventType, events: [{ type: 'subscription.canceled', customerRef: token }] };
+        return {
+          eventId,
+          eventType,
+          events: [{ type: 'subscription.canceled', customerRef: token, providerSubscriptionRef: token }],
+        };
       default:
         return { eventId, eventType, events: [] };
     }

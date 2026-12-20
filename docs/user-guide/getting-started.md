@@ -12,8 +12,9 @@ Visit your Postmill instance and complete the signup form. You will need:
 - A secure password
 - Your organization name
 
-After registration, check your email for the activation link. Click it to verify your account and
-log in. The first user of an organization becomes its **Owner** (full access including billing —
+After registration, check your email for the activation link. Click it and choose your password to
+finish activating your account; it replaces the password you entered when signing up. The first
+user of an organization becomes its **Owner** (full access including billing —
 see [team roles](./team-and-roles.md)). Depending on how your instance is configured, you may
 also be able to sign in with Google, GitHub, or your company's OIDC identity provider.
 
@@ -35,12 +36,12 @@ channels across social media, chat platforms, blogging platforms, and email:
 
 | # | Channel            | Identifier           | Auth Method               |
 |---|--------------------|----------------------|---------------------------|
-| 1 | X                  | `x`                  | OAuth 2.0                 |
+| 1 | X                  | `x`                  | OAuth 1.0a (Consumer Keys) |
 | 2 | LinkedIn           | `linkedin`           | OAuth 2.0                 |
 | 3 | LinkedIn Page      | `linkedin-page`      | OAuth 2.0                 |
 | 4 | Reddit             | `reddit`             | OAuth 2.0                 |
 | 5 | Instagram Business | `instagram`          | Facebook OAuth            |
-| 6 | Instagram Standalone | `instagram-standalone` | Username + Password   |
+| 6 | Instagram Standalone | `instagram-standalone` | OAuth 2.0 (Instagram Login) |
 | 7 | Facebook Page      | `facebook`           | OAuth 2.0                 |
 | 8 | Threads            | `threads`            | OAuth 2.0                 |
 | 9 | YouTube            | `youtube`            | OAuth 2.0                 |
@@ -139,4 +140,4 @@ Postmill is organized into these sections, accessible from the left sidebar:
   guided tour points out the main controls. **Skip tour** closes it, ticking **Don't show tours
   again** turns tours off, and the avatar menu → **Replay this page's tour** shows it again.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

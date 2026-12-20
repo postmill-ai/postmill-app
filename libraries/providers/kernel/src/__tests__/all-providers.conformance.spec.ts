@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import { runDomainConformance } from '../testing/conformance';
 import { SCHEDULED_COMMENT_PROVIDERS } from '../domains/social-capabilities';
+import { STORAGE_REQUIRED_METHODS } from '../domains/storage';
 
 /**
  * Universal provider conformance gate (plan B2 + B3).
@@ -19,22 +20,10 @@ import { SCHEDULED_COMMENT_PROVIDERS } from '../domains/social-capabilities';
 
 // Required (non-optional) methods per domain — verified against
 // libraries/providers/kernel/src/domains/<domain>.ts.
-const REQUIRED_METHODS: Record<string, string[]> = {
+const REQUIRED_METHODS: Record<string, readonly string[]> = {
   social: ['post', 'generateAuthUrl', 'authenticate', 'maxLength', 'checkValidity'],
   media: ['generateImage', 'generateVideo', 'generateAudio', 'generateAvatar'],
-  storage: [
-    'uploadSimple',
-    'removeFile',
-    'readFile',
-    'readFileStream',
-    'writeBuffer',
-    'writeFileStream',
-    'testConnection',
-    'listFiles',
-    'getFileUrl',
-    'deleteFile',
-    'getUsageBytes',
-  ],
+  storage: STORAGE_REQUIRED_METHODS,
   shortlink: ['createShortLink', 'validateCredentials', 'resolveDomain'],
   ai: ['listModels', 'validateCredentials', 'createLanguageModel', 'createLangchainModel'],
   vpn: ['validateConfig'],

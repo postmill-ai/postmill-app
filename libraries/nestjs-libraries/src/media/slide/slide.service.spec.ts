@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SlideService } from './slide.service';
+import {
+  SlideService,
+  MAX_SLIDE_IMAGE_BYTES,
+  SLIDE_IMAGE_TOO_LARGE_MESSAGE,
+} from './slide.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 
 const mockSafeFetch = vi.fn();
 
@@ -114,6 +119,7 @@ describe('SlideService', () => {
       ok: true,
       status: 200,
       arrayBuffer: async () => Buffer.from('fake-png-bytes').buffer,
+      headers: { get: () => null },
     });
     mockMkdtempSync.mockReturnValue('/tmp/postmill-slide-xxx');
     mockReadFileSync.mockReturnValue(fakeVideoBuffer);
@@ -205,6 +211,18 @@ describe('SlideService', () => {
     expect(result).toBe('/uploads/slide-output.mp4');
   });
 
+  it('does not fail a slide job whose completion state is unknown', async () => {
+    const { service, mocks } = makeService();
+    mocks.lifecycle.completeJobWithBuffer.mockRejectedValueOnce(
+      new UnknownCompletionError(new Error('database read unavailable')),
+    );
+
+    const result = await service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' });
+
+    expect(result).toBe('/uploads/slide-output.mp4');
+    expect(mocks.lifecycle.failJob).not.toHaveBeenCalled();
+  });
+
   it('decodes a data: URI image artifact locally instead of fetching it', async () => {
     const { service, mocks } = makeService();
     // OpenRouter returns the generated image inline — safeFetch (http/https
@@ -289,4 +307,115 @@ describe('SlideService', () => {
     const concatWrite = mockWriteFileSync.mock.calls.find((call) => String(call[0]).endsWith('concat.txt'));
     expect(String(concatWrite![1])).toContain('slide-0.jpg');
   });
+
+  it('redacts signed source URLs from download failures and stored job errors', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.textToImage.mockResolvedValueOnce(
+      'https://user:pass@cdn.example.com/slide.png?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+    );
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+
+    const error = await service
+      .generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' })
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe('Image download failed (403) from https://cdn.example.com');
+    expect(mocks.lifecycle.failJob).toHaveBeenCalledWith(expect.anything(), error.message);
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('secret');
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('user:pass');
+  });
+
+  it('rejects an oversized declared slide image Content-Length before reading the body', async () => {
+    const { service, mocks } = makeService();
+    const body = endlessSlideImageBody();
+    const arrayBuffer = vi.fn(async () => {
+      throw new Error('the body must not be read');
+    });
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: body.stream,
+      arrayBuffer,
+      headers: new Headers({
+        'content-length': String(MAX_SLIDE_IMAGE_BYTES + 1),
+        'content-type': 'image/png',
+      }),
+    });
+
+    await expect(
+      service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' }),
+    ).rejects.toThrow(SLIDE_IMAGE_TOO_LARGE_MESSAGE);
+
+    expect(body.pulls()).toBe(0);
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(mocks.lifecycle.failJob).toHaveBeenCalledWith(
+      expect.anything(),
+      SLIDE_IMAGE_TOO_LARGE_MESSAGE,
+    );
+  });
+
+  it.each([
+    ['chunked without Content-Length', {}],
+    ['lying small Content-Length', { 'content-length': '512' }],
+  ])(
+    'aborts an endless slide image stream at the ceiling (%s)',
+    async (_label, extraHeaders) => {
+      const { service } = makeService();
+      const chunkSize = 8 * 1024 * 1024;
+      const body = endlessSlideImageBody(chunkSize);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: body.stream,
+        arrayBuffer: vi.fn(async () => {
+          throw new Error('the capped reader must not call arrayBuffer()');
+        }),
+        headers: new Headers({ ...extraHeaders, 'content-type': 'image/png' }),
+      });
+
+      await expect(
+        service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' }),
+      ).rejects.toThrow(SLIDE_IMAGE_TOO_LARGE_MESSAGE);
+
+      expect(body.pulls()).toBe(Math.floor(MAX_SLIDE_IMAGE_BYTES / chunkSize) + 1);
+    },
+  );
+
+  it('reads a normal remote slide image through the capped reader', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from('normal-image-bytes');
+        },
+      },
+      arrayBuffer: vi.fn(async () => {
+        throw new Error('the capped reader must not call arrayBuffer()');
+      }),
+      headers: new Headers({ 'content-type': 'image/png' }),
+    });
+
+    await expect(
+      service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' }),
+    ).resolves.toBe('/uploads/slide-output.mp4');
+  });
 });
+
+function endlessSlideImageBody(chunkSize = 8 * 1024 * 1024) {
+  let pulls = 0;
+  const stream = {
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        pulls++;
+        yield Buffer.alloc(chunkSize, 1);
+      }
+    },
+  };
+  return { stream, pulls: () => pulls };
+}

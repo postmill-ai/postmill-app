@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   VideoSegmentTransformService,
   MAX_SEGMENT_SPAN_MS,
+  MAX_SOURCE_BYTES,
 } from './video-segment-transform.service';
 
 const mockSafeFetch = vi.fn();
@@ -65,10 +66,12 @@ function makeService() {
   };
   const storage = {
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
   };
   const fileService = {
     getFileByPath: vi.fn().mockResolvedValue(null),
+    deleteFile: vi.fn().mockResolvedValue(undefined),
   };
 
   return {
@@ -154,6 +157,7 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'make it anime',
       trimStartMs: 2000,
       trimEndMs: 5000,
+      userId: 'user-1',
     });
 
     expect(result).toBe('job-1');
@@ -172,8 +176,87 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'make it anime',
       'https://cdn.example.com/uploads/segment.mp4',
+      { userId: 'user-1' },
     );
     expect(mockRmSync).toHaveBeenCalled();
+  });
+
+  it('threads options.userId to videoToVideo for trimmed and whole-source paths', async () => {
+    const { service, mocks } = makeService();
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'make it anime',
+      trimStartMs: 2000,
+      trimEndMs: 5000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'make it anime',
+      'https://cdn.example.com/uploads/segment.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'whole clip',
+      trimStartMs: 0,
+      trimEndMs: 10000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'whole clip',
+      'https://example.com/v.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
+  });
+
+  it('threads the design target source fingerprint through both transform paths', async () => {
+    const { service, mocks } = makeService();
+    const designId = 'design-1';
+    const designTarget = {
+      kind: 'segment' as const,
+      outputIndex: 0,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+      sourceFingerprint: '0123456789abcdef',
+      sourceSrc: '/uploads/clip.mp4',
+      sourceFileId: 'file-1',
+    };
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'trimmed',
+      trimStartMs: 2000,
+      trimEndMs: 5000,
+      userId: 'user-1',
+      designId,
+      designTarget,
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'trimmed',
+      'https://cdn.example.com/uploads/segment.mp4',
+      { userId: 'user-1', designId, designTarget },
+    );
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'whole',
+      trimStartMs: 0,
+      trimEndMs: 10000,
+      userId: 'user-1',
+      designId,
+      designTarget,
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'whole',
+      'https://example.com/v.mp4',
+      { userId: 'user-1', designId, designTarget },
+    );
   });
 
   it('clamps trimEndMs to the probed duration', async () => {
@@ -195,16 +278,56 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'p',
       trimStartMs: 0,
       trimEndMs: 10000,
+      userId: 'user-1',
     });
     expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
-    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'p', 'https://example.com/v.mp4');
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'p',
+      'https://example.com/v.mp4',
+      { userId: 'user-1' },
+    );
+  });
+
+  it('deletes the stored intermediate segment when video-to-video throws', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.videoToVideo.mockRejectedValue(new Error('No media provider configured'));
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://example.com/v.mp4',
+        prompt: 'p',
+        trimStartMs: 2000,
+        trimEndMs: 5000,
+      }),
+    ).rejects.toThrow('No media provider configured');
+
+    expect(mocks.lifecycle.storeInputArtifact).toHaveBeenCalled();
+    expect(mocks.fileService.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
+  });
+
+  it('still surfaces the transform error when cleanup of the segment fails', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.videoToVideo.mockRejectedValue(new Error('No media provider configured'));
+    mocks.fileService.deleteFile.mockRejectedValue(new Error('storage unavailable'));
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://example.com/v.mp4',
+        prompt: 'p',
+        trimStartMs: 2000,
+        trimEndMs: 5000,
+      }),
+    ).rejects.toThrow('No media provider configured');
+
+    expect(mocks.fileService.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
   });
 
   it('reads org-storage files through the storage adapter instead of safeFetch', async () => {
     const { service, mocks } = makeService();
     const adapter = { readFile: vi.fn().mockResolvedValue(Buffer.from('stored-video')) };
     mocks.fileService.getFileByPath.mockResolvedValue({ path: '/uploads/v.mp4', folderId: null });
-    mocks.storage.getLocalAdapterForOrg.mockResolvedValue(adapter);
+    mocks.storage.resolveAdapterForFile.mockResolvedValue({ adapter, configId: null });
 
     await service.transformSegment('org-1', {
       videoUrl: 'https://app.postmill.ai/uploads/v.mp4',
@@ -215,5 +338,74 @@ describe('VideoSegmentTransformService', () => {
 
     expect(adapter.readFile).toHaveBeenCalledWith('/uploads/v.mp4');
     expect(mockSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('redacts signed source URLs from download failures', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+
+    const error = await service
+      .transformSegment('org-1', {
+        videoUrl:
+          'https://user:pass@cdn.example.com/video.mp4?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      })
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe('Video download failed (403) from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('user:pass');
+  });
+
+  it('rejects an oversized stored File from its metadata before reading any bytes', async () => {
+    const { service, mocks } = makeService();
+    mocks.fileService.getFileByPath.mockResolvedValue({
+      path: '/uploads/v.mp4',
+      fileSize: MAX_SOURCE_BYTES + 1,
+      folderId: null,
+    });
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://app.postmill.ai/uploads/v.mp4',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      }),
+    ).rejects.toThrow('Source video exceeds the size limit');
+
+    expect(mocks.storage.resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
+  });
+
+  it('backstops an oversized stored File when fileSize metadata is stale or zero', async () => {
+    const { service, mocks } = makeService();
+    const adapter = { readFile: vi.fn().mockResolvedValue({ length: MAX_SOURCE_BYTES + 1 }) };
+    mocks.fileService.getFileByPath.mockResolvedValue({
+      path: '/uploads/v.mp4',
+      fileSize: 0,
+      folderId: null,
+    });
+    mocks.storage.resolveAdapterForFile.mockResolvedValue({ adapter, configId: null });
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://app.postmill.ai/uploads/v.mp4',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      }),
+    ).rejects.toThrow('Source video exceeds the size limit');
+
+    expect(adapter.readFile).toHaveBeenCalledTimes(1);
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
   });
 });

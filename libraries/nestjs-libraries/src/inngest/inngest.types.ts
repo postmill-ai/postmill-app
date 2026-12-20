@@ -70,11 +70,6 @@ export type InngestEvents = {
       organizationId: string;
     };
   };
-  'streak/cancel': {
-    data: {
-      organizationId: string;
-    };
-  };
   'analytics/backfill': {
     data: {
       integrationId: string;
@@ -100,7 +95,7 @@ export type InngestEvents = {
       userId: string;
       email: string;
       organizationId: string;
-      frequency: 'daily' | 'weekly';
+      frequency: 'instant' | 'daily' | 'weekly';
     };
   };
   'media/render': {

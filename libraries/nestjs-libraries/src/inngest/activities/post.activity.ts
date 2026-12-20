@@ -7,7 +7,14 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
-import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  AuthTokenDetails,
+  PostResponse,
+} from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  redactError,
+  type PostRelease,
+} from '@postmill-ai/provider-kernel';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -15,6 +22,7 @@ import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/w
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import {
   inngest,
   isInngestEnabled,
@@ -24,14 +32,25 @@ import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
-import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
+import {
+  PostsRepository,
+  STALE_PUBLISHING_REVIEW_MESSAGE,
+  StalePublishingFlag,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { v4 as uuidv4 } from 'uuid';
 import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governance/circuit-breaker.service';
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import dayjs from 'dayjs';
+import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
+
+/** Error text recorded on a post whose workspace has no live billing plan (KAN-2707). */
+export const NO_ACTIVE_PLAN_MESSAGE =
+  'This workspace has no active plan. Choose a plan in Settings > Subscription, then retry the post.';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
+// `parentPostId` is retained so the publish handler can recognise a thread
+// child from the slimmed payload (KAN-2774).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
 // `customInstanceDetails`) from the side-loaded `integration` so plaintext
 // secrets never land in Inngest run state. The publish/refresh steps re-read the
@@ -44,7 +63,6 @@ function slimPost(post: any) {
     tags,
     description,
     title,
-    parentPostId,
     deletedAt,
     updatedAt,
     comments,
@@ -98,8 +116,22 @@ export class PostActivity {
   // 0.7: atomic publish-state claim. Delegates to the repository's
   // `updateMany({ state: 'QUEUE' → 'PUBLISHING' })` which returns the row count
   // (1 = this run won the claim, 0 = a concurrent/stale run already claimed it).
-  async claimForPublish(id: string, orgId: string) {
-    return this._postsRepository.claimForPublish(id, orgId);
+  // KAN-948: the same write records the claim marker + Inngest run id so a later
+  // recovery sweep knows the row was at least claimed. The attempt stamp is
+  // written separately, immediately before the provider call.
+  async claimForPublish(id: string, orgId: string, runId?: string) {
+    return this._postsRepository.claimForPublish(id, orgId, runId);
+  }
+
+  // KAN-2817: follow-up thread children use this claim when the run has just
+  // published or seeded their parent. It accepts QUEUE, DRAFT and ERROR, and
+  // leaves PUBLISHING/PUBLISHED rows to their owner / repost rule.
+  async claimChildForPublish(id: string, orgId: string, runId?: string) {
+    return this._postsRepository.claimChildForPublish(id, orgId, runId);
+  }
+
+  async markPublishAttempt(id: string, orgId: string) {
+    return this._postsRepository.markPublishAttempt(id, orgId);
   }
 
   async claimForRepeat(
@@ -193,7 +225,7 @@ export class PostActivity {
         {
           integrationId: integration.id,
           providerId: integration.providerIdentifier,
-          error: (err as Error)?.message,
+          error: redactError((err as Error)?.message || String(err), 500),
         }
       );
       return empty;
@@ -218,11 +250,67 @@ export class PostActivity {
     return ((full as unknown) as Integration) ?? integration;
   }
 
+  /**
+   * KAN-2371: state-update half of the missing-post sweep. Runs in its own
+   * durable step so the flagged row identities are memoized before any
+   * cancel/notification side effect attempt. Once these writes move rows out
+   * of PUBLISHING, a re-run would not find them again, so the returned list
+   * must drive the retriable side effects rather than a second query.
+   */
+  async recoverStalePublishing(): Promise<StalePublishingFlag[]> {
+    // KAN-1084: rows past the automatic recovery window are surfaced as retryable
+    // ERROR instead of being dispatched months late or sitting nonterminal
+    // forever. QUEUE flagging runs first so the finder never sees them.
+    await this._postService.flagAgedOutQueueAsError();
+    // KAN-1084: PUBLISHING rows past the requeue floor become ERROR too, but only
+    // after the 3-hour updatedAt grace so a just-claimed live run is not flagged.
+    await this._postService.flagAgedOutPublishingAsError();
+
+    // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
+    // run loss after the atomic claim). Only rows that were claimed but never
+    // attempted go back to QUEUE for the finder; rows that may already have
+    // published are flagged for an operator instead. Idempotent.
+    const recovery = await this._postService.recoverStalePublishing();
+
+    if (recovery.flagged.length) {
+      this.logger.error(
+        `Publish outcome unknown for ${recovery.flagged.length} stale PUBLISHING post(s); ` +
+          `flagged for operator review: ${recovery.flagged
+            .map((row) => row.id)
+            .join(', ')}`
+      );
+    }
+
+    return recovery.flagged;
+  }
+
+  /**
+   * KAN-2371: side-effect half of the stale PUBLISHING recovery. Receives the
+   * flagged identities memoized by the durable recovery step so a failed cancel
+   * or review notice is retried instead of being skipped after the rows have
+   * already left PUBLISHING.
+   */
+  async notifyStalePublishing(
+    flagged: StalePublishingFlag[]
+  ): Promise<void> {
+    for (const row of flagged) {
+      if (isInngestEnabled()) {
+        // Stop any lingering run before an operator decides what to do.
+        await inngest.send({
+          name: 'post/cancel',
+          data: { postId: row.id },
+        });
+      }
+      await this.notifyPostPublishOutcomeUnknown(
+        row.organizationId,
+        row.integrationName,
+        row.id,
+        STALE_PUBLISHING_REVIEW_MESSAGE
+      );
+    }
+  }
+
   async searchForMissingThreeHoursPosts() {
-    // 0.7 follow-up: first reclaim any post orphaned in PUBLISHING (a terminal run
-    // loss after the atomic claim) back to QUEUE, so the finder below re-enqueues it
-    // this same sweep. Idempotent — safe on Inngest step retry.
-    await this._postService.resetStalePublishingToQueue();
     const list = await this._postService.searchForMissingThreeHoursPosts();
     for (const post of list) {
       // 5.4: thread the row's pinned version so recovery resolves the EXACT
@@ -267,19 +355,68 @@ export class PostActivity {
     }
   }
 
-  async updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    await this._postService.updatePost(id, postId, releaseURL, orgId);
+  async updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
+    await this._postService.updatePost(
+      id,
+      postId,
+      releaseURL,
+      orgId,
+      settings,
+      additionalReleases
+    );
+  }
+
+  /**
+   * A provider can return HTTP 200 yet report that the post was not sent
+   * (Kick/Twitch chat drop the message). Never let that reach `updatePost` or
+   * the published notification: fail the publish step instead. BadBodyError is
+   * non-retryable, so a permanently rejected post does not hammer the provider.
+   */
+  private _assertPostResponsesAccepted(
+    responses: PostResponse[] | undefined | null,
+    providerIdentifier = ''
+  ): PostResponse[] {
+    const rejected = (responses || []).find((response) => {
+      const status = String(response?.status || '').toLowerCase();
+      return status === 'error' || status === 'failed';
+    });
+
+    if (rejected) {
+      throw new BadBodyError(
+        providerIdentifier,
+        '{}',
+        '',
+        rejected.error ||
+          `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+      );
+    }
+
+    return responses as PostResponse[];
+  }
+
+  /**
+   * Shared publish-time entitlement check. Uses the same liveness rule as the
+   * other billing gates (`isSubscriptionLive`): a soft-deleted row, a lapsed
+   * dunning grace window, or a row past its cancelAt slack does not entitle the
+   * workspace to publish. The caller decides how to surface a missing plan
+   * (KAN-2707); the fetch helpers below stay post-only.
+   */
+  async hasActivePublishingPlan(orgId: string): Promise<boolean> {
+    if (!billingEnabled()) {
+      return true;
+    }
+    const subscription = await this._subscriptionService.getSubscription(orgId);
+    return isSubscriptionLive(subscription);
   }
 
   async getPost(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return false;
-      }
-    }
     const post = await this._postService.getPostById(postId, orgId);
     // 4.4b: getPostById can return null for a missing/foreign id — guard before
     // reading .deletedAt so a deleted/absent post returns false instead of
@@ -292,21 +429,31 @@ export class PostActivity {
   }
 
   async getPostsList(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return [];
-      }
-    }
-
-    const getPosts = await this._postService.getPostsRecursively(
+    let getPosts = await this._postService.getPostsRecursively(
       postId,
       true,
       orgId
     );
-    if (!getPosts || getPosts.length === 0 || getPosts[0].parentPostId) {
+    if (!getPosts || getPosts.length === 0) {
+      return [];
+    }
+    // A retried thread follow-up starts from the failed child row. Walk up to
+    // the thread root so the publish run has the already-published parent ids
+    // (root post id / previous comment id) needed to resume only that child.
+    const seen = new Set<string>();
+    while (getPosts[0].parentPostId && !seen.has(getPosts[0].id)) {
+      seen.add(getPosts[0].id);
+      const parentPosts = await this._postService.getPostsRecursively(
+        getPosts[0].parentPostId,
+        true,
+        orgId
+      );
+      if (!parentPosts || parentPosts.length === 0) {
+        return [];
+      }
+      getPosts = parentPosts;
+    }
+    if (getPosts[0].parentPostId) {
       return [];
     }
 
@@ -364,7 +511,8 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    publishedAt?: string
   ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
@@ -393,6 +541,9 @@ export class PostActivity {
     const commentPayload = await Promise.all(
       (newPosts || []).map(async (p) => {
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -410,6 +561,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) to the top level.
           ...(settings.poll ? { poll: settings.poll } : {}),
         };
@@ -420,15 +575,18 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        lastPostId,
-        integration.token,
-        commentPayload,
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          lastPostId,
+          integration.token,
+          commentPayload,
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -462,7 +620,8 @@ export class PostActivity {
     postId: string,
     integration: Integration,
     firstComment: string,
-    originalSettings?: Record<string, unknown>
+    originalSettings?: Record<string, unknown>,
+    publishedAt?: string
   ) {
     // 2.5: re-read the decrypted token (slimmed out of step state).
     integration = await this._withDecryptedIntegration(integration);
@@ -479,32 +638,36 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        undefined,
-        integration.token,
-        [
-          {
-            id: makeId(10),
-            message: stripHtmlValidation(
-              getIntegration.editor,
-              firstComment,
-              true,
-              false,
-              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-              getIntegration.mentionFormat
-            ),
-            // Providers whose comments need the original post's targeting (e.g.
-            // Discord's settings.channel for the thread's parent channel) must
-            // see it — an empty settings object 404s the thread creation.
-            settings: originalSettings || {},
-            media: [],
-          },
-        ],
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          undefined,
+          integration.token,
+          [
+            {
+              id: makeId(10),
+              message: stripHtmlValidation(
+                getIntegration.editor,
+                firstComment,
+                true,
+                false,
+                !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+                getIntegration.mentionFormat
+              ),
+              // Providers whose comments need the original post's targeting (e.g.
+              // Discord's settings.channel for the thread's parent channel) must
+              // see it — an empty settings object 404s the thread creation.
+              settings: originalSettings || {},
+              media: [],
+              ...(publishedAt ? { publishedAt } : {}),
+            },
+          ],
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -517,11 +680,9 @@ export class PostActivity {
     const slug = encodeURIComponent(campaign.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''));
     const utm = `utm_campaign=${slug}&utm_source=${encodeURIComponent(providerIdentifier)}&utm_medium=social`;
 
-    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) => {
-      if (url.includes('utm_campaign')) return url;
-      const sep = url.includes('?') ? '&' : '?';
-      return `${url}${sep}${utm}`;
-    });
+    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) =>
+      appendUtmToUrl(url, utm)
+    );
   }
 
   // 2.2: capability guard. If any payload item carries a poll but the provider's
@@ -548,19 +709,17 @@ export class PostActivity {
     }
   }
 
-  async postSocial(integration: Integration, posts: Post[]) {
+  async postSocial(
+    integration: Integration,
+    posts: Post[],
+    publishedAt?: string
+  ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
     }
 
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        integration.organizationId
-      );
-
-      if (!subscription) {
-        throw new Error('No active subscription found for this organization.');
-      }
+    if (!(await this.hasActivePublishingPlan(integration.organizationId))) {
+      throw new Error(NO_ACTIVE_PLAN_MESSAGE);
     }
 
     // 2.5: re-read the decrypted token (slimmed out of step state).
@@ -596,6 +755,9 @@ export class PostActivity {
           integration.providerIdentifier
         );
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -613,6 +775,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) up to the
           // top-level `poll` the adapter reads.
           ...(settings.poll ? { poll: settings.poll } : {}),
@@ -660,21 +826,38 @@ export class PostActivity {
       throw err;
     }
 
+    // Validate the provider response before any success-side effect. A provider
+    // can return HTTP 200 with an error/failed status (Kick/Twitch chat drops);
+    // rejecting here keeps a failed publish from emitting streak/start.
+    const accepted = this._assertPostResponsesAccepted(
+      postNow,
+      integration.providerIdentifier
+    );
+
     // KAN-912: the provider has already accepted the post, so nothing here may
-    // fail the step — a retry would publish it again. The streak event is
+    // fail the step — a retry would publish it again. The streak events are
     // best-effort; a failed send must not surface as a publish failure.
+    // KAN-2759: start a new tracker on every publish with an event-unique id
+    // (the old constant `streak_<org>` id was deduped inside Inngest's 24h
+    // window, dropping the second day's event while the first run still
+    // reminded/ended the streak). The tracker's org-scoped singleton
+    // (mode: 'cancel') supersedes any prior run, so no separate cancel event
+    // is needed and event ordering cannot cancel the newly started tracker.
     if (isInngestEnabled()) {
+      const streakPostId = newPosts?.[0]?.id ?? posts?.[0]?.id ?? 'unknown';
+      const streakEventKey = `${integration.organizationId}_${streakPostId}_${uuidv4()}`;
       try {
         await inngest.send({
           name: 'streak/start',
           data: { organizationId: integration.organizationId },
-          id: `streak_${integration.organizationId}`,
+          id: `streak_${streakEventKey}`,
         });
       } catch (err) {
         this.logger.warn(
-          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${
-            err instanceof Error ? err.message : String(err)
-          }`
+          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${redactError(
+            err instanceof Error ? err.message : String(err),
+            500
+          )}`
         );
       }
     } else {
@@ -683,7 +866,7 @@ export class PostActivity {
       );
     }
 
-    return postNow;
+    return accepted;
   }
 
   async notifyChannelError(
@@ -716,6 +899,37 @@ export class PostActivity {
     );
   }
 
+  // KAN-948: a stale PUBLISHING row whose outcome is unknown is not a confirmed
+  // publish failure, so it gets a neutral review notice and no `post.failed`
+  // webhook (which would invite an automated retry that may double-publish).
+  async notifyPostPublishOutcomeUnknown(
+    orgId: string,
+    integrationName: string,
+    postId: string,
+    errMessage?: string,
+    releaseURL?: string
+  ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
+    if (releaseURL) {
+      await this._notificationService.notifyPostPublishOutcomeUnknown(
+        orgId,
+        integrationName,
+        postId,
+        safeErrMessage,
+        releaseURL
+      );
+      return;
+    }
+    await this._notificationService.notifyPostPublishOutcomeUnknown(
+      orgId,
+      integrationName,
+      postId,
+      safeErrMessage
+    );
+  }
+
   async notifyPostFailed(
     orgId: string,
     integrationName: string,
@@ -723,12 +937,15 @@ export class PostActivity {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
     await this._notificationService.notifyPostPublishFailure(
       orgId,
       integrationName,
       postId,
       subStep,
-      errMessage
+      safeErrMessage
     );
 
     // Same error-swallowed posture as the other dispatch sites — a webhook
@@ -738,11 +955,14 @@ export class PostActivity {
         postId,
         integrationName,
         ...(subStep ? { subStep } : {}),
-        error: errMessage ?? null,
+        error: safeErrMessage ?? null,
       });
     } catch (err) {
       this.logger.warn(
-        `post.failed webhook dispatch failed: ${(err as Error)?.message}`
+        `post.failed webhook dispatch failed: ${redactError(
+          (err as Error)?.message || String(err),
+          500
+        )}`
       );
     }
   }
@@ -785,6 +1005,15 @@ export class PostActivity {
 
   async updatePostSettings(id: string, settings: string, orgId: string) {
     await this._postService.updatePostSettings(id, settings, orgId);
+  }
+
+  async savePartialPost(
+    id: string,
+    releaseId: string,
+    releaseURL: string,
+    orgId: string
+  ) {
+    await this._postService.savePartialPost(id, releaseId, releaseURL, orgId);
   }
 
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {

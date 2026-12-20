@@ -5,7 +5,8 @@ import { openSaveOptionsMenu, selectFirstChannel } from './lib/composer';
 // Full functional walkthrough of the composer (/posts/post) exercising every surface
 // touched by the composer upgrade: controlled channel picker, Start-from Library (drafts/
 // templates/signatures), unified media picker (constrained tabs), inline shortlink control,
-// Save-as dropup, main-CTA gating, and the timezone abbreviation.
+// Save-as dropup, main-CTA gating, the timezone abbreviation, and the v1.7.0 text-style,
+// manual-hashtag, and media-viewer tools.
 
 const SHOTS = 'shots';
 const shot = (page: Page, name: string) =>
@@ -191,6 +192,99 @@ test.describe('composer — full UI walkthrough', () => {
       critical,
       `composer-critical failed responses: ${critical.map((c) => c.status + ' ' + c.url).join(' | ')}`
     ).toEqual([]);
+  });
+
+  test('applies text styles and inserts manual hashtags from the toolbar', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto('/posts/post');
+    await selectFirstChannel(page);
+
+    const editor = page.locator('[data-composer-content] [contenteditable="true"]').first();
+    await editor.fill('Styled launch copy');
+
+    // v1.7.0 hashtag toolbar tools (KAN-80): manual tags append without AI.
+    await page.getByRole('button', { name: 'Hashtags', exact: true }).click();
+    const hashtags = page.getByRole('dialog', { name: 'Hashtags', exact: true });
+    await expect(hashtags).toBeVisible();
+    await hashtags
+      .getByRole('region', { name: 'Manual hashtags', exact: true })
+      .getByRole('textbox')
+      .fill('#launch #v170');
+    await hashtags.getByRole('button', { name: 'Add to post', exact: true }).click();
+    await expect(hashtags).toHaveCount(0);
+    await expect(editor).toContainText('Styled launch copy #launch #v170');
+
+    // v1.7.0 text style picker (KAN-75): native marks toggle on the selection.
+    await editor.click();
+    await page.keyboard.press('Control+A');
+    const trigger = page.getByRole('button', { name: 'Text style', exact: true });
+    await trigger.click();
+    const textStyles = page.getByRole('menu', { name: 'Text style', exact: true });
+    await expect(textStyles).toBeVisible();
+    const bold = textStyles.getByRole('menuitem', { name: 'Bold', exact: true });
+    const normal = textStyles.getByRole('menuitem', {
+      name: 'Normal text',
+      exact: true,
+    });
+    await expect(normal).toHaveAttribute('aria-pressed', 'true');
+    await bold.click();
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor.locator('strong, b')).toContainText('Styled launch copy');
+    await normal.click();
+    await expect(normal).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor.locator('strong, b')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(textStyles).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('opens the composer media viewer and navigates photos', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto('/posts/post');
+    await selectFirstChannel(page);
+
+    await page.getByRole('button', { name: /insert media/i }).first().click();
+    const mediaDialog = page.getByRole('dialog', { name: /select media|insert media/i });
+    const stamp = Date.now();
+    const names = [
+      `kan364-viewer-${stamp}-a.png`,
+      `kan364-viewer-${stamp}-b.png`,
+    ];
+    await mediaDialog.locator('input[type="file"]').first().setInputFiles(
+      names.map((name) => ({
+        name,
+        mimeType: 'image/png',
+        buffer: fs.readFileSync('fixtures/transparent-2x2.png'),
+      }))
+    );
+    for (const name of names) {
+      await mediaDialog.getByRole('button', { name: new RegExp(name) }).first().click();
+    }
+    await mediaDialog.getByRole('button', { name: 'Add 2 to post', exact: true }).click();
+
+    const tiles = page.locator('[data-composer-media-list] [data-composer-media-view]');
+    await expect(tiles).toHaveCount(2);
+    await tiles.first().click();
+    const viewer = page.getByRole('dialog', { name: 'Media viewer', exact: true });
+    await expect(viewer).toBeVisible();
+    await expect(viewer.getByText('Photo 1 of 2', { exact: true })).toBeVisible();
+
+    await viewer.getByRole('button', { name: 'Next photo', exact: true }).click();
+    await expect(viewer.getByText('Photo 2 of 2', { exact: true })).toBeVisible();
+    await expect(
+      viewer.getByRole('button', { name: 'Next photo', exact: true })
+    ).toHaveCount(0);
+    await viewer.getByRole('button', { name: 'Previous photo', exact: true }).click();
+    await expect(viewer.getByText('Photo 1 of 2', { exact: true })).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(tiles.first()).toBeFocused();
+    expect(errors).toEqual([]);
   });
 
   test('platform-first tiles share a safe channel picker', async ({ page }) => {

@@ -55,6 +55,7 @@ import {
   ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS,
   ORG_PORTABILITY_SECRET_FIELDS,
   orgPortabilityMaxArchiveBytes,
+  type OrgPortabilityManifest,
 } from './org-portability.types';
 import {
   lowerFirst,
@@ -62,10 +63,21 @@ import {
   orgPortabilityModelNames,
 } from './org-portability.domains';
 
+import {
+  generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
+  storageProviderTypeUsesFlatKey,
+  storedFileStorageIdentityKeys,
+  unresolvedStorageIdentityKey,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const INSERT_BATCH_SIZE = 500;
 const FILE_ID_KEYS = new Set(['fileId', 'originalFileId', 'maskFileId', 'introFileId', 'outroFileId']);
-const USER_FIELDS = new Set(['userId', 'createdById', 'ownerId', 'approvedById', 'assignedToId', 'resolvedById']);
+const USER_FIELDS = new Set(['userId', 'createdById', 'ownerId', 'approvedById', 'assignedToId', 'resolvedById', 'targetUserId']);
 const PROVIDER_CONFIGS = new Set([
   'StorageProviderConfig',
   'OrgProviderConfiguration',
@@ -94,6 +106,32 @@ const safeError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+
+/**
+ * File and font bytes an import will write into destination storage. Missing
+ * assets contribute nothing; duplicate content is counted per archive entry so
+ * duplicate File rows consume quota the same way they do in the storage meter.
+ */
+export const orgArchiveAssetBytes = (
+  manifest: Pick<OrgPortabilityManifest, 'assets'>,
+): number =>
+  Object.values(manifest.assets).reduce((total, asset) => {
+    if (asset.missing) return total;
+    const size = Number(asset.size);
+    return total + (Number.isSafeInteger(size) && size > 0 ? size : 0);
+  }, 0);
+
+/** Human-readable byte count for the import-specific quota message. */
+const formatStorageBytes = (bytes: number): string => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+};
 
 const stripAssetUrlQuery = (value: string): string => {
   if (!/^https?:\/\//i.test(value)) return value;
@@ -395,6 +433,10 @@ export class OrgImportService {
       suppliedKey?.fill(0);
       storedKey?.fill(0);
     }
+    // Reject before the job is queued so the setup UI gets an immediate 402 and
+    // nothing is staged. `processImport` checks again before writing assets in
+    // case usage changed between this request and the background run.
+    await this._assertArchiveWithinQuota(orgId, readOrgArchiveManifest(job.spoolPath));
     const claimed = await this._repository.prepareCommit(jobId, job.progress || {});
     if (claimed.count !== 1) return this._publicJob(await this._repository.getJob(jobId));
     try {
@@ -449,7 +491,15 @@ export class OrgImportService {
       archiveKey = undefined;
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
+      const incomingBytes = orgArchiveAssetBytes(extraction.manifest);
       const result = await this._repository.transaction(async (tx) => {
+        // Take the quota lock before the destination row/FK locks so it matches
+        // the upload lock order (quota lock -> row/FK locks) and cannot
+        // deadlock with a concurrent upload. The authoritative check runs again
+        // immediately before the File rows are inserted below.
+        if (incomingBytes > 0) {
+          await this._storage.lockHostedStorageQuotaInTransaction(tx, job.organizationId);
+        }
         await this._assertDestinationAtCommit(
           tx,
           job.organizationId,
@@ -462,8 +512,15 @@ export class OrgImportService {
         await this._updateOrganization(tx, job.organizationId, extraction!);
         await this._importCustomRoles(tx, extraction!, maps, importer as User);
         const invites = await this._mapMembers(extraction!, maps);
+        const collapsedRows: Record<string, number> = {};
+        const skippedRows: Record<string, number> = {};
         for (const model of orgPortabilityImportOrder()) {
-          await this._importModel(tx, model, extraction!, maps, secrets);
+          if (model === 'File') {
+            await this._assertArchiveWithinQuota(job.organizationId, extraction!.manifest, tx);
+          }
+          const report = await this._importModel(tx, model, extraction!, maps, secrets);
+          if (report.collapsed) collapsedRows[model] = report.collapsed;
+          if (report.skipped) skippedRows[model] = report.skipped;
         }
         await this._importRelations(tx, extraction!, maps);
         await this._repository.updateOrganization(tx, job.organizationId, { setupCompletedAt: new Date() });
@@ -472,6 +529,8 @@ export class OrgImportService {
           source: extraction!.manifest.source,
           createdAt: extraction!.manifest.createdAt,
           missingAssets: extraction!.manifest.counts.missingAssets || 0,
+          collapsedRows,
+          skippedRows,
           completedAt: new Date().toISOString(),
         });
         if (completed.count !== 1) {
@@ -480,6 +539,8 @@ export class OrgImportService {
         return {
           invites,
           videoFileIds: maps.videoFileIds,
+          collapsedRows,
+          skippedRows,
         };
       });
       committed = true;
@@ -490,7 +551,11 @@ export class OrgImportService {
         action: 'org.import.completed',
         resource: 'OrgPortabilityJob',
         resourceId: jobId,
-        metadata: { counts: (job.progress as any)?.counts || {} },
+        metadata: {
+          counts: (job.progress as any)?.counts || {},
+          collapsedRows: result.collapsedRows,
+          skippedRows: result.skippedRows,
+        },
       }).catch((error) => this._logger.warn(`Import audit failed for ${jobId}: ${safeError(error)}`));
       // Completion polling lives in the setup step, which the user may have left
       // while the background job was still running. Leave a durable in-app notice
@@ -562,6 +627,7 @@ export class OrgImportService {
         metadata: { orgImportJobId: jobId, outcome },
         // Only the initiator started the import; do not fan this out to the whole org.
         targetUserIds: [initiatorId],
+        inAppTargetUserId: initiatorId,
         channels: { email: false, push: false, inApp: true },
       });
     } catch (notificationError) {
@@ -616,6 +682,43 @@ export class OrgImportService {
     }
   }
 
+  /**
+   * Enforce the hosted storage cap before asset bytes are written and again
+   * under the quota lock inside the row-insert transaction (when `tx` is
+   * supplied). The pre-staging call is only a fail-fast preflight: staging and
+   * network writes happen outside a DB transaction, so the commit-time check is
+   * the authoritative one and holds the same per-org lock until the File rows
+   * commit. Self-host / unmetered deployments return immediately inside the
+   * storage service, so billing-off installations are unaffected.
+   *
+   * The storage service's generic 402 ("Hosted storage limit reached") is
+   * replaced with an import-specific message so the setup screen can explain
+   * that the archive itself is too large for the current limit.
+   */
+  private async _assertArchiveWithinQuota(
+    orgId: string,
+    manifest: OrgPortabilityManifest,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const incomingBytes = orgArchiveAssetBytes(manifest);
+    if (incomingBytes <= 0) return;
+    try {
+      if (tx) {
+        await this._storage.assertHostedStorageQuotaInTransaction(tx, orgId, incomingBytes);
+      } else {
+        await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+      }
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() === 402) {
+        throw new HttpException(
+          `This organization import needs ${formatStorageBytes(incomingBytes)} of storage, which exceeds the hosted storage limit. Buy a storage add-on or upgrade your plan, then start the import again.`,
+          402,
+        );
+      }
+      throw error;
+    }
+  }
+
   private async _stageAssets(
     jobId: string,
     extraction: OrgArchiveExtraction,
@@ -623,6 +726,7 @@ export class OrgImportService {
     stagedPaths: string[],
     progress: Prisma.JsonValue,
   ): Promise<Record<string, AssetStage>> {
+    await this._assertArchiveWithinQuota(orgId, extraction.manifest);
     const adapter = await this._storage.getLocalAdapterForOrg(orgId, false);
     const stages: Record<string, AssetStage> = {};
     const byHash = new Map<string, AssetStage>();
@@ -936,6 +1040,40 @@ export class OrgImportService {
     if (model === 'File') {
       row.thumbnail = null;
       row.thumbnailTimestamp = null;
+      // The archive carries only File.path bytes, not a retained original TIFF
+      // from the legacy backfill, so keeping a foreign source path would leave
+      // a dangling global storage reference that blocks source cleanup.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'originalTiffPath' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.originalTiffPath;
+        row.metadata = metadata;
+      }
+      // Imported assets are staged through the platform base
+      // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
+      // the archived BYO backend the exported row pointed at.
+      row.storageProviderId = null;
+      // The archive carries only File.path bytes, not a separately stored
+      // generated poster; drop the source URL so the imported row does not
+      // keep a dangling cross-organization storage reference.
+      if (
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata) &&
+        'generatedPosterUrl' in row.metadata
+      ) {
+        const metadata = {
+          ...(row.metadata as Record<string, unknown>),
+        };
+        delete metadata.generatedPosterUrl;
+        row.metadata = metadata;
+      }
     }
 
     for (const field of ORG_PORTABILITY_SECRET_FIELDS[model] || []) {
@@ -995,14 +1133,49 @@ export class OrgImportService {
     return [...rows].sort((a, b) => depth(a) - depth(b));
   }
 
+  // Every archive member collapses onto the destination organization owner, so rows
+  // that were distinct on a user-keyed unique constraint in the source can collide on
+  // the same destination key. A source archive already satisfies its own unique
+  // constraints, which makes any collision after remapping a duplicate: keep the
+  // first row for each complete (no-null) unique key and drop the rest. Postgres
+  // treats NULLs as distinct in unique indexes, so keys containing NULL cannot
+  // collide and are left alone.
+  private _dedupeUniqueRows(model: string, rows: Record<string, any>[]): Record<string, any>[] {
+    const definition = Prisma.dmmf.datamodel.models.find((candidate) => candidate.name === model);
+    const uniqueFields = definition?.uniqueFields || [];
+    if (!uniqueFields.length) return rows;
+    const seen = new Set<string>();
+    return rows.filter((row) => {
+      const keys: string[] = [];
+      for (const fields of uniqueFields) {
+        let complete = true;
+        const parts: string[] = [];
+        for (const field of fields) {
+          const value = row[field];
+          if (value === null || value === undefined) {
+            complete = false;
+            break;
+          }
+          parts.push(`${field}=${JSON.stringify(value)}`);
+        }
+        if (complete) keys.push(parts.join('\u0000'));
+      }
+      if (!keys.length) return true;
+      if (keys.some((key) => seen.has(key))) return false;
+      for (const key of keys) seen.add(key);
+      return true;
+    });
+  }
+
   private async _importModel(
     tx: OrgImportTransaction,
     model: string,
     extraction: OrgArchiveExtraction,
     maps: ImportMaps,
     secrets: Map<string, string>,
-  ): Promise<void> {
+  ): Promise<{ collapsed: number; skipped: number }> {
     const mappedRows: Record<string, unknown>[] = [];
+    let skipped = 0;
     for (const source of this._dependencyRows(model, await readOrgDomainRows(extraction, model))) {
       if (model === 'File' && !maps.files.has(source.id)) continue;
       // A usage event is historical detail; its File may be missing bytes, trash, or a Template
@@ -1010,11 +1183,151 @@ export class OrgImportService {
       // be imported without that File, so drop the event rather than failing the whole import.
       if (model === 'FileUsageEvent' && !maps.files.has(source.fileId)) continue;
       if (model === 'StorageProviderConfig' && source.type === 'LOCAL' && maps.defaultLocalProviderId) continue;
+      // Chat links bind one member to their external chat identity. Every source
+      // member collapses onto the destination organization owner, and no archive
+      // carries an identity mapping that could safely re-bind those rows, so
+      // importing any of them would attach someone else's chat account to the
+      // owner. Skip them entirely; imported members (including the owner) re-link
+      // from Settings.
+      if (model === 'CommsUserLink') {
+        skipped++;
+        continue;
+      }
       const row = this._mapRow(model, source, maps, secrets);
       if (model === 'File') {
         const stage = maps.files.get(source.id)!;
         row.path = stage.path;
         row.fileSize = Number(extraction.manifest.assets[source.id].size);
+        const primaryProviderId =
+          typeof row.storageProviderId === 'string'
+            ? row.storageProviderId
+            : null;
+        const thumbnail =
+          typeof row.thumbnail === 'string' ? row.thumbnail : null;
+        const poster = generatedPosterUrlFromMetadata(row.metadata);
+        const originalTiffPath = originalTiffPathFromMetadata(row.metadata);
+        const secondaryPaths = [
+          ...new Set(
+            [thumbnail, poster, originalTiffPath].filter(
+              (path): path is string => !!path
+            )
+          ),
+        ].filter((path) => path !== stage.path);
+        let owners = new Map<string, string | null>();
+        let unresolvedIdentity = false;
+        if (
+          secondaryPaths.length &&
+          typeof this._storage?.resolveStorageConfigIdsForPaths === 'function'
+        ) {
+          try {
+            owners = await this._storage.resolveStorageConfigIdsForPaths(
+              maps.organizationId,
+              secondaryPaths,
+            );
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve secondary storage owners; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
+          }
+        }
+        const entryProvider = (path: string | null | undefined): string | null => {
+          if (!path) return null;
+          if (path === stage.path) return primaryProviderId;
+          return owners.has(path) ? owners.get(path) ?? null : primaryProviderId;
+        };
+        const providerIds = [
+          ...new Set(
+            [stage.path, thumbnail, poster, originalTiffPath]
+              .filter((path): path is string => typeof path === 'string' && !!path)
+              .map((path) => entryProvider(path))
+              .filter((id): id is string => typeof id === 'string' && !!id),
+          ),
+        ];
+        let metadataMap = new Map<string, StorageConfigIdentityMetadata>();
+        if (
+          !unresolvedIdentity &&
+          providerIds.length &&
+          typeof this._storage?.getStorageIdentityMetadataForConfigs ===
+            'function'
+        ) {
+          try {
+            metadataMap =
+              await this._storage.getStorageIdentityMetadataForConfigs(
+                maps.organizationId,
+                providerIds,
+              );
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve storage identity metadata; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
+          }
+          if (
+            !unresolvedIdentity &&
+            providerIds.some((id) => !metadataMap.has(id))
+          ) {
+            unresolvedIdentity = true;
+          }
+        }
+        if (unresolvedIdentity) {
+          row.storageIdentityKeys = [unresolvedStorageIdentityKey()];
+        } else {
+          const makeOptions = (
+            providerId: string | null,
+          ): StoredStorageObjectIdentityOptions => {
+            const config = providerId ? metadataMap.get(providerId) ?? null : null;
+            return {
+              storageProviderId: providerId,
+              storageConfig: config,
+              ...(providerId
+                ? {
+                    flatKey: storageProviderTypeUsesFlatKey(
+                      config?.type,
+                      providerId,
+                    ),
+                  }
+                : {}),
+            };
+          };
+          const objectOptions = new Map<
+            string,
+            StoredStorageObjectIdentityOptions
+          >();
+          objectOptions.set(stage.path, makeOptions(primaryProviderId));
+          for (const path of secondaryPaths) {
+            objectOptions.set(path, makeOptions(entryProvider(path)));
+          }
+          let storagePrefixes: string[] | undefined;
+          if (
+            secondaryPaths.length &&
+            typeof this._storage?.getOrgStoragePublicPrefixes === 'function'
+          ) {
+            try {
+              const prefixes = await this._storage.getOrgStoragePublicPrefixes(
+                maps.organizationId,
+              );
+              if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+            } catch (err) {
+              this._logger.warn(
+                `Organization import could not resolve storage prefixes; external thumbnail/poster URLs may remain keyed: ${(err as Error)?.message}`,
+              );
+            }
+          }
+          const identityOptions: StoredStorageIdentityOptions = {
+            ...makeOptions(primaryProviderId),
+            objectOptions,
+            ...(storagePrefixes ? { storagePrefixes } : {}),
+          };
+          row.storageIdentityKeys = storedFileStorageIdentityKeys(
+            maps.organizationId,
+            stage.path,
+            thumbnail,
+            poster,
+            identityOptions,
+            originalTiffPath,
+          );
+        }
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {
         try {
@@ -1028,9 +1341,11 @@ export class OrgImportService {
       }
       mappedRows.push(row);
     }
-    for (let offset = 0; offset < mappedRows.length; offset += INSERT_BATCH_SIZE) {
-      await this._repository.createManyModel(tx, lowerFirst(model), mappedRows.slice(offset, offset + INSERT_BATCH_SIZE));
+    const rows = this._dedupeUniqueRows(model, mappedRows);
+    for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
+      await this._repository.createManyModel(tx, lowerFirst(model), rows.slice(offset, offset + INSERT_BATCH_SIZE));
     }
+    return { collapsed: mappedRows.length - rows.length, skipped };
   }
 
   private async _mapMembers(
@@ -1096,14 +1411,89 @@ export class OrgImportService {
     for (let offset = 0; offset < commentReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'postCommentRead', commentReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }
-    const notificationReads = (await readOrgDomainRows(extraction, 'notificationRead')).map((source) => ({
-      id: randomUUID(),
-      notificationId: maps.ids.Notifications.get(source.notificationId),
-      userId: maps.users.get(source.userId) || maps.ownerId,
-      readAt: source.readAt ? new Date(source.readAt) : undefined,
-    }));
+    // NotificationRead is the legacy read/tombstone table (readAt is NOT NULL).
+    // Legacy imported Notifications have recipientScoped=false, so a notification
+    // with no read row for the destination owner is visible and unread through
+    // the legacy fallback. Every archive member maps to the destination owner:
+    // collapse rows onto that key, keep the notification visible if any
+    // recipient kept it live, preserve a tombstone when every recipient deleted
+    // it, prefer a real read/deleted marker over an unread placeholder, and skip
+    // placeholders entirely when they are the only rows.
+    const collapsedNotificationReads = new Map<string, {
+      id: string;
+      notificationId: string | undefined;
+      userId: string;
+      readAt: Date | undefined;
+      deletedAt: Date | undefined;
+      hasLiveRow: boolean;
+    }>();
+    for (const source of await readOrgDomainRows(extraction, 'notificationRead')) {
+      const readAt = source.readAt ? new Date(source.readAt) : undefined;
+      const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
+      const notificationId = maps.ids.Notifications.get(source.notificationId);
+      const userId = maps.users.get(source.userId) || maps.ownerId;
+      const key = `${notificationId}:${userId}`;
+      const existing = collapsedNotificationReads.get(key);
+      if (!existing) {
+        collapsedNotificationReads.set(key, {
+          id: randomUUID(),
+          notificationId,
+          userId,
+          readAt,
+          deletedAt,
+          hasLiveRow: !deletedAt,
+        });
+        continue;
+      }
+      if (!existing.readAt && readAt) existing.readAt = readAt;
+      if (!existing.deletedAt && deletedAt) existing.deletedAt = deletedAt;
+      if (!deletedAt) existing.hasLiveRow = true;
+    }
+    const notificationReads = [...collapsedNotificationReads.values()]
+      .filter((row) => row.readAt || row.deletedAt)
+      .map(({ hasLiveRow, ...row }) => ({
+        ...row,
+        deletedAt: hasLiveRow ? undefined : row.deletedAt,
+      }));
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));
+    }
+    // NotificationDelivery carries recipient scoping plus per-user read/delete
+    // state for head-written notifications; older archives omit this domain.
+    // Every archive member maps to the destination owner: collapse rows onto
+    // that key, keep a notification visible if any delivered recipient kept it
+    // live, and preserve a tombstone when every recipient deleted it.
+    const collapsedNotificationDeliveries = new Map<string, {
+      id: string;
+      notificationId: string;
+      userId: string;
+      readAt: Date | undefined;
+      deletedAt: Date | undefined;
+    }>();
+    for (const source of await readOrgDomainRows(extraction, 'notificationDelivery')) {
+      const notificationId = maps.ids.Notifications.get(source.notificationId);
+      if (!notificationId) continue;
+      const userId = maps.users.get(source.userId) || maps.ownerId;
+      const readAt = source.readAt ? new Date(source.readAt) : undefined;
+      const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
+      const key = `${notificationId}:${userId}`;
+      const existing = collapsedNotificationDeliveries.get(key);
+      if (!existing) {
+        collapsedNotificationDeliveries.set(key, {
+          id: randomUUID(),
+          notificationId,
+          userId,
+          readAt,
+          deletedAt,
+        });
+        continue;
+      }
+      if (existing.deletedAt && !deletedAt) existing.deletedAt = undefined;
+      if (!existing.readAt && readAt) existing.readAt = readAt;
+    }
+    const notificationDeliveries = [...collapsedNotificationDeliveries.values()];
+    for (let offset = 0; offset < notificationDeliveries.length; offset += INSERT_BATCH_SIZE) {
+      await this._repository.createManyModel(tx, 'notificationDelivery', notificationDeliveries.slice(offset, offset + INSERT_BATCH_SIZE));
     }
     const webhooks = new Map<string, string[]>();
     for (const source of await readOrgDomainRows(extraction, 'integrationWebhooks')) {

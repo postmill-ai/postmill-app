@@ -33,7 +33,7 @@ Postmill uses four fixed plans. Prices and limits are defined in `libraries/nest
 
 Two resources are metered against the plan limits plus any active add-ons:
 
-- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap for that provider (BYO storage is unlimited).
+- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap only for files written into that connected bucket (BYO storage is unlimited); files you keep in Postmill-hosted storage — including the Files root and other unbound folders — still count toward the plan's cap.
 - **Video exports** — completed exports from the Designer timeline and media studios count toward the plan's `video_exports` cap.
 
 Both caps are **hard caps**: once you hit the limit, the action is blocked until you upgrade or buy an add-on. There are no automatic overages.
@@ -58,6 +58,8 @@ mirrored to the frontend via `NEXT_PUBLIC_*` variables. Add-ons survive a plan d
 move to a lower plan, excess channels and seats are only pruned down to what your new plan plus
 your active add-on packs allow. Add-ons are not available to organizations on lifetime or
 admin-granted (manual) plans, or organizations without a subscription.
+While a cancellation is scheduled, add-on controls are hidden: the add-ons end with the base
+subscription at the end of the billing period. Resume the subscription to change add-ons again.
 
 ### Managing your subscription
 
@@ -79,9 +81,9 @@ When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subs
 
 ### Plan changes
 
-- **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
-- **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo.
-- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
+- **Upgrade** — With Stripe it takes effect immediately and you are charged the prorated difference for the remainder of the billing period. With PayPal you approve the revised plan in PayPal, and the new plan starts at your next billing date; PayPal does not prorate plan revisions, so no prorated charge is collected today. If you cancel or close the PayPal approval page without approving, your current plan stays unchanged.
+- **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo. With PayPal you approve the revised plan in PayPal and the lower plan starts at your next billing date, after that renewal payment (the same applies to an approved billing-period change). If you cancel or close the PayPal approval page without approving, your current plan and billing period stay unchanged. Undo cancels the scheduled downgrade with your payment provider and keeps renewal at your current plan.
+- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. While a cancellation is scheduled, plan changes are unavailable: resume the subscription first. No data is lost on cancellation — your posts, channels, and settings are preserved.
 
 ### Billing emails
 
@@ -107,4 +109,4 @@ An organisation stays **locked to the provider it first subscribed through**, ev
 
 Card details are entered in the provider's own payment form (Stripe's embedded form, or PayPal's or the app store's checkout) and never touch Postmill's servers. With Stripe, the **Update Payment Method / Invoices History** button opens Stripe's customer portal, where you can add, update, or remove cards, set the default payment method, and download past invoices.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

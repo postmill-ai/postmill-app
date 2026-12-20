@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
@@ -16,7 +16,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   webhookTimeoutMs: () => 10000,
 }));
 
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import {
   getVpnDispatcher,
@@ -35,7 +38,10 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
+    _channelEgressService: {
+      resolve: vi.fn().mockResolvedValue(undefined),
+      run: vi.fn(async (_integration: any, operation: () => any) => operation()),
+    },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,
@@ -62,15 +68,47 @@ beforeEach(() => {
   delete process.env.STRIPE_PUBLISHABLE_KEY;
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe('PostActivity.claimForPublish (0.7)', () => {
   it('delegates to the repository and returns the count', async () => {
     const claimForPublish = vi.fn().mockResolvedValue(1);
     const { activity } = build({ _postsRepository: { claimForPublish } });
 
-    const result = await activity.claimForPublish('post-1', 'org-1');
+    const result = await activity.claimForPublish('post-1', 'org-1', 'run-1');
 
-    expect(claimForPublish).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(claimForPublish).toHaveBeenCalledWith('post-1', 'org-1', 'run-1');
     expect(result).toBe(1);
+  });
+});
+
+describe('PostActivity.claimChildForPublish (KAN-2817)', () => {
+  it('delegates the child claim to the repository and returns the count', async () => {
+    const claimChildForPublish = vi.fn().mockResolvedValue(1);
+    const { activity } = build({ _postsRepository: { claimChildForPublish } });
+
+    const result = await activity.claimChildForPublish('child-1', 'org-1', 'run-1');
+
+    expect(claimChildForPublish).toHaveBeenCalledWith(
+      'child-1',
+      'org-1',
+      'run-1'
+    );
+    expect(result).toBe(1);
+  });
+});
+
+describe('PostActivity.markPublishAttempt (KAN-948)', () => {
+  it('delegates the attempt stamp to the repository', async () => {
+    const markPublishAttempt = vi.fn().mockResolvedValue(1);
+    const { activity } = build({ _postsRepository: { markPublishAttempt } });
+
+    await expect(
+      activity.markPublishAttempt('post-1', 'org-1')
+    ).resolves.toBe(1);
+    expect(markPublishAttempt).toHaveBeenCalledWith('post-1', 'org-1');
   });
 });
 
@@ -93,7 +131,6 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
     };
     const { activity } = build({
       _postService: {
-        resetStalePublishingToQueue: vi.fn().mockResolvedValue(0),
         searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue([post, post]),
       },
       _integrationManager: {
@@ -118,35 +155,100 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
   });
 });
 
-describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 follow-up)', () => {
-  it('resets stale PUBLISHING posts BEFORE querying for missing QUEUE posts', async () => {
+describe('PostActivity.recoverStalePublishing (0.7 follow-up, KAN-2371)', () => {
+  it('flags aged-out rows, recovers stale PUBLISHING posts, and returns only the flagged identities', async () => {
     const order: string[] = [];
-    const resetStalePublishingToQueue = vi
+    const flagAgedOutQueueAsError = vi
       .fn()
       .mockImplementation(async () => {
-        order.push('reset');
+        order.push('flag-queue');
         return 1;
       });
-    const searchForMissingThreeHoursPosts = vi
+    const flagAgedOutPublishingAsError = vi
       .fn()
       .mockImplementation(async () => {
-        order.push('find');
-        return [];
+        order.push('flag-publishing');
+        return 1;
+      });
+    const recoverStalePublishing = vi
+      .fn()
+      .mockImplementation(async () => {
+        order.push('recover');
+        return {
+          reset: 1,
+          flagged: [
+            { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+          ],
+        };
       });
     const { activity } = build({
       _postService: {
-        resetStalePublishingToQueue,
-        searchForMissingThreeHoursPosts,
+        flagAgedOutQueueAsError,
+        flagAgedOutPublishingAsError,
+        recoverStalePublishing,
       },
     });
 
-    await activity.searchForMissingThreeHoursPosts();
+    const flagged = await activity.recoverStalePublishing();
 
-    // The reset must run first so a post orphaned in PUBLISHING is back to QUEUE by
-    // the time the finder queries (finder matches QUEUE only), and is recovered this
-    // same sweep rather than sitting stuck for another hour.
-    expect(resetStalePublishingToQueue).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['reset', 'find']);
+    expect(flagged).toEqual([
+      { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(flagAgedOutQueueAsError).toHaveBeenCalledTimes(1);
+    expect(flagAgedOutPublishingAsError).toHaveBeenCalledTimes(1);
+    expect(recoverStalePublishing).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['flag-queue', 'flag-publishing', 'recover']);
+    // State recovery alone must not emit side effects; the finder sends them
+    // from the memoized flagged list in a separate durable step.
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('PostActivity.notifyStalePublishing (KAN-948, KAN-2371)', () => {
+  it('cancels lingering runs and sends a neutral review notice from the supplied flagged rows', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: {
+        notifyPostPublishFailure,
+        notifyPostPublishOutcomeUnknown,
+      },
+      _webhookService: { dispatchEvent },
+    });
+
+    await activity.notifyStalePublishing([
+      { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+      { id: 'post-b', organizationId: 'org-2', integrationName: 'Bluesky' },
+    ]);
+
+    const cancels = sendMock.mock.calls
+      .filter((c) => c[0]?.name === 'post/cancel')
+      .map((c) => c[0].data.postId);
+    expect(cancels).toEqual(['post-a', 'post-b']);
+    // Flagged rows must never be re-enqueued for publishing.
+    expect(
+      sendMock.mock.calls.filter((c) => c[0]?.name === 'post/publish')
+    ).toHaveLength(0);
+    // The outcome is unknown, so each flagged row gets the neutral review
+    // notice, never the definite-failure notice or the post.failed webhook.
+    expect(notifyPostPublishFailure).not.toHaveBeenCalled();
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(2);
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenNthCalledWith(
+      1,
+      'org-1',
+      'X',
+      'post-a',
+      expect.stringContaining('Publish outcome unknown')
+    );
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenNthCalledWith(
+      2,
+      'org-2',
+      'Bluesky',
+      'post-b',
+      expect.stringContaining('Publish outcome unknown')
+    );
   });
 });
 
@@ -157,6 +259,118 @@ describe('PostActivity.getPost null guard (4.4b)', () => {
     });
 
     await expect(activity.getPost('org-1', 'missing')).resolves.toBe(false);
+  });
+});
+
+describe('PostActivity.hasActivePublishingPlan (KAN-2707)', () => {
+  it('allows publishing without a subscription lookup when billing is disabled', async () => {
+    const getSubscription = vi.fn();
+    const { activity } = build({
+      _subscriptionService: { getSubscription },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(true);
+    expect(getSubscription).not.toHaveBeenCalled();
+  });
+
+  it('returns false when billing is enabled and the workspace has no subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const getSubscription = vi.fn().mockResolvedValue(null);
+    const { activity } = build({
+      _subscriptionService: { getSubscription },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(false);
+    expect(getSubscription).toHaveBeenCalledWith('org-1');
+  });
+
+  it('returns true for a live subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const { activity } = build({
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue({
+          subscriptionTier: 'PRO',
+          deletedAt: null,
+          gracePeriodEnd: null,
+          cancelAt: null,
+        }),
+      },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(true);
+  });
+
+  it.each([
+    ['a lapsed grace window', { gracePeriodEnd: new Date(Date.now() - 1000) }],
+    [
+      'a cancelAt past its slack',
+      { cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) },
+    ],
+    ['a soft-deleted row', { deletedAt: new Date() }],
+  ])('treats %s as no active plan', async (_label, liveness) => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const { activity } = build({
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue(liveness),
+      },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(false);
+  });
+
+  it('getPost stays post-only so missing-post and missing-plan cases stay distinct', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const getSubscription = vi.fn();
+    const { activity } = build({
+      _postService: {
+        getPostById: vi.fn().mockResolvedValue({ id: 'p1', deletedAt: null }),
+      },
+      _subscriptionService: { getSubscription },
+    });
+
+    const post = await activity.getPost('org-1', 'p1');
+
+    expect(post).toMatchObject({ id: 'p1' });
+    expect(getSubscription).not.toHaveBeenCalled();
+  });
+});
+
+describe('postSocial publish billing gate (KAN-2707)', () => {
+  it('refuses to call the provider when the subscription is not live', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+    };
+    const getSocialIntegration = vi.fn();
+    const { activity } = build({
+      _postService: { updateTags: vi.fn(), updateMedia: vi.fn() },
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue({
+          gracePeriodEnd: new Date(Date.now() - 1000),
+        }),
+      },
+      _integrationManager: { getSocialIntegration },
+    });
+
+    await expect(
+      activity.postSocial(
+        { id: 'int-1', organizationId: 'org-1', providerIdentifier: 'x' } as any,
+        [post as any]
+      )
+    ).rejects.toThrow(NO_ACTIVE_PLAN_MESSAGE);
+    expect(getSocialIntegration).not.toHaveBeenCalled();
   });
 });
 
@@ -191,10 +405,29 @@ describe('slimPost via getPostsList (2.5)', () => {
     // non-secret fields preserved
     expect(post.integration.id).toBe('int-1');
     expect(post.integration.providerIdentifier).toBe('x');
+    // KAN-2774 — retried thread-child detection needs the parent link.
+    expect(post.parentPostId).toBeNull();
     // KAN-163 — repeat publishing reads created post time, so this one
     // timestamp survives the slim; the mutable updatedAt still does not.
     expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
     expect(post.updatedAt).toBeUndefined();
+  });
+
+  it('KAN-2387 — walks a retried child up to the thread root and returns the whole thread', async () => {
+    const root = { id: 'p1', parentPostId: null, content: 'root' };
+    const child = { id: 'p2', parentPostId: 'p1', content: 'reply' };
+    const getPostsRecursively = vi
+      .fn()
+      .mockImplementation(async (id: string) =>
+        id === 'p2' ? [child] : [root, child]
+      );
+    const { activity } = build({ _postService: { getPostsRecursively } });
+
+    const posts = await activity.getPostsList('org-1', 'p2');
+
+    expect(getPostsRecursively).toHaveBeenCalledWith('p2', true, 'org-1');
+    expect(getPostsRecursively).toHaveBeenCalledWith('p1', true, 'org-1');
+    expect(posts.map((post: any) => post.id)).toEqual(['p1', 'p2']);
   });
 });
 
@@ -281,6 +514,70 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
     ).rejects.toThrow(/does not support polls/);
     expect(postSpy).not.toHaveBeenCalled();
   });
+
+  it('prefers the occurrence publish time over the row publishDate (KAN-1472)', async () => {
+    const rowPublishDate = '2026-12-12T10:00:00.000Z';
+    const occurrencePublishDate = '2026-12-13T18:45:00.000Z';
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+      publishDate: new Date(rowPublishDate),
+    };
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const commentSpy = vi.fn().mockResolvedValue([{ postId: 'x2', id: 'p1' }]);
+    const { activity } = build({
+      ...baseDeps(post),
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          post: postSpy,
+          comment: commentSpy,
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+    } as any;
+
+    await activity.postSocial(
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
+    await activity.postComment(
+      'root-release-id',
+      undefined,
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
+    await activity.postFirstComment(
+      'root-release-id',
+      integration,
+      'first!',
+      {},
+      occurrencePublishDate
+    );
+    // Direct callers that supply no occurrence time still get the row's date.
+    await activity.postSocial(integration, [post as any]);
+
+    expect(postSpy.mock.calls[0][2][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(commentSpy.mock.calls[0][4][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(commentSpy.mock.calls[1][4][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(postSpy.mock.calls[1][2][0].publishedAt).toBe(rowPublishDate);
+  });
 });
 
 describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
@@ -322,11 +619,114 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     ).resolves.toBe(publishResult);
 
     expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(sendMock).toHaveBeenCalledTimes(1);
     expect(sendMock).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'streak/start' })
     );
     expect(Logger.prototype.warn).toHaveBeenCalledWith(
       expect.stringContaining('streak/start')
+    );
+  });
+});
+
+describe('postSocial streak tracker event ids (KAN-2759)', () => {
+  const buildActivity = (over: any = {}) => {
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const { activity } = build({
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi
+          .fn()
+          .mockResolvedValue({ editor: 'normal', post: postSpy }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+      ...over,
+    });
+    return { activity, postSpy };
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    internalId: 'x-1',
+    token: 'TOKEN',
+  } as any;
+  const post = (id: string) => ({
+    id,
+    content: 'Hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  });
+
+  it('emits one streak/start event with a unique id after publish', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const event = sendMock.mock.calls[0][0] as any;
+    expect(Array.isArray(event)).toBe(false);
+    expect(event.name).toBe('streak/start');
+    expect(event.data).toEqual({ organizationId: 'org-1' });
+    expect(event.id).toBeTruthy();
+    expect(event.id).not.toBe('streak_org-1');
+    expect(event.id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+  });
+
+  it('never emits a separate streak/cancel event from publish', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+    await activity.postSocial(integration, [post('p2') as any]);
+
+    const events = sendMock.mock.calls
+      .map(([payload]) => payload)
+      .flatMap((payload) => (Array.isArray(payload) ? payload : [payload])) as any[];
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/start',
+      'streak/start',
+    ]);
+  });
+
+  it('uses distinct start ids for every publish, including consecutive-day repeats of one post', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-01T09:00:00.000Z'
+    );
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-02T09:00:00.000Z'
+    );
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    const events = sendMock.mock.calls.map(([event]) => event as any);
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/start',
+      'streak/start',
+    ]);
+    expect(events[0].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[1].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[0].id).not.toBe(events[1].id);
+  });
+
+  it('sends only one request and returns the publish result when the send rejects', async () => {
+    const { activity } = buildActivity();
+    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+
+    await expect(
+      activity.postSocial(integration, [post('p1') as any])
+    ).resolves.toEqual([{ postId: 'x1', id: 'p1' }]);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ name: 'streak/start' })
     );
   });
 });
@@ -670,6 +1070,88 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
     });
   });
 
+  it('redacts access_token before notifying and dispatching the post.failed webhook', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const raw =
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, raw);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out'
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error:
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
+    });
+    expect(JSON.stringify(dispatchEvent.mock.calls[0][2])).not.toContain('SECRET123');
+  });
+
+  it('keeps already-redacted failure text idempotent for notifications and webhooks', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const already =
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, already);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      already
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error: already,
+    });
+    expect(notifyPostPublishFailure.mock.calls[0][4]).not.toContain('[REDACTED]]');
+    expect(JSON.stringify(dispatchEvent.mock.calls[0][2])).not.toContain('[REDACTED]]');
+  });
+
+  it('preserves ordinary prose in failure messages', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const message =
+      'This is basic information about the release; error code: 500, key: value.';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, message);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      message
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error: message,
+    });
+  });
+
   it('still resolves when the webhook dispatch throws', async () => {
     const { activity } = build({
       _notificationService: {
@@ -683,6 +1165,98 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
     await expect(
       activity.notifyPostFailed('org-1', 'My X', 'p1', 'comment', 'boom')
     ).resolves.toBeUndefined();
+  });
+
+  it('redacts credential-bearing URLs before notification and post.failed webhook', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const raw =
+      'Outbound request to https://graph.facebook.com/v20.0/video-1?fields=status&access_token=live-secret timed out after 30000ms';
+
+    await activity.notifyPostFailed('org-1', 'Facebook', 'p1', undefined, raw);
+
+    const notifiedMessage = notifyPostPublishFailure.mock.calls[0][4];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
+    expect(dispatchEvent.mock.calls[0][2].error).toBe(notifiedMessage);
+  });
+});
+
+describe('PostActivity.notifyPostPublishOutcomeUnknown', () => {
+  it('sends the neutral notice and never dispatches post.failed', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: {
+        notifyPostPublishOutcomeUnknown,
+        notifyPostPublishFailure,
+      },
+      _webhookService: { dispatchEvent },
+    });
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'My X',
+      'p1',
+      'Publish outcome unknown: verify the channel.'
+    );
+
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'My X',
+      'p1',
+      'Publish outcome unknown: verify the channel.'
+    );
+    expect(notifyPostPublishFailure).not.toHaveBeenCalled();
+    expect(dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it('redacts credential-bearing URLs before the outcome-unknown notice', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishOutcomeUnknown },
+    });
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'Facebook',
+      'p1',
+      'Outbound request to https://graph.facebook.com/v20.0/me?access_token=live-secret timed out'
+    );
+
+    const notifiedMessage = notifyPostPublishOutcomeUnknown.mock.calls[0][3];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
+  });
+
+  it('forwards resolved release URLs to the outcome-unknown notice', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishOutcomeUnknown },
+    });
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'Reddit',
+      'p1',
+      `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+      releaseURL
+    );
+
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'Reddit',
+      'p1',
+      expect.stringContaining(releaseURL),
+      releaseURL
+    );
   });
 });
 
@@ -881,6 +1455,217 @@ describe('PostActivity.postThreadFinisher', () => {
       makePost(settings) as any
     )).resolves.toEqual([]);
     expect(postComment).not.toHaveBeenCalled();
+  });
+});
+
+describe('PostActivity provider acceptance guard', () => {
+  const post = {
+    id: 'p1',
+    content: 'hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'kick',
+    internalId: '123',
+    token: 'TOKEN',
+  } as any;
+
+  const buildWithProvider = (method: 'post' | 'comment', response: any) =>
+    build({
+      _postService: {
+        updateTags: vi.fn().mockResolvedValue([post]),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          [method]: vi.fn().mockResolvedValue(response),
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+  it('postSocial rejects a provider status error before it can be persisted', async () => {
+    const { activity } = buildWithProvider('post', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+        error: 'Kick rejected the chat message',
+      },
+    ]);
+
+    await expect(
+      activity.postSocial(integration, [post as any])
+    ).rejects.toThrow('Kick rejected the chat message');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('postSocial rejects a provider status failed response without emitting streak/start', async () => {
+    const { activity } = buildWithProvider('post', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'failed',
+      },
+    ]);
+
+    await expect(
+      activity.postSocial(integration, [post as any])
+    ).rejects.toThrow('Provider kick did not publish the post (status: failed)');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('postComment rejects a provider status failed response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'failed',
+      },
+    ]);
+
+    await expect(
+      activity.postComment('root-id', undefined, integration, [post as any])
+    ).rejects.toThrow('Provider kick did not publish the post (status: failed)');
+  });
+
+  it('postFirstComment rejects a provider status error response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+      },
+    ]);
+
+    await expect(
+      activity.postFirstComment('root-id', integration, 'first comment')
+    ).rejects.toThrow('Provider kick did not publish the post (status: error)');
+  });
+});
+
+describe('PostActivity._maybeAppendUtm query placement (KAN-1089)', () => {
+  it('adds UTM before the fragment and preserves it', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Install: https://example.com/guide#install',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      'Install: https://example.com/guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social#install'
+    );
+  });
+
+  it('tags URLs whose path or unrelated query merely contains utm_campaign', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'See https://example.com/blog/utm_campaign-guide and https://example.com/page?notutm_campaign=1',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toContain(
+      'https://example.com/blog/utm_campaign-guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+    expect(result).toContain(
+      'https://example.com/page?notutm_campaign=1&utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+  });
+
+  it('does not add a second utm_campaign when the query already has one', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const url = 'https://example.com/guide?utm_campaign=existing#install';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      `Read ${url}`,
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(`Read ${url}`);
+  });
+});
+
+describe('PostActivity._maybeAppendUtm trailing punctuation (KAN-1091)', () => {
+  it('keeps sentence punctuation outside the tagged destination URL', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Read https://example.com/promo. Also https://example.com/promo, and (https://example.com/promo).',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Read https://example.com/promo?${utm}. Also https://example.com/promo?${utm}, and (https://example.com/promo?${utm}).`
+    );
+  });
+
+  it('keeps punctuation outside an existing query string', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'See https://example.com/promo?ref=news.',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      'See https://example.com/promo?ref=news&utm_campaign=my-campaign&utm_source=x&utm_medium=social.'
+    );
+  });
+
+  it('keeps ! and ? outside URLs and balanced parentheses inside', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Wow https://example.com/promo! Seen https://example.com/promo? See https://en.wikipedia.org/wiki/Mercury_(planet)',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Wow https://example.com/promo?${utm}! Seen https://example.com/promo?${utm}? See https://en.wikipedia.org/wiki/Mercury_(planet)?${utm}`
+    );
   });
 });
 

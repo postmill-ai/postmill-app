@@ -57,8 +57,8 @@ Every optional feature is a **flag with a method behind it**:
 | Flag | Method(s) | When `false` |
 |---|---|---|
 | `portal` | `manageUrl` | "Manage billing" is hidden |
-| `proration` | `previewProration` | plan change quotes 0 |
-| `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | add-on packs hidden |
+| `proration` | `previewProration` | plan change quotes 0 and no charge-today copy |
+| `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` (optional `listPastDueAddonTypes`) | add-on packs hidden |
 | `refunds` | `refund` | refunds return 400 |
 | `chargesHistory` | `listCharges` | invoice list empty |
 | `promoCodes` | `checkDiscount`, `applyDiscount` | no coupon offer |
@@ -92,7 +92,9 @@ vendor's but not yours (another app on the same account, the other store environ
 | `subscription.past_due` / `payment.failed` | Open the 7-day dunning grace window (and notify the org) |
 | `subscription.canceled` | The **base** subscription ended: cancel every remaining add-on (`cancelAddons`), then tear the subscription down (limits fall back to Starter). An add-on's own end is `addons.changed`, never this event |
 | `payment.succeeded` | Track the purchase; apply a pending downgrade if one is due |
-| `addons.changed` | Re-read add-on quantities from the vendor |
+| `payment.refunded` | An owned charge was refunded (`fullRefund: true` for the whole charge): alert the operator and immediately tear down the subscription on a full refund (`cancelNow`); a partial refund only alerts. Honors the operator refund endpoint's durable per-charge `cancelSubscription` decision, persisted before the vendor refund call (opt-out skips auto-revocation even for an in-flight webhook; an already-completed HTTP cancel is reported as cancelled and never tears down a later resubscription) |
+| `payment.disputed` | A chargeback/dispute opened against an owned charge: alert the operator and immediately tear down the subscription (`cancelNow`) |
+| `addons.changed` | Re-read add-on quantities from the vendor (types reported `past_due` via optional `listPastDueAddonTypes` keep their paid capacity while dunning; pruning still runs idempotently) |
 | `subscription.renewal_upcoming` | Email the organization's owners a trial-ending or annual-renewal reminder (`kind` `trial_end`/`renewal`, `amountCents`, `currency`, `chargeDate`, `tier`, `period`); each reminder is claimed once in the payment-event ledger |
 
 A `payment.failed` with `isAddon: true` only notifies the org and leaves grace and the plan alone;
@@ -172,4 +174,4 @@ that a row appears in the payment-event ledger (`StripeEvent` table — it now s
 provider). An organization is bound to the provider it subscribed through; switching providers is
 cancel + resubscribe.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

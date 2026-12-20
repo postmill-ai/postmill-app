@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { CampaignSelector } from '@postmill-ai/frontend/components/campaigns/selector/campaign-selector';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -31,6 +31,22 @@ const DEFAULT_CREDENTIAL_SPECS: ProviderExtraFieldSpec[] = [
   },
 ];
 
+// R2, MediaLocker and Storj cannot derive a public base from their endpoint,
+// so their adapters reject a config without one. The shared catalog label no
+// longer says "(optional)"; the required marker is the asterisk added by the
+// field renderer for specs flagged below.
+const PUBLIC_URL_SPEC: ProviderExtraFieldSpec = {
+  type: 'text',
+  key: 'publicUrl',
+  label: 'Public URL',
+  placeholder: 'https://cdn.example.com',
+};
+
+const REQUIRED_PUBLIC_URL_SPEC: ProviderExtraFieldSpec = {
+  ...PUBLIC_URL_SPEC,
+  required: true,
+};
+
 const DEFAULT_CONFIG_SPECS: ProviderExtraFieldSpec[] = [
   { type: 'text', key: 'region', label: 'Region', placeholder: 'us-east-1' },
   { type: 'text', key: 'bucket', label: 'Bucket', placeholder: 'my-bucket' },
@@ -40,12 +56,7 @@ const DEFAULT_CONFIG_SPECS: ProviderExtraFieldSpec[] = [
     label: 'Custom Endpoint (optional)',
     placeholder: 'https://...',
   },
-  {
-    type: 'text',
-    key: 'publicUrl',
-    label: 'Public URL (optional)',
-    placeholder: 'https://cdn.example.com',
-  },
+  PUBLIC_URL_SPEC,
 ];
 
 // Per-type field sets; types not listed here fall back to the S3-style defaults.
@@ -89,12 +100,7 @@ const TYPE_FIELD_SPECS: Record<
         placeholder: 'https://<accountId>.r2.cloudflarestorage.com',
         required: true,
       },
-      {
-        type: 'text',
-        key: 'publicUrl',
-        label: 'Public URL (optional)',
-        placeholder: 'https://cdn.example.com',
-      },
+      REQUIRED_PUBLIC_URL_SPEC,
     ],
   },
   IDRIVE_E2: {
@@ -139,13 +145,16 @@ const TYPE_FIELD_SPECS: Record<
         placeholder: 'https://api.medialocker.io',
       },
     ],
+    config: [REQUIRED_PUBLIC_URL_SPEC],
+  },
+  // Storj's gateway cannot serve objects publicly without a Linksharing or
+  // custom-domain base, so Public URL is required even though the rest of its
+  // fields match the S3 defaults.
+  STORJ: {
+    credentials: DEFAULT_CREDENTIAL_SPECS,
     config: [
-      {
-        type: 'text',
-        key: 'publicUrl',
-        label: 'Public URL (optional)',
-        placeholder: 'https://cdn.example.com',
-      },
+      ...DEFAULT_CONFIG_SPECS.filter((spec) => spec.key !== 'publicUrl'),
+      REQUIRED_PUBLIC_URL_SPEC,
     ],
   },
 };
@@ -233,8 +242,9 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       setTestResult({
         ok: false,
         error: translate(
-          'missing_required_fields',
-          `Missing required fields: ${missing.join(', ')}`
+          'missing_required_fields_note',
+          'Missing required fields: {{fields}}',
+          { fields: missing.join(', ') }
         ),
       });
       return;
@@ -275,8 +285,9 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       setTestResult({
         ok: false,
         error: translate(
-          'missing_required_fields',
-          `Missing required fields: ${missing.join(', ')}`
+          'missing_required_fields_note',
+          'Missing required fields: {{fields}}',
+          { fields: missing.join(', ') }
         ),
       });
       return;
@@ -337,7 +348,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
           {editProvider?.updatedAt && (
             <span className="text-newTableText">
               {translate('config_last_updated', 'Last updated {{date}}', {
-                date: dayjs(editProvider.updatedAt).format('MMM D, YYYY h:mm A'),
+                date: formatDateForLanguage(editProvider.updatedAt, 'MMM D, YYYY h:mm A'),
               })}
             </span>
           )}

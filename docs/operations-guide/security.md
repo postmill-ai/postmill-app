@@ -7,11 +7,11 @@ or audit the security posture of their deployment.
 ## HTTP security headers (Helmet)
 
 Applied in production via `helmet()` middleware. **Bypassed in development** — when `NODE_ENV` is
-`development` (or unset), or when `NOT_SECURED` is set together with `NODE_ENV=development`. A stray
+`development` (or unset), or when `NOT_SECURED=true` is set together with `NODE_ENV=development`. A stray
 `NOT_SECURED` in production does not strip these headers.
 
 ```typescript
-// apps/backend/src/main.ts:152-177
+// apps/backend/src/main.ts:145-173
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -67,7 +67,7 @@ Applied to all mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on authentic
 
 1. On authentication, the server issues a `csrf_token` cookie (64 hex characters from CSPRNG
    random, 30-day expiry).
-2. Unless `NOT_SECURED` is set with `NODE_ENV=development`, the cookie is `secure` + `sameSite: none`, `httpOnly: false`
+2. Unless `NOT_SECURED=true` is set with `NODE_ENV=development`, the cookie is `secure` + `sameSite: none`, `httpOnly: false`
    (must be JavaScript-readable to be forwarded as a header).
 3. The frontend reads the `csrf_token` cookie and forwards it as the `x-csrf-token` header on
    every mutating request (via `useFetch`'s `custom.fetch.func.ts` and `csrf.header.ts`).
@@ -85,7 +85,7 @@ Body fields are not an auth source, so they never exempt a request. `NOT_SECURED
 HTTP CSRF enforcement; it only relaxes the cookie flags below (in development).
 
 ```typescript
-// apps/backend/src/services/auth/csrf.middleware.ts:27
+// apps/backend/src/services/auth/csrf.middleware.ts:37-48
 // Exempt: header/API-key auth, or no cookie auth
 if (!authFromCookie || authFromHeader) {
   next();
@@ -95,7 +95,7 @@ if (!authFromCookie || authFromHeader) {
 
 ### Cookie attributes
 
-| Attribute    | Default | Dev (`NOT_SECURED` set and `NODE_ENV=development`) |
+| Attribute    | Default | Dev (`NOT_SECURED=true` and `NODE_ENV=development`) |
 |--------------|---------------------------|------------------------|
 | `secure`     | `true`                    | not set |
 | `sameSite`   | `none`                    | default (lax) |
@@ -259,15 +259,18 @@ secret in a controlled migration:
 | Property   | Value                                              |
 |------------|----------------------------------------------------|
 | Algorithm  | `HS256` (pinned — no `alg: none` or algorithm confusion) |
-| Expiry     | 30 days (`expiresIn: '30d'`)                       |
+| Expiry     | 30 days for sessions (`signJWT` default `'30d'`); activation links 7 days (`signPurposeJWT`) |
 | Renewal    | Sliding — new `exp` on each authenticated request  |
 | `exp` claim| **Required** — session-auth verification rejects tokens without `exp` |
 | IDs/secrets| CSPRNG-generated (`crypto.randomBytes`)            |
 
 ```typescript
-// libraries/helpers/src/auth/auth.service.ts:62-67
-static signJWT(value: object) {
-  return sign(value, process.env.JWT_SECRET!, { expiresIn: '30d' });
+// libraries/helpers/src/auth/auth.service.ts:70-78
+static signJWT(
+  value: object,
+  expiresIn: SignOptions['expiresIn'] = '30d'
+) {
+  return sign(value, process.env.JWT_SECRET!, { expiresIn });
 }
 static verifyJWT(token: string) {
   return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
@@ -279,9 +282,82 @@ static verifyJWT(token: string) {
 Login also issues a **refresh token** backed by a `Session` row. The token itself is never
 stored — only its SHA-256 hash (`Session.tokenHash`). `POST /auth/refresh` rotates the hash on
 every use; **reuse of an already-rotated token revokes the session** (theft detection). Logout
-revokes all of the user's sessions. Users see an active-device list (user agent, IP, last used)
+revokes all of the user's sessions. While a super-admin is impersonating another user, logout revokes
+only the administrator's current session (all of the administrator's sessions if the current one
+cannot be identified) and never touches the impersonated user's sessions. Users see an active-device list (user agent, IP, last used)
 with per-session revoke under Profile → Security (`GET /user/sessions`,
-`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token.
+`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token. Password reset
+revokes all of the user's sessions. Password change revokes every session except the current one
+(the JWT `sid`, or, for a token issued before sessions were bound, the live session behind the
+refresh cookie); when neither identifies a session, all sessions are revoked.
+
+## Lifetime AGENCY audit
+
+`POST /enterprise/create-user` is an optional external provisioning hook. Before v2.0.0 it
+accepted any HS256 token signed with `JWT_SECRET`, so a caller's own session, reset,
+activation or invite token could create a lifetime AGENCY organization. v2.0.0 requires a
+dedicated `ENTERPRISE_PROVISIONING_SECRET` and a purpose-scoped token (see
+[Configuration](./configuration.md)), and disables provisioning when the secret is unset.
+
+Deploy the fix first. Then audit existing lifetime AGENCY organizations on any instance that
+exposed the backend publicly, including self-hosted deployments. The audit is strictly
+read-only:
+
+```bash
+DATABASE_URL=postgresql://... \
+  node tools/db/audit-legacy-agency-orgs.mjs \
+  --output ./legacy-agency-audit-$(date +%F).json
+```
+
+Or run the SQL directly:
+
+```bash
+(umask 077; psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt)
+```
+
+Both commands above need a source checkout with `node_modules` installed. A Docker Compose
+install has neither on the host, but the image ships the runner and the Compose service already
+sets `DATABASE_URL`, so run it in the app container instead (substitute your app container name,
+`postmill` for the Compose quick-start, if it differs):
+
+```bash
+(umask 077; docker exec -w /app postmill node tools/db/audit-legacy-agency-orgs.mjs \
+  > legacy-agency-audit-$(date +%F).json)
+```
+
+The JSON goes to stdout and the summary to stderr in the Docker form; direct `psql` writes
+its text reports to stdout. Both redirected forms use `umask 077` to keep the evidence file
+private to the host user.
+
+The SQL opens `BEGIN TRANSACTION READ ONLY`, sets a statement timeout, and ends with
+`ROLLBACK`; the runner additionally refuses to trust results unless
+`transaction_read_only` is `on`.
+
+Review the reports:
+
+| Report | Meaning |
+|---|---|
+| `legacy_lifetime_agency_candidates` | Every active lifetime AGENCY subscription with its organization, users, provisioning id (`###<id>` suffix), risk flags and risk level. |
+| `email_pattern_distribution` | Distinct `+alias`/fallback email patterns and counts. Use it to spot unexpected `saasName` values. |
+| `soft_deleted_lifetime_agency` | Lifetime AGENCY subscriptions with `deletedAt` set; outside the active entitlement surface but preserved as evidence. |
+
+Risk levels:
+
+- **critical** — a user email contains `+undefined@` or matches the
+  `undefined+<random>@postmill.ai` fallback. These are direct artifacts of the legacy
+  endpoint being called without a real `saasName`.
+- **high** — the organization name ends in `###<provisioning id>` and/or the subscription
+  has the legacy 1,000,000-channel yearly lifetime shape. Compare these with the
+  provisioning records you expect; they include legitimate enterprise tenants.
+- **review** — other lifetime AGENCY rows.
+
+For every critical/high row, record the organization and user IDs, creation timestamps,
+email pattern, and whether the tenant matches an expected enterprise provision. Do not
+modify data during the audit. If an organization is unauthorized, preserve the evidence and
+prepare a separate remediation plan: revoke sessions, rotate secrets if compromise is
+suspected, and disable/delete the organization only after review. The audit output contains
+user emails and IDs; store it as restricted evidence, not in tickets or chat.
 
 ## Sentry scrubbing
 
@@ -300,11 +376,13 @@ scrubbing, so Epure receives the same scrubbed events (no replays, traces, profi
 | Passwords      | Any field named `password`                             |
 | Prompt bodies  | Full AI prompt/response text                           |
 | Request data   | Request body and query string                          |
+| Replay frames  | Page text/inputs masked; `code`, `state` and token query values in navigation spans and breadcrumb URLs; page loads whose URL carries a credential are not recorded (credential query parameters, and `/auth/activate/<jwt>` / `/auth/forgot/<token>`) |
 
 ### PII capture
 
 - OpenAI integration: `recordInputs: false`, `recordOutputs: false`
 - Frontend: `sendDefaultPii: false`
+- Sentry Replay: `maskAllText: true`, `maskAllInputs: true`, replay URL frames scrubbed; Replay is skipped on page loads whose URL carries a credential — credential query parameters (OAuth callbacks on `/integrations/social/*`, `/auth`, `/settings` and `/settings/templates/callback`) and the activation/reset links (`/auth/activate/<jwt>`, `/auth/forgot/<token>`)
 - `consoleLoggingIntegration` gated behind `allowLogs` flag; only `warn`/`error` when enabled
 
 ## Throttling
@@ -432,4 +510,4 @@ fields on all DTOs. Declare new optional fields explicitly on their DTO.
 - [Configuration](./configuration.md) — `ENCRYPTION_KEY`, `SSRF_ALLOWED_PRIVATE_CIDRS`,
   `INTEGRATION_RETURN_URL_ALLOWLIST`, `NOT_SECURED`
 
-> Verified against v1.7.0
+> Verified against v2.0.0

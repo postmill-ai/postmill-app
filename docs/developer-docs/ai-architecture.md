@@ -4,7 +4,7 @@ Postmill ships a pluggable, multi-provider AI layer. Every AI surface resolves i
 
 > For the end-user view, see [AI Tools](../user-guide/ai-tools.md).
 
-> Verified against v1.7.0
+> Verified against v2.0.0
 
 ---
 
@@ -138,7 +138,7 @@ All governance services live in `libraries/nestjs-libraries/src/ai/governance/`.
 
 ### GuardrailService
 
-Input and output guardrails via `@reaatech/guardrail-chain` and `GuardrailSettingsConfig` from `AISystemSettings`. Each guardrail has a `sensitivity` level, optional custom patterns, and categories. Actions: `block`, `redact`, `warn`. The top-level `enabled` flag is the master switch: explicitly `false` disables every input and output guardrail (and makes `hasActiveOutputGuardrails()` false); unset or `true` keeps the per-guardrail flags authoritative, so existing settings behave unchanged. Output guardrails run for both `doGenerate` and governed `doStream` responses. When at least one output guardrail is enabled, streamed parts are buffered until the provider finishes so patterns spanning chunks are checked before any text is released (blocked content is never delivered, redactions are substituted first). With no output guardrail enabled they stream through unbuffered.
+Input and output guardrails via `@reaatech/guardrail-chain` and `GuardrailSettingsConfig` from `AISystemSettings`. Each guardrail has a `sensitivity` level, optional custom patterns, and categories. Actions: `block`, `redact`, `warn`. The top-level `enabled` flag is the master switch: explicitly `false` disables every input and output guardrail (and makes `hasActiveOutputGuardrails()` false); unset or `true` keeps the per-guardrail flags authoritative, so existing settings behave unchanged. The chain's latency budget (`budget.maxLatencyMs`, default 500ms) also bounds each guardrail timeout; since `@reaatech/guardrail-chain` 0.1.1 it charges measured wall-clock guardrail latency rather than relying on the reported duration, and `budget.skipSlowGuardrailsUnderPressure: false` is honoured (previously the builder ignored it and always pre-selected guardrails under pressure). The regex-based checks run in well under the default budget, so all enabled guardrails stay scheduled. Output guardrails run for both `doGenerate` and governed `doStream` responses. When at least one output guardrail is enabled, streamed parts are buffered until the provider finishes so patterns spanning chunks are checked before any text is released (blocked content is never delivered, redactions are substituted first). With no output guardrail enabled they stream through unbuffered.
 
 ### BudgetService
 
@@ -148,7 +148,13 @@ Token/cost tracking with three cap levels:
 - **Per-org** — the org-wide ceiling across all providers, stored on `Organization.aiBudgetMonthlyCap` / `aiBudgetDailyCap` / `aiBudgetAlertThresholdPct` (`GET/PUT /settings/ai/budget`; the legacy `budgetSettings.perOrgCaps` slice was migrated by `BackfillService.migrateOrgBudgetCaps`)
 - **Per-provider** — per-tenant, per-active-provider caps stored on `AIOrgProviderConfig`
 
-Enforcement is controlled by `AI_PROVIDER_BUDGET_ENFORCE` (default `true`) and covers both the org ceiling and the provider caps. `checkBudget(scope, orgId, providerId?)` checks the org ceiling first (`org_budget_exceeded`, even when no provider is resolved), then the provider cap (`provider_budget_exceeded`); either → HTTP 429. Both gates read spend live from `AISpendLog` (never from the in-memory accumulator, which is alert-only and 60s stale). Caps are cached 60s per instance; `invalidateOrgCaps` / `invalidateProviderCaps` are called on save so the saving instance enforces immediately. Writes to `AISpendLog` for every AI call; streamed usage is recorded once on the stream's `finish` part (or `consumeStream()`, whichever the consumer uses). Fires threshold alerts at `alertThresholdPct` (default 80%) and includes the provider in provider-scoped alerts.
+Monthly and daily windows are **UTC** — the day starts at 00:00 UTC and the month at 00:00 UTC on day 1 — matching the Usage tab (`getUsageSummary`, which uses `dayjs.utc()`). Do not build them from the server-local `Date` constructor; on a non-UTC host that resets enforcement early and ignores spend from earlier in the same UTC day.
+
+Threshold-alert dedupe is persisted in Redis (`ai:budget:alert:*`) with `SET NX EX` and a TTL that ends with the UTC window, so restarts and multiple backend instances send at most one alert per (scope, window). Without Redis (single-instance dev) the service falls back to an in-process set.
+
+Enforcement is controlled by `AI_PROVIDER_BUDGET_ENFORCE` (default `true`) and covers both the org ceiling and the provider caps. `checkBudget(scope, orgId, providerId?)` checks the org ceiling first (`org_budget_exceeded`, even when no provider is resolved), then the provider cap (`provider_budget_exceeded`); either → HTTP 429. Both gates read spend live from `AISpendLog` (never from the in-memory accumulator, which is alert-only and 60s stale). Caps are cached 60s per instance; `invalidateOrgCaps` / `invalidateProviderCaps` are called on save so the saving instance enforces immediately.
+
+Admission is atomic across concurrent callers **and instances**: under a transaction-scoped PostgreSQL advisory lock keyed by organization (namespaced `:ai_budget`), `checkBudget` counts live spend plus unexpired in-flight leases (`AIBudgetReservation`) and inserts a conservative lease (30-minute `AI_BUDGET_RESERVATION_TTL_MS`) before the provider call. Callers pass a `reservationUsd` estimate when known: media paths use `OPERATION_COST_USD[operation]`, AI text wrappers use a token-based estimate from the prompt plus requested/max output tokens, and the AI image wrapper uses `OPERATION_COST_USD.image`; the `AI_BUDGET_RESERVATION_USD` default (1 USD) is only the fallback when no estimate is supplied. The lease is clamped to the smallest remaining headroom across the org and provider caps, so a small cap or a nearly exhausted cap still admits a call by leasing only what is left; a caller is rejected only when spend plus active leases reaches the cap. `recordSpend` writes the real ledger row and releases that lease in the same locked transaction; every model wrapper releases the lease in a `finally`, and streams release it on error or cancellation as well as on finish. Whole-run/pre-flight gates call `checkBudget(..., { checkOnly: true })` so they do not hold headroom. Writes to `AISpendLog` for every AI call; streamed usage is recorded once on the stream's `finish` part (or `consumeStream()`, whichever the consumer uses). Fires threshold alerts at `alertThresholdPct` (default 80%) and includes the provider in provider-scoped alerts.
 
 ### ProviderHealthService
 
@@ -189,7 +195,7 @@ Per-org AI gating happens at the budget layer: `BudgetService.checkBudget(scope,
 
 ### IdempotencyFactory
 
-Redis-backed deduplication middleware with a 24-hour TTL.
+Redis-backed deduplication middleware with a 24-hour replay TTL, a 15-minute in-flight claim lock (30-second concurrent-retry wait), payload-bound `409` conflicts, and successful-response-only caching.
 
 ### TelemetryService
 

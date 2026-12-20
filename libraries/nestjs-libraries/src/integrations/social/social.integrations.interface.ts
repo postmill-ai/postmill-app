@@ -7,6 +7,8 @@ export type {
   ClientInformation,
   IAuthenticator,
   AnalyticsData,
+  AnalyticsDataList,
+  AnalyticsWindowOptions,
   GenerateAuthUrlResponse,
   AuthTokenDetails,
   ISocialMediaIntegration,
@@ -16,7 +18,13 @@ export type {
   MediaContent,
   SocialCommentAuthor,
   SocialCommentDTO,
+  SocialCommentUpdate,
   ISocialMediaComments,
   FetchPageInformationResult,
   SocialProvider,
+} from '@postmill-ai/provider-kernel';
+
+export {
+  incompleteAnalytics,
+  isAnalyticsIncomplete,
 } from '@postmill-ai/provider-kernel';

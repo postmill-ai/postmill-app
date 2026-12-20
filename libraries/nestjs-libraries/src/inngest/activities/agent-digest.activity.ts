@@ -9,6 +9,8 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { checkAssistantAccess } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/assistant-access';
 
 type AgentDigestContext = {
   organization: string;
@@ -57,6 +59,7 @@ export class AgentDigestActivity {
     private _organizationService: OrganizationService,
     private _aiModelProvider: AIModelProvider,
     private _telemetryService: TelemetryService,
+    private _subscriptionService: SubscriptionService,
   ) {}
 
   async generate(orgId: string): Promise<AgentDigestResult> {
@@ -71,7 +74,17 @@ export class AgentDigestActivity {
       return { threadId, notified: false, skipped: true, reason: 'no_opt_in' };
     }
 
-    const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
+    // The weekly agent run is part of the paid AI-assistant entitlement; skip
+    // cleanly (no LLM turn, no budget spend) when the plan lacks it.
+    const assistantAccess = await checkAssistantAccess(this._subscriptionService, orgId);
+    if (!assistantAccess.allowed) {
+      this._logger.warn(
+        `Skipping agent digest for ${orgId}: assistant not included in plan (${assistantAccess.reason})`
+      );
+      return { threadId, notified: false, skipped: true, reason: 'assistant_not_included' };
+    }
+
+    const budgetCheck = await this._budgetService.checkBudget('agent', orgId, undefined, { checkOnly: true });
     if (!budgetCheck.allowed) {
       this._logger.warn(
         `Skipping agent digest for ${orgId}: budget exceeded - ${budgetCheck.reason}`
