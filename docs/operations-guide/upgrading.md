@@ -172,7 +172,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   Take a full backup before upgrading, stop the old backend (or its mail sending) before
   `migrate deploy` as described under `EmailLog` below, run the duplicate release-id check below,
   review the data migrations listed here, and see [Verify migrations](#_5-verify-migrations) for
-  the log line and manual recovery commands.
+  the log line and manual recovery commands. While the backend is stopped on the maintained
+  host, build the render image with
+  `node tools/release/verify-deploy.mjs --build-render-image --skip-sentry`; with `--skip-sentry`
+  and an inactive unit it reads render configuration from the repo `.env` (`--env-file .env` also
+  works).
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -479,11 +483,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   The two unique table constraints, `20261218150000_email_log_delivery_identity_unique_idx`
   (`EmailLog`) and `20261220000027_file_save_attempt_key_unique_constraint` (`File`), are not
   concurrent builds: each runs in a transaction and blocks writes to its table while PostgreSQL
-  builds the index, so stop the old backend before `migrate deploy`. If one fails (a duplicate row,
-  for example a sentinel `EmailLog` row a pre-v2.0.0 backend wrote after `20261218140000`), it rolls
-  back without leaving an index; remove the duplicate, mark the migration rolled back with
-  `migrate resolve --rolled-back`, and rerun [Verify migrations](#_5-verify-migrations).
-  See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
+  builds the index, so stop the old backend before `migrate deploy`. If one fails (a duplicate
+  row, for example a sentinel `EmailLog` row a pre-v2.0.0 backend wrote after `20261218140000`),
+  it rolls back without leaving an index; remove the duplicate, mark the migration rolled back
+  with `migrate resolve --rolled-back`, and rerun [Verify migrations](#_5-verify-migrations).
+  See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration). While the
+  backend is stopped on the maintained host, build the render image with
+  `node tools/release/verify-deploy.mjs --build-render-image --skip-sentry`.
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
   `Post.integrationId` as required, so this query must return no rows before you roll back:
   ```sql
@@ -698,9 +704,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   repair failed submissions whose error code was previously overwritten by `cleanup_pending`; no
   manual SQL is needed. See [Inngest & Cron → Repairing submissions](./inngest-and-cron.md).
 - **`SENTRY_RELEASE` and production checks.** Set `SENTRY_RELEASE` in the backend environment on
-  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. `NOT_SECURED` no
-  longer bypasses the production fail-fast configuration exit, and a production browser-extension
-  build requires `NEXT_PUBLIC_BACKEND_URL`.
+  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. Run the render-image
+  step (`--build-render-image --skip-sentry`) while the backend is stopped; with `--skip-sentry`
+  and an inactive unit it reads the render configuration from the repo `.env` (or pass
+  `--env-file .env`). The running-unit and process-freshness checks remain part of the release
+  verification. `NOT_SECURED` no longer bypasses the production fail-fast configuration exit, and
+  a production browser-extension build requires `NEXT_PUBLIC_BACKEND_URL`.
 
 ## v1.6.0
 

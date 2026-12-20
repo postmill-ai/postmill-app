@@ -548,6 +548,50 @@ test('verifyDeploy builds the configured render image before restart while the b
   assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
 });
 
+test('verifyDeploy builds and verifies the render image while the backend unit is stopped with --skip-sentry', async () => {
+  const deps = fakeDeps();
+  const envFile = '/srv/apps/postmill/postmill-app/.env';
+  deps.files.set(
+    envFile,
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => ({
+    status: 0,
+    stdout: 'MainPID=0\nActiveState=inactive\nSubState=dead\n',
+  }));
+  let existsCalls = 0;
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({
+    status: existsCalls++ === 0 ? 1 : 0,
+  }));
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs(['--build-render-image', '--skip-sentry']),
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.equal(summary.checks.sentry.status, 'skip');
+  assert.ok(
+    deps.calls.includes(
+      'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    ),
+  );
+  assert.ok(!deps.calls.some((call) => call.includes('/proc/')));
+});
+
 test('verifyDeploy render check does not enforce process freshness when Sentry is skipped', async () => {
   const now = Date.UTC(2026, 11, 19, 12, 0, 0);
   const deps = staleBackendWithConfiguredRenderImage(now);
@@ -585,6 +629,7 @@ test('verifyDeploy fails loudly when render config cannot be resolved even with 
   assert.equal(summary.ok, false);
   assert.equal(summary.checks.render.status, 'fail');
   assert.match(summary.checks.render.detail, /Could not resolve backend render configuration/);
+  assert.match(summary.checks.render.detail, /Could not read .*\/\.env/);
   assert.ok(!deps.calls.some((call) => call.startsWith('podman ')));
 });
 

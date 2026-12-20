@@ -145,6 +145,8 @@ Options:
                          process (skips the unit/process freshness checks).
   --skip-render          Do not check the render image.
   --skip-sentry          Do not check SENTRY_RELEASE or backend process freshness.
+                         If the backend unit is not running, render configuration
+                         falls back to the repo .env.
   --skip-import          Do not check import chunk validation.
   --json                 Print a machine-readable summary.
   -h, --help             Show this help.
@@ -527,6 +529,28 @@ function assertBackendProcessCurrent({ pid, envFile, envFileRead, options, deps 
   }
 }
 
+/**
+ * While the backend is stopped (for example during the migration step of an
+ * upgrade), render configuration only needs the repo .env. Running-unit and
+ * process-freshness checks belong to Sentry release verification.
+ */
+function readStoppedBackendEnv(deps, reason) {
+  const envFile = join(deps.repoRoot, '.env');
+  try {
+    return {
+      source: envFile,
+      env: parseEnvBlock(deps.readFile(envFile)),
+      envFile,
+      envFileRead: true,
+    };
+  } catch (error) {
+    throw new Error(
+      `${reason} Could not read ${envFile} for render configuration: ${error.message}. ` +
+        'Pass --env-file <path> to read render configuration from another file.',
+    );
+  }
+}
+
 function resolveBackendEnv(options, deps) {
   if (options.envFile) {
     return {
@@ -549,29 +573,35 @@ function resolveBackendEnv(options, deps) {
       options.backendUnit,
     ]);
     if (show.error) {
-      throw new Error(`Could not query ${options.backendUnit}: ${show.error.message}`);
+      const reason = `Could not query ${options.backendUnit}: ${show.error.message}`;
+      if (options.skipSentry) return readStoppedBackendEnv(deps, reason);
+      throw new Error(reason);
     }
     if (show.status !== 0) {
-      throw new Error(
+      const reason =
         `Could not query ${options.backendUnit} (exit ${show.status}): ` +
-          `${(show.stderr || show.stdout).trim().slice(-1200)}`,
-      );
+        `${(show.stderr || show.stdout).trim().slice(-1200)}`;
+      if (options.skipSentry) return readStoppedBackendEnv(deps, reason);
+      throw new Error(reason);
     }
 
     const properties = parseSystemctlShow(show.stdout);
     const activeState = properties.ActiveState || 'unknown';
     const subState = properties.SubState || 'unknown';
     if (activeState !== 'active' || subState !== 'running') {
-      throw new Error(
+      const reason =
         `${options.backendUnit} is not active (running): ActiveState=${activeState}, ` +
-          `SubState=${subState}. Start or restart it and re-run.`,
-      );
+        `SubState=${subState}.`;
+      if (options.skipSentry) return readStoppedBackendEnv(deps, reason);
+      throw new Error(`${reason} Start or restart it and re-run.`);
     }
 
     pid = (properties.MainPID || '').trim();
     if (!pid || pid === '0') {
+      const reason = `${options.backendUnit} has no MainPID. Is the user unit running?`;
+      if (options.skipSentry) return readStoppedBackendEnv(deps, reason);
       throw new Error(
-        `${options.backendUnit} has no MainPID. Is the user unit running? ` +
+        `${reason} ` +
         'Pass --backend-pid or --env-file to inspect a different process.',
       );
     }
