@@ -239,8 +239,10 @@ env table and `docs/operations-guide/subscriptions.md`.
   replaced subscription is logged and ignored — never allowed to delete, overwrite, or downgrade
   the org's current subscription. When the vendor confirms a mismatched activation/update
   subscription is itself still live, it is a duplicate from a second checkout: cancel that
-  specific subscription at the vendor (`cancelSubscription`, when supported) and keep the stored
-  row. PayPal activation and recovery-update snapshots carry the org hint so a hinted duplicate
+  specific subscription at the vendor (`cancelSubscription`, when supported), keep the stored
+  row, and raise a billing-operator alert (warning + `billing.subscription.duplicate_cancelled`
+  audit row + optional `ADMIN_NOTIFICATIONS_EMAIL` email) carrying both subscription refs so the
+  kept first charge can be inspected/refunded. PayPal activation and recovery-update snapshots carry the org hint so a hinted duplicate
   collision resolves to the org without rebinding it and still reaches this check. Only a live row
   blocks replacement: a lapsed row re-binds freely, and a vendor-asserted rotation
   (`previousCustomerRef` matching the stored ref) supersedes it.
