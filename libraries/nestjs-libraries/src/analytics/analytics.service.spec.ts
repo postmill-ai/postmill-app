@@ -111,6 +111,7 @@ import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 // 5.3: the facade delegates to these sibling services. They are constructed
 // from the same mocks so every assertion below still exercises the real logic
 // through the facade — no behaviour change, only the wiring moved.
@@ -2513,6 +2514,21 @@ describe('AnalyticsService', () => {
       (postsService.checkPostAnalytics as any).mockRejectedValue(new Error('API down'));
       const r = await service.getPostDetail(mockOrg as any, 'post1');
       expect(r.metrics).toEqual({});
+      expect(ioRedis.set).toHaveBeenCalledWith(
+        'integration-failed:org1:post1:30',
+        '1',
+        'EX',
+        expect.any(Number)
+      );
+    });
+
+    it('skips the live fallback while the failure marker is set', async () => {
+      (analyticsRepository.findPost as any).mockResolvedValue(mkPostDetail());
+      (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue([]);
+      (ioRedis.get as any).mockResolvedValueOnce('1');
+      const r = await service.getPostDetail(mockOrg as any, 'post1');
+      expect(r.metrics).toEqual({});
+      expect(postsService.checkPostAnalytics).not.toHaveBeenCalled();
     });
 
     it('handles live fallback returning missing gracefully', async () => {

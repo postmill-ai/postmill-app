@@ -299,7 +299,7 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     const posts = [publishedPost()];
     await service.enrichPostsWithLatestStats('org-1', posts);
 
-    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', expect.any(Number));
+    expect(checkSpy).toHaveBeenCalledWith('org-1', 'post-1', 30);
     expect(posts[0].lastViews).toBe(200);
     expect(posts[0].lastLikes).toBe(30);
     checkSpy.mockRestore();
@@ -446,6 +446,175 @@ describe('PostsService.enrichPostsWithLatestStats', () => {
     // The second post should still get enriched
     expect(posts[1].lastViews).toBe(50);
     checkSpy.mockRestore();
+  });
+});
+
+describe('PostsService analytics cache and failure backoff (KAN-2784)', () => {
+  let store: Map<string, string>;
+  let postAnalytics: ReturnType<typeof vi.fn>;
+  let service: PostsService;
+
+  const buildService = (
+    postAnalyticsImpl: (...args: any[]) => Promise<any>
+  ) => {
+    postAnalytics = vi.fn(postAnalyticsImpl);
+    const postRepository = {
+      getPostById: vi.fn(async (_postId: string, _orgId: string) => ({
+        id: _postId,
+        releaseId: `release-${_postId}`,
+        parentPostId: null,
+        integration: {
+          id: 'int-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'youtube',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'external-1',
+          token: 'token',
+          tokenExpiration: null,
+        },
+      })),
+    };
+    const analyticsRepository = {
+      getLatestPostSnapshots: vi.fn().mockResolvedValue([]),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics,
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    service = new PostsService(
+      postRepository as any,
+      analyticsRepository as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+  };
+
+  const calendarPost = (id: string) => ({
+    id,
+    state: 'PUBLISHED',
+    releaseId: `release-${id}`,
+    lastViews: null,
+    lastLikes: null,
+    lastComments: null,
+    integration: { providerIdentifier: 'youtube' },
+  });
+
+  const liveRows = [
+    { label: 'Views', data: [{ total: '200', date: '2026-06-09' }] },
+    { label: 'Likes', data: [{ total: '30', date: '2026-06-09' }] },
+  ];
+
+  beforeEach(() => {
+    store = new Map();
+    (ioRedis.get as any).mockImplementation(async (key: string) =>
+      store.get(key) ?? null
+    );
+    (ioRedis.set as any).mockImplementation(
+      async (key: string, value: string) => {
+        store.set(key, value);
+        return 'OK';
+      }
+    );
+    (ioRedis.del as any).mockImplementation(async (key: string) =>
+      store.delete(key) ? 1 : 0
+    );
+  });
+
+  afterEach(() => {
+    (ioRedis.get as any).mockReset();
+    (ioRedis.set as any).mockReset();
+    (ioRedis.del as any).mockReset();
+  });
+
+  it('makes one provider call per post across two calendar loads', async () => {
+    buildService(async () => liveRows);
+    const first = [calendarPost('post-1'), calendarPost('post-2')];
+    const second = [calendarPost('post-1'), calendarPost('post-2')];
+
+    await service.enrichPostsWithLatestStats('org-1', first);
+    await service.enrichPostsWithLatestStats('org-1', second);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(first.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(second.map((p) => p.lastViews)).toEqual([200, 200]);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    expect(store.get('integration:org-1:post-2:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+    for (const key of store.keys()) {
+      expect(key).not.toMatch(/\d{10,}/);
+    }
+  });
+
+  it('caches an empty provider result so calendar reloads do not re-call it', async () => {
+    buildService(async () => []);
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration:org-1:post-1:30')).toBe('[]');
+  });
+
+  it('does not retry a provider error until the failure marker expires', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(
+      store.get('integration-failed:org-1:post-1:30')
+    ).toBe('1');
+    expect(store.has('integration:org-1:post-1:30')).toBe(false);
+    const failureSet = (ioRedis.set as any).mock.calls.find(
+      ([key]: [string]) => key === 'integration-failed:org-1:post-1:30'
+    );
+    expect(failureSet?.[2]).toBe('EX');
+    expect(failureSet?.[3]).toBeGreaterThan(0);
+    expect(failureSet?.[3]).toBeLessThanOrEqual(600);
+
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual([]);
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+
+    // Simulate the short failure marker expiring.
+    store.delete('integration-failed:org-1:post-1:30');
+    postAnalytics.mockResolvedValueOnce(liveRows);
+    await expect(service.checkPostAnalytics('org-1', 'post-1', 30)).resolves.toEqual(liveRows);
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    expect(store.has('integration-failed:org-1:post-1:30')).toBe(false);
+    expect(store.get('integration:org-1:post-1:30')).toBe(
+      JSON.stringify(liveRows)
+    );
+  });
+
+  it('does not retry a failing calendar fallback across loads', async () => {
+    buildService(async () => {
+      throw new Error('provider unavailable');
+    });
+
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+    await service.enrichPostsWithLatestStats('org-1', [calendarPost('post-1')]);
+
+    expect(postAnalytics).toHaveBeenCalledTimes(1);
+    expect(store.get('integration-failed:org-1:post-1:30')).toBe('1');
   });
 });
 
@@ -5407,7 +5576,7 @@ describe('PostsService.checkPostAnalytics VPN egress', () => {
       egress
     );
 
-    await service.checkPostAnalytics('org-1', 'post-1', Date.now(), true);
+    await service.checkPostAnalytics('org-1', 'post-1', 30, true);
 
     expect(refreshSeenDispatcher).toBe(vpnDispatcher);
     expect(analyticsSeenDispatcher).toBe(vpnDispatcher);
