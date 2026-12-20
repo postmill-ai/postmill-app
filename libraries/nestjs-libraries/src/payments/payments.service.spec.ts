@@ -62,6 +62,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     finishTrial: vi.fn().mockResolvedValue(undefined),
     manageUrl: vi.fn().mockResolvedValue('https://portal'),
     listAddonQuantities: vi.fn().mockResolvedValue({}),
+    listPastDueAddonTypes: vi.fn().mockResolvedValue([]),
     upsertAddon: vi.fn().mockResolvedValue(undefined),
     cancelAddon: vi.fn().mockResolvedValue(undefined),
     verifyPaymentMethod: vi.fn().mockResolvedValue(true),
@@ -1486,6 +1487,36 @@ describe('applyEvent — subscription transitions', () => {
     );
   });
 
+  it('addons.changed keeps the extra capacity while still pruning when an add-on is past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: addonPackSize('channels'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({});
+    capability.listPastDueAddonTypes.mockResolvedValue(['channels']);
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+
+    const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(payload).not.toHaveProperty(ADDONS.channels.column);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
+  });
+
+  it('addons.changed prunes when a past_due add-on is finally cancelled', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: addonPackSize('channels'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({});
+    capability.listPastDueAddonTypes.mockResolvedValue([]);
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ [ADDONS.channels.column]: 0 }),
+    );
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
+  });
+
   it('addons.changed returns early when the customer has no org', async () => {
     const { service, subscriptionService } = build();
     expect(await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_nobody' })).toEqual({ ok: true });
@@ -1515,6 +1546,51 @@ describe('applyEvent — subscription transitions', () => {
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(2);
     expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(2);
     expect(subscriptionService.pruneToPlanLimits).toHaveBeenLastCalledWith('org-1');
+  });
+
+  it('still prunes on redelivery after lowering an active add-on while another is past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: 2 * addonPackSize('channels'),
+      extraTeamMembers: addonPackSize('team_seats'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({ channels: 1 });
+    capability.listPastDueAddonTypes.mockResolvedValue(['team_seats']);
+    subscriptionService.pruneToPlanLimits.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).rejects.toThrow('db down');
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ [ADDONS.channels.column]: addonPackSize('channels') }),
+    );
+    const firstPayload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(firstPayload).not.toHaveProperty(ADDONS.team_seats.column);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(1);
+
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenLastCalledWith('org-1');
+  });
+
+  it('prunes after raising team seats while another add-on is past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.listAddonQuantities.mockResolvedValue({ team_seats: 2 });
+    capability.listPastDueAddonTypes.mockResolvedValue(['channels']);
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({
+        [ADDONS.team_seats.column]: 2 * addonPackSize('team_seats'),
+      }),
+    );
+    const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(payload).not.toHaveProperty(ADDONS.channels.column);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 });
 
@@ -3165,7 +3241,12 @@ describe('dunning grace (F5)', () => {
         orgId: 'org-1',
         category: 'budget',
         link: 'https://app/billing',
-        message: expect.stringContaining('that add-on is off until the payment goes through'),
+        message: expect.stringContaining('paid add-on capacity stays active while the payment is retried'),
+      }),
+    );
+    expect(addon.notificationService.notify).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('add-on is off'),
       }),
     );
 
@@ -4164,6 +4245,26 @@ describe('add-on purchases', () => {
         [ADDONS.team_seats.column]: 0,
       }),
     );
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
+  });
+
+  it('a declined up-front increase keeps the previously paid packs during past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      isLifetime: false,
+      provider: 'stripe',
+      extraChannels: addonPackSize('channels'),
+    });
+    capability.upsertAddon.mockResolvedValue(undefined);
+    // Stripe still applies the increased quantity when always_invoice declines,
+    // marking the add-on past_due, so active/trialing quantities read as empty.
+    capability.listAddonQuantities.mockResolvedValue({});
+    capability.listPastDueAddonTypes.mockResolvedValue(['channels']);
+
+    await expect(service.createOrUpdateAddon('org-1', 'channels', 2)).resolves.toEqual({ ok: true });
+    expect(capability.upsertAddon).toHaveBeenCalledWith('cus_1', expect.objectContaining({ type: 'channels' }), 2);
+    const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(payload).not.toHaveProperty(ADDONS.channels.column);
     expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
