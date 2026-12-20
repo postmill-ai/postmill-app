@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { SubscriptionPanel } from './subscription.panel';
 
@@ -61,17 +61,19 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 }));
 
 let subscriptionTier = 'TEAM';
+let subscriptionPeriod: 'MONTHLY' | 'YEARLY' = 'MONTHLY';
+let pendingTier: string | null = null;
 
 const currentSubscription = () => ({
   id: 'sub-1',
   organizationId: 'org-1',
   subscriptionTier,
-  period: 'MONTHLY',
+  period: subscriptionPeriod,
   totalChannels: 10,
   isLifetime: false,
   cancelAt: null,
   provider: 'stripe',
-  pendingTier: null,
+  pendingTier,
 });
 
 const renderSubscriptionPanel = () =>
@@ -96,6 +98,8 @@ const expectCurrentPlan = (tier: string) => {
 beforeEach(() => {
   vi.clearAllMocks();
   subscriptionTier = 'TEAM';
+  subscriptionPeriod = 'MONTHLY';
+  pendingTier = null;
   mocks.decisionOpen.mockResolvedValue(true);
   mocks.openFeedback.mockResolvedValue({});
   mocks.searchGet.mockReturnValue(null);
@@ -121,45 +125,84 @@ beforeEach(() => {
   });
 });
 
+const upgradeTo = async (tier: string) => {
+  fireEvent.click(cardFor(tier));
+  fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
+  await waitFor(() =>
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/billing/change-plan',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ tier }),
+      })
+    )
+  );
+};
+
 describe('SubscriptionPanel subscription-row cache', () => {
-  it('shows the requested plan immediately while /billing/ still returns the old tier', async () => {
+  it('shows the requested plan immediately and keeps it when the webhook is delayed past the re-read', async () => {
     renderSubscriptionPanel();
 
     await waitFor(() => expectCurrentPlan('TEAM'));
+    const billingReadsBefore = callsTo('/billing/');
 
-    fireEvent.click(cardFor('AGENCY'));
-    fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
+    await upgradeTo('AGENCY');
 
-    await waitFor(() =>
-      expect(mocks.fetch).toHaveBeenCalledWith(
-        '/billing/change-plan',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ tier: 'AGENCY' }),
-        })
-      )
-    );
     await waitFor(() => expectCurrentPlan('AGENCY'));
     expect(subscriptionTier).toBe('TEAM');
+    expect(screen.getByText(/AGENCY · \$/)).toBeTruthy();
     expect(mocks.toast).toHaveBeenCalledWith('Plan updated', 'success');
+
+    // Wait past the settle re-read while /billing/ still returns the old tier.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+    });
+
+    expect(callsTo('/billing/')).toBeGreaterThan(billingReadsBefore);
+    await waitFor(() => {
+      expectCurrentPlan('AGENCY');
+      expect(screen.getByText(/AGENCY · \$/)).toBeTruthy();
+      expect(screen.queryByText(/TEAM · \$/)).toBeNull();
+    });
+    expect(subscriptionTier).toBe('TEAM');
   });
 
-  it('replaces the optimistic plan and limits when the later re-read returns the server state', async () => {
+  it('replaces the optimistic plan and limits when the server confirms the requested tier', async () => {
     renderSubscriptionPanel();
 
     await waitFor(() => expectCurrentPlan('TEAM'));
     const billingReadsBefore = callsTo('/billing/');
     const usageReadsBefore = callsTo('/dashboard/usage');
 
-    fireEvent.click(cardFor('AGENCY'));
-    fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
-
+    await upgradeTo('AGENCY');
     await waitFor(() => expectCurrentPlan('AGENCY'));
 
-    subscriptionTier = 'PRO';
-    await waitFor(() => expectCurrentPlan('PRO'), { timeout: 2500 });
+    subscriptionTier = 'AGENCY';
+    subscriptionPeriod = 'YEARLY';
+    await waitFor(() => {
+      expectCurrentPlan('AGENCY');
+      expect(screen.getAllByText('/year').length).toBeGreaterThan(0);
+      expect(screen.queryAllByText('/month')).toHaveLength(0);
+    }, { timeout: 3500 });
 
     expect(callsTo('/billing/')).toBeGreaterThan(billingReadsBefore);
     expect(callsTo('/dashboard/usage')).toBeGreaterThan(usageReadsBefore);
+  });
+
+  it('clears a scheduled downgrade banner and Undo after an in-place upgrade', async () => {
+    pendingTier = 'PRO';
+    renderSubscriptionPanel();
+
+    await waitFor(() => expectCurrentPlan('TEAM'));
+    expect(screen.getByText(/Switches to/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+
+    await upgradeTo('AGENCY');
+
+    await waitFor(() => {
+      expectCurrentPlan('AGENCY');
+      expect(screen.queryByText(/Switches to/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    });
   });
 });

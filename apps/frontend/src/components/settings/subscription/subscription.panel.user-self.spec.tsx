@@ -264,16 +264,18 @@ describe('SubscriptionPanel /user/self cache', () => {
   });
 
   it('keeps the latest plan object after two immediate changes before the webhook updates /user/self', async () => {
+    rawTier = 'STARTER';
+    subscriptionTier = 'STARTER';
     renderSubscriptionPanel();
 
     await waitFor(() =>
       expect(
         screen.getByTestId('user-tier').getAttribute('data-current')
-      ).toBe('TEAM')
+      ).toBe('STARTER')
     );
-    await screen.findByRole('button', { name: /AGENCY/ });
+    await screen.findByRole('button', { name: /PRO/ });
 
-    fireEvent.click(screen.getByRole('button', { name: /AGENCY/ }));
+    fireEvent.click(screen.getByRole('button', { name: /PRO/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
     await waitFor(() =>
       expect(
@@ -286,7 +288,7 @@ describe('SubscriptionPanel /user/self cache', () => {
     await waitFor(() =>
       expect(
         screen.getByTestId('user-tier').getAttribute('data-current')
-      ).toBe('AGENCY')
+      ).toBe('PRO')
     );
 
     const readsBeforeSecond = userSelfReads();
@@ -325,6 +327,6 @@ describe('SubscriptionPanel /user/self cache', () => {
     expect(updated.getAttribute('data-price')).toBe(
       String(pricing.AGENCY.month_price)
     );
-    expect(rawTier).toBe('TEAM');
+    expect(rawTier).toBe('STARTER');
   });
 });

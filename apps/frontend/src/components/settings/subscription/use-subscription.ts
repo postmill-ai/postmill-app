@@ -43,6 +43,10 @@ export const USAGE_KEY = '/dashboard/usage';
 // The local Subscription row is written by the provider webhook, so wait for
 // it to land before replacing the optimistic tier with a server re-read.
 export const SUBSCRIPTION_WEBHOOK_SETTLE_MS = 1000;
+export const SUBSCRIPTION_CONFIRMATION_RETRY_MS = 1000;
+// Stop retrying after this long and keep the optimistic row; the next visit
+// reads the authoritative server state.
+export const SUBSCRIPTION_CONFIRMATION_TIMEOUT_MS = 15000;
 
 export const useSubscription = () => {
   const fetch = useFetch();
