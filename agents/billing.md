@@ -17,7 +17,8 @@ Stripe adapter.
 - Backend: `PermissionsService.check` short-circuits — when billing is off every requested
   ability is granted, and `getPackageOptions` uses tier `SELF_HOST_PLAN = 'AGENCY'`
   (`pricing.ts`). The same `billingEnabled()` check gates credits/quota writes in
-  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`, `chat/start.mcp.ts`,
+  `posts.service.ts`, `storage.service.ts`, `integration.service.ts`,
+  `subscriptions/assistant-access.ts` (MCP, chat-app agent, agent digest),
   video-export metering, the public-API "no subscription" 401, etc. The agent schedule tool
   checks the whole non-draft batch through `PostsService.enforcePostsBudget` before creating
   anything, and each `createPost` re-checks, rather than maintaining a separate billing
@@ -222,12 +223,22 @@ or manual grant clears the failure state — so the dialog reports the failed ch
 turning an unpaid trial into a charge. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
-MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
-`start.mcp.ts`): a subscription that is not live counts as `STARTER`, and they return `402`. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
 Adapters must never translate an outage into `null`.
+
+The **AI-assistant entitlement** is the plan's `mcp` flag (`pricing[tier].mcp`), shared by every
+assistant surface: web chat (`/copilot/*`, enforced with `@CheckPolicies([AuthorizationActions.Create,
+Sections.MCP])`), MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`, which resolve credentials
+themselves and return `402`), the **chat-app agent** (Slack, Telegram, Discord, LINE, Matrix — the
+comms agent refuses a turn and a confirmed action with the fixed "not included in this plan" reply
+before any budget/AI work), and the weekly **agent digest** (which skips the run). MCP, the chat-app
+agent, and the agent digest all call the shared `checkAssistantAccess` helper in
+`libraries/nestjs-libraries/src/database/prisma/subscriptions/assistant-access.ts`: when billing is
+on, a missing or non-live subscription counts as `STARTER` (no assistant); when `billingEnabled()` is
+off (self-host) every org is allowed. Comms **notification delivery** is not part of the assistant
+entitlement and stays ungated.
 
 **Deferred changes:** `Subscription.pendingTier` (and `pendingPeriod` when the billing cycle
 changes too) is an **approved** change applied at the renewal `payment.succeeded`; a deferred
@@ -432,8 +443,8 @@ super-admin branch to the billing path.
   ungated.
 - **To gate non-HTTP work** (agent tools, MCP, Inngest activities): check
   `billingEnabled()` first (billing-off = allow/self-host behavior), then enforce via
-  `SubscriptionService.getCreditsFrom`/`recordCredit` or the relevant count — mirror the
-  existing early-return pattern.
+  `SubscriptionService.getCreditsFrom`/`recordCredit`, the shared `checkAssistantAccess` helper for
+  assistant surfaces, or the relevant count — mirror the existing early-return pattern.
 - Never bypass the 402 path for super-admins, tests of "paid" behavior, or internal
   callers; the sanctioned bypass is configuring no payment provider (self-host).
 - Webhook changes live in the provider adapter's `receiveWebhook` (vendor payload →
@@ -613,7 +624,7 @@ super-admin branch to the billing path.
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.
-- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. A `past_due` add-on (reported by the provider's optional `listPastDueAddonTypes`) is in dunning: its column is left untouched in the update payload and the preserved column remains in the stored extras, so a failed renewal or a declined up-front increase keeps the previously paid packs and pruning disables nothing for that add-on. When that add-on is finally cancelled — or when an active add-on's quantity is explicitly lowered — the sync writes the lower quantity and pruning disables excess capacity. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and defers a decrease's proration credit to period end (`proration_behavior: 'create_prorations'`).
+- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. A `past_due` add-on (reported by the provider's optional `listPastDueAddonTypes`) is in dunning: its column is left untouched in the update payload and the preserved column remains in the stored extras, so a failed renewal or a declined up-front increase keeps the previously paid packs and pruning disables nothing for that add-on. When that add-on is finally cancelled — or when an active add-on's quantity is explicitly lowered — the sync writes the lower quantity and pruning disables excess capacity. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and applies a decrease with no proration (`proration_behavior: 'none'`): the lower quantity takes effect immediately without issuing a credit for the unused time, so packs cannot be raised, consumed and lowered for a subsequent invoice credit.
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.

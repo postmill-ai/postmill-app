@@ -1906,7 +1906,7 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
   });
 
-  it('defers an add-on quantity decrease to period end with create_prorations', async () => {
+  it('applies an add-on quantity decrease without proration so no credit is issued', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         {
@@ -1925,9 +1925,10 @@ describe('discounts, add-ons, charges', () => {
       cancel_at_period_end: false,
       items: [{ id: 'si_a1', quantity: 2 }],
       metadata: { service: 'postmill', addon: 'storage' },
-      proration_behavior: 'create_prorations',
+      proration_behavior: 'none',
     });
     expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+    expect(mockStripe.invoices.createPreview).not.toHaveBeenCalled();
   });
 
   it('cancels an existing incomplete add-on and creates a fresh subscription with a non-replaying key', async () => {

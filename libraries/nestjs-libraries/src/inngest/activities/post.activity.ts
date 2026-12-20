@@ -123,6 +123,13 @@ export class PostActivity {
     return this._postsRepository.claimForPublish(id, orgId, runId);
   }
 
+  // KAN-2817: follow-up thread children use this claim when the run has just
+  // published or seeded their parent. It accepts QUEUE, DRAFT and ERROR, and
+  // leaves PUBLISHING/PUBLISHED rows to their owner / repost rule.
+  async claimChildForPublish(id: string, orgId: string, runId?: string) {
+    return this._postsRepository.claimChildForPublish(id, orgId, runId);
+  }
+
   async markPublishAttempt(id: string, orgId: string) {
     return this._postsRepository.markPublishAttempt(id, orgId);
   }

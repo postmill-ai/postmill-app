@@ -571,6 +571,21 @@ describe('RolesService', () => {
       repository.deleteRole.mockResolvedValue({ id: 'r1' });
       expect(await service.deleteRole('o1', 'r1')).toEqual({ id: 'r1' });
     });
+
+    it('propagates the 409 when the role still has members', async () => {
+      repository.getRole.mockResolvedValue({ id: 'r1', isSystem: false });
+      repository.deleteRole.mockRejectedValue(
+        new ConflictException(
+          'Cannot delete a role that is assigned to 1 member. Reassign them to another role first.'
+        )
+      );
+
+      await expect(service.deleteRole('o1', 'r1')).rejects.toMatchObject({
+        status: 409,
+        message:
+          'Cannot delete a role that is assigned to 1 member. Reassign them to another role first.',
+      });
+    });
   });
 
   // The service reads the actor's effective permissions through the membership
