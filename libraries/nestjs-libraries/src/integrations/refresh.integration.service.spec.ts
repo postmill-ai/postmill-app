@@ -170,6 +170,15 @@ describe('RefreshIntegrationService', () => {
         'new-access-token',
         'new-refresh-token',
         3600,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'integration-1',
       );
       expect(result).toEqual(mockAuthTokenDetails);
     });

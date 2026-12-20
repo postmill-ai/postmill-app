@@ -24,6 +24,7 @@ import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth
 import { ActivateUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/activate.user.dto';
 import { ForgotPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot.password.dto';
 import { ResendActivationDto } from '@postmill-ai/nestjs-libraries/dtos/auth/resend-activation.dto';
+import { VerifyEmailDto } from '@postmill-ai/nestjs-libraries/dtos/auth/verify-email.dto';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
 import { OAuthExchangeDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-exchange.dto';
@@ -458,6 +459,13 @@ export class AuthController {
     response.header('onboarding', 'true');
 
     return response.status(200).json({ can: true });
+  }
+
+  @Post('/verify-email')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async verifyEmail(@Req() req: Request, @Body() body: VerifyEmailDto) {
+    assertTrustedAuthOrigin(req);
+    return { verified: await this._authService.verifyEmail(body.code) };
   }
 
   @Post('/resend-activation')

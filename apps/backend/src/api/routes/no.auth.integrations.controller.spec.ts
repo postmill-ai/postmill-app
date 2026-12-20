@@ -915,6 +915,9 @@ describe('NoAuthIntegrationsController — extension cookie refresh', () => {
       // Arg 18 is providerVersion — the upsert must receive the stored pin,
       // not fall back to the 'v1' default on the update branch.
       expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+      // Arg 20 identifies the target row so a concurrent delete/rename is a
+      // no-op instead of a revival.
+      expect(createOrUpdateIntegration.mock.calls[0][19]).toBe(integration.id);
     } finally {
       verifyJWT.mockRestore();
     }

@@ -1438,9 +1438,21 @@ export class StorageService {
                 )
               );
             }
+            let storagePrefixes: string[] | undefined;
+            if (typeof this.getOrgStoragePublicPrefixes === 'function') {
+              try {
+                const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+                if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+              } catch (err) {
+                this._logger.warn(
+                  `Storage migration: could not resolve storage prefixes for media ${media.id}; external secondary URLs may remain keyed: ${(err as Error).message}`
+                );
+              }
+            }
             identityOptions = {
               ...makeIdentityOptions(targetStorageProviderId),
               objectOptions,
+              ...(storagePrefixes ? { storagePrefixes } : {}),
             };
           }
         }
@@ -2149,7 +2161,7 @@ export class StorageService {
    * provenance written at storage time; a null value means the platform base.
    * Folder ancestry is deliberately not consulted — the folder may since have
    * been re-parented or detached from its mount. Rows that predate the column
-   * are backfilled by the 20261212000006_file_storage_provider_backfill migration.
+   * are backfilled by the 20261220000010_file_storage_provider_backfill migration.
    */
   async resolveAdapterForFile(
     file: {

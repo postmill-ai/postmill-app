@@ -17,6 +17,7 @@ import {
 import { Integration, Organization } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { redactError } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -219,7 +220,8 @@ export class IntegrationService {
     customInstanceDetails?: string,
     providerConfigId?: string,
     providerVersion?: string,
-    rootInternalId?: string
+    rootInternalId?: string,
+    refreshIntegrationId?: string
   ) {
     // Detect a brand-new social channel connect (vs a re-auth / token refresh of
     // an existing row) so we only kick off the 90-day analytics backfill once.
@@ -252,7 +254,8 @@ export class IntegrationService {
       customInstanceDetails,
       providerConfigId,
       providerVersion,
-      rootInternalId
+      rootInternalId,
+      refreshIntegrationId
     );
 
     // Pictures already stored for this org are the normal refresh path — never
@@ -438,11 +441,14 @@ export class IntegrationService {
       .catch(() => false);
     if (alreadyNotified) return;
 
+    // Keep any provider error detail in this failure notice credential-free;
+    // NotificationService no longer blanket-redacts user-authored text.
+    const safeErr = err ? redactError(String(err), 500) : err;
     await this._notificationService.notify({
       orgId,
       category: 'channels',
-      title: `Could not refresh your ${integration.providerIdentifier} channel ${err}`,
-      message: `Could not refresh your ${integration.providerIdentifier} channel ${err}. Please go back to the system and connect it again ${process.env.FRONTEND_URL}/posts`,
+      title: `Could not refresh your ${integration.providerIdentifier} channel ${safeErr}`,
+      message: `Could not refresh your ${integration.providerIdentifier} channel ${safeErr}. Please go back to the system and connect it again ${process.env.FRONTEND_URL}/posts`,
       metadata: { integrationId: integration.id, providerIdentifier: integration.providerIdentifier },
       channels: { email: true, push: true, inApp: true },
     });
@@ -519,7 +525,16 @@ export class IntegrationService {
         integration.providerIdentifier,
         accessToken,
         refreshToken,
-        expiresIn
+        expiresIn,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        integration.id
       );
     }
   }

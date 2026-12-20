@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
@@ -6,6 +6,10 @@ import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audi
 import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
+import {
+  PaymentsService,
+  type OrganizationDeletionCancellationPlan,
+} from '@postmill-ai/nestjs-libraries/payments/payments.service';
 
 type DeletionMembership = {
   organizationId: string;
@@ -56,8 +60,132 @@ export class DeletionService {
   constructor(
     private readonly _prisma: PrismaService,
     private readonly _audit: AuditService,
-    private readonly _storageCleanup: StorageCleanupService
+    private readonly _storageCleanup: StorageCleanupService,
+    // PaymentsModule is @Global in the backend, but some standalone contexts
+    // (tests, commands) construct DatabaseModule without it; erasure with no
+    // payment wiring has no vendor billing to cancel.
+    @Optional() private readonly _payments?: PaymentsService
   ) {}
+
+  private _recordedVendorCancellation(
+    intent:
+      | {
+          provider: string | null;
+          customerRef: string | null;
+          vendorCanceledAt: Date | null;
+        }
+      | null
+      | undefined
+  ): { provider: string; customerRef: string } | null {
+    if (!intent?.vendorCanceledAt || !intent.provider || !intent.customerRef) {
+      return null;
+    }
+    return { provider: intent.provider, customerRef: intent.customerRef };
+  }
+
+  /**
+   * Record the durable deletion claim/intent for an organization inside the
+   * caller's transaction, under the membership lock. Membership admission
+   * refuses new members while this row exists, so the vendor call that follows
+   * cannot race a join that preserves the organization. An existing row from a
+   * failed earlier attempt is kept, preserving any recorded vendor cancellation.
+   */
+  private async _claimOrganizationDeletion(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    userId?: string
+  ) {
+    const existing = await tx.organizationDeletionIntent.findUnique({
+      where: { organizationId },
+      select: {
+        provider: true,
+        customerRef: true,
+        vendorCanceledAt: true,
+      },
+    });
+    await tx.organizationDeletionIntent.upsert({
+      where: { organizationId },
+      create: {
+        organizationId,
+        requestedByUserId: userId ?? null,
+        status: 'pending',
+      },
+      update: { requestedByUserId: userId ?? null },
+    });
+    return existing;
+  }
+
+  private async _clearUncancelledDeletionClaims(
+    organizationIds: string[]
+  ): Promise<void> {
+    if (!organizationIds.length) {
+      return;
+    }
+    try {
+      await this._prisma.organizationDeletionIntent.deleteMany({
+        where: {
+          organizationId: { in: organizationIds },
+          vendorCanceledAt: null,
+        },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear uncancelled deletion intent(s) ${organizationIds.join(', ')}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
+  }
+
+  private async _recordDeletionIntentFailure(
+    organizationIds: string[],
+    message: string
+  ): Promise<void> {
+    if (!organizationIds.length) {
+      return;
+    }
+    try {
+      await this._prisma.organizationDeletionIntent.updateMany({
+        where: { organizationId: { in: organizationIds } },
+        data: { lastError: message },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not record deletion failure on intent(s) ${organizationIds.join(', ')}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
+  }
+
+  private _withTeardownFailureContext(
+    error: unknown,
+    cancelledOrganizationIds: string[],
+    subject: 'organization' | 'account'
+  ): unknown {
+    if (!cancelledOrganizationIds.length) {
+      return error;
+    }
+    const message = (error as Error)?.message ?? String(error);
+    const status =
+      error instanceof HttpException
+        ? error.getStatus()
+        : HttpStatus.INTERNAL_SERVER_ERROR;
+    const scope =
+      subject === 'organization'
+        ? 'The organization'
+        : `Account deletion cancelled vendor subscriptions for organization(s) ${cancelledOrganizationIds.join(', ')}`;
+    const tail =
+      subject === 'organization'
+        ? 'Retry deleting the organization to finish erasing it; the vendor cancellation is recorded on the deletion intent.'
+        : 'Retry account deletion to finish erasing them; their vendor cancellations are recorded on the deletion intents.';
+    return new HttpException(
+      `${
+        subject === 'organization' ? `${scope}'s` : `${scope}, but`
+      } local deletion failed: ${message}. ${tail}`,
+      status
+    );
+  }
 
   /**
    * Remove spooled organization portability archives after their job rows are
@@ -83,46 +211,125 @@ export class DeletionService {
   /**
    * Delete an organization and every owned child in one transaction.
    * Returns the org id on success.
+   *
+   * A live vendor subscription is preflighted and cancelled before the teardown
+   * transaction opens (never inside it), with a durable deletion intent recorded
+   * first. If the local teardown fails after that irreversible vendor write, the
+   * intent keeps the cancellation outcome and the error tells the caller to
+   * retry; the organization delete cascades the intent on success.
    */
   async deleteOrganization(
     orgId: string,
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
+    let cancelledVendor = false;
+    if (this._payments) {
+      const existing = await this._prisma.organizationDeletionIntent.findUnique({
+        where: { organizationId: orgId },
+        select: {
+          provider: true,
+          customerRef: true,
+          vendorCanceledAt: true,
+        },
+      });
+      const plan = await this._payments.prepareOrganizationDeletion(
+        orgId,
+        this._recordedVendorCancellation(existing)
+      );
+      if (plan) {
+        await this._prisma.organizationDeletionIntent.upsert({
+          where: { organizationId: orgId },
+          create: {
+            organizationId: orgId,
+            requestedByUserId: actor?.userId ?? null,
+            provider: plan.providerId,
+            customerRef: plan.customerRef,
+            status: 'cancelling',
+          },
+          update: {
+            requestedByUserId: actor?.userId ?? null,
+            provider: plan.providerId,
+            customerRef: plan.customerRef,
+            status: 'cancelling',
+            lastError: null,
+          },
+        });
+        try {
+          await this._payments.cancelPreparedOrganizationDeletion(plan);
+        } catch (err) {
+          if (!existing?.vendorCanceledAt) {
+            await this._clearUncancelledDeletionClaims([orgId]);
+          } else {
+            await this._recordDeletionIntentFailure(
+              [orgId],
+              (err as Error)?.message ?? String(err)
+            );
+          }
+          throw err;
+        }
+        await this._prisma.organizationDeletionIntent.update({
+          where: { organizationId: orgId },
+          data: {
+            provider: plan.providerId,
+            customerRef: plan.customerRef,
+            status: 'vendor_canceled',
+            vendorCanceledAt: new Date(),
+            lastError: null,
+          },
+        });
+        cancelledVendor = true;
+      } else if (existing?.vendorCanceledAt) {
+        cancelledVendor = true;
+      }
+    }
+
     const spoolPaths: Array<string | null> = [];
     // Record cleanup targets inside the teardown transaction (while the File /
     // TemplateStoreSubmission / config rows still exist). A rollback discards
     // them with the organization; a commit leaves a durable record.
-    const queued = await this._prisma.$transaction(async (tx) => {
-      // Read the private spool paths before the job rows are removed. The
-      // organization delete below cascades those rows; their ZIPs live on disk
-      // and would otherwise become unreachable and never expire.
-      const jobs = await tx.orgPortabilityJob.findMany({
-        where: { organizationId: orgId },
-        select: { spoolPath: true },
-      });
-      spoolPaths.push(...jobs.map((job) => job.spoolPath));
-      const result = await this._teardownOrg(tx, orgId);
-      await tx.organization.delete({ where: { id: orgId } });
+    let queued: { queued: number };
+    try {
+      queued = await this._prisma.$transaction(async (tx) => {
+        // Read the private spool paths before the job rows are removed. The
+        // organization delete below cascades those rows; their ZIPs live on disk
+        // and would otherwise become unreachable and never expire.
+        const jobs = await tx.orgPortabilityJob.findMany({
+          where: { organizationId: orgId },
+          select: { spoolPath: true },
+        });
+        spoolPaths.push(...jobs.map((job) => job.spoolPath));
+        const result = await this._teardownOrg(tx, orgId);
+        await tx.organization.delete({ where: { id: orgId } });
 
-      // Write the erasure tombstone inside the same transaction, after the org
-      // row is gone. `organizationId` is null (the FK is nullable) and the
-      // erased organization id is kept in `entityId`/`details`, so this never
-      // attempts to reference a deleted organization. If the audit write fails
-      // the whole erasure rolls back: a successful deletion must never be
-      // missing its audit record.
-      await this._audit.createInTransaction(tx, {
-        organizationId: null,
-        userId: actor?.userId,
-        action: 'organization.delete',
-        entity: 'organization',
-        entityId: orgId,
-        details: JSON.stringify({
-          actorUserId: actor?.userId ?? null,
-          deletedOrganizationId: orgId,
-        }),
-      });
-      return result;
-    }, DeletionService.TX_OPTIONS);
+        // Write the erasure tombstone inside the same transaction, after the org
+        // row is gone. `organizationId` is null (the FK is nullable) and the
+        // erased organization id is kept in `entityId`/`details`, so this never
+        // attempts to reference a deleted organization. If the audit write fails
+        // the whole erasure rolls back: a successful deletion must never be
+        // missing its audit record.
+        await this._audit.createInTransaction(tx, {
+          organizationId: null,
+          userId: actor?.userId,
+          action: 'organization.delete',
+          entity: 'organization',
+          entityId: orgId,
+          details: JSON.stringify({
+            actorUserId: actor?.userId ?? null,
+            deletedOrganizationId: orgId,
+          }),
+        });
+        return result;
+      }, DeletionService.TX_OPTIONS);
+    } catch (err) {
+      if (cancelledVendor) {
+        await this._recordDeletionIntentFailure(
+          [orgId],
+          (err as Error)?.message ?? String(err)
+        );
+        throw this._withTeardownFailureContext(err, [orgId], 'organization');
+      }
+      throw err;
+    }
     this._removeSpoolArchives(spoolPaths);
 
     // Remove the bytes only after commit. A removal failure leaves the durable
@@ -189,14 +396,16 @@ export class DeletionService {
    * Delete a user account: erase the organizations they solely own, drop their
    * memberships of shared orgs, remove their personal rows, then delete the user.
    *
-   * Unlocked snapshot checks fail fast without opening a transaction. Every
-   * destructive write then runs in one transaction: membership admission locks
-   * are taken for sole-member candidates before any teardown, owner locks are
-   * taken for shared organizations, and the authoritative rechecks precede the
-   * writes. A concurrent join, owner removal, or demotion therefore either
-   * commits before the recheck (and the request is kept or rejected as a whole)
-   * or waits until the transaction finishes. A rejection rolls back every
-   * organization erasure and user write, so no partially deleted account is left.
+   * Unlocked snapshot checks fail fast without opening a transaction. When
+   * payment wiring is present, a short claim transaction takes the membership
+   * locks, rechecks membership/ownership, and writes durable deletion intents
+   * for the organizations that will be erased before any irreversible vendor
+   * cancellation. Membership admission honors those intents, so a join cannot
+   * preserve an organization whose vendor subscription was already cancelled.
+   * Every vendor plan is preflighted before the first vendor write, then the
+   * existing teardown transaction revalidates and performs every destructive
+   * local write atomically. A failed teardown leaves the vendor cancellation
+   * recorded on the intent for the retry to finish.
    */
   async deleteUser(userId: string): Promise<{ id: string }> {
     const memberships = await this._prisma.userOrganization.findMany({
@@ -223,6 +432,120 @@ export class DeletionService {
       )
     );
 
+    let claimedOrgIds: string[] = [];
+    if (this._payments && soleMemberOrgIds.length > 0) {
+      // Claim the sole-member organizations under the membership locks before
+      // reading vendor state or issuing any cancellation. Membership admission
+      // checks the durable claim row, so an organization claimed here cannot
+      // gain a member while its vendor call is in flight.
+      claimedOrgIds = await this._prisma.$transaction(async (tx) => {
+        const eraseOrgIds = await this._planEraseOrganizationsInTransaction(
+          tx,
+          userId,
+          memberships,
+          soleMemberOrgIds
+        );
+        for (const orgId of eraseOrgIds) {
+          await this._claimOrganizationDeletion(tx, orgId, userId);
+        }
+        return eraseOrgIds;
+      }, DeletionService.TX_OPTIONS);
+
+      const intents = await this._prisma.organizationDeletionIntent.findMany({
+        where: { organizationId: { in: claimedOrgIds } },
+        select: {
+          organizationId: true,
+          provider: true,
+          customerRef: true,
+          vendorCanceledAt: true,
+        },
+      });
+      const intentByOrg = new Map(
+        intents.map((intent) => [intent.organizationId, intent])
+      );
+
+      // Preflight every target organization before the first vendor write. An
+      // ineligible later organization therefore aborts without touching any
+      // earlier organization's billing.
+      const plans: Array<{
+        orgId: string;
+        plan: OrganizationDeletionCancellationPlan | null;
+      }> = [];
+      try {
+        for (const orgId of claimedOrgIds) {
+          const intent = intentByOrg.get(orgId);
+          plans.push({
+            orgId,
+            plan: await this._payments.prepareOrganizationDeletion(
+              orgId,
+              this._recordedVendorCancellation(intent)
+            ),
+          });
+        }
+      } catch (err) {
+        await this._clearUncancelledDeletionClaims(claimedOrgIds);
+        throw err;
+      }
+
+      const cancelledOrgIds: string[] = [];
+      try {
+        for (const { orgId, plan } of plans) {
+          if (!plan) {
+            continue;
+          }
+          const hadRecordedCancellation =
+            !!intentByOrg.get(orgId)?.vendorCanceledAt;
+          await this._prisma.organizationDeletionIntent.update({
+            where: { organizationId: orgId },
+            data: {
+              provider: plan.providerId,
+              customerRef: plan.customerRef,
+              status: 'cancelling',
+              lastError: null,
+            },
+          });
+          try {
+            await this._payments.cancelPreparedOrganizationDeletion(plan);
+          } catch (err) {
+            const message = (err as Error)?.message ?? String(err);
+            if (hadRecordedCancellation) {
+              await this._recordDeletionIntentFailure([orgId], message);
+            }
+            if (cancelledOrgIds.length > 0) {
+              const status =
+                err instanceof HttpException
+                  ? err.getStatus()
+                  : HttpStatus.BAD_REQUEST;
+              throw new HttpException(
+                `Failed to cancel the vendor subscription for organization ${orgId}: ${message}. Cancellation already completed for organization(s) ${cancelledOrgIds.join(', ')}; their vendor cancellations are recorded on the deletion intents and account deletion must be retried to finish erasing them.`,
+                status
+              );
+            }
+            throw err;
+          }
+          await this._prisma.organizationDeletionIntent.update({
+            where: { organizationId: orgId },
+            data: {
+              status: 'vendor_canceled',
+              vendorCanceledAt: new Date(),
+              lastError: null,
+            },
+          });
+          cancelledOrgIds.push(orgId);
+        }
+      } catch (err) {
+        // Abort the whole account deletion: clear every claim that has no
+        // confirmed vendor cancellation (the failing org if it was not already
+        // cancelled on an earlier attempt, unprocessed orgs, and plan-null
+        // orgs). Claims with vendorCanceledAt set are retained because those
+        // organizations must finish erasing on retry. This also covers a
+        // failure outside cancelPreparedOrganizationDeletion (for example an
+        // intent update).
+        await this._clearUncancelledDeletionClaims(claimedOrgIds);
+        throw err;
+      }
+    }
+
     // 3. Revalidate under the shared locks and perform every destructive write
     // in one transaction. A failure at any point (for example the owner recheck
     // below) rolls back the sole-member organization teardowns too.
@@ -232,117 +555,95 @@ export class DeletionService {
       queued: { queued: number };
     }> = [];
     const spoolPaths: Array<string | null> = [];
-    await this._prisma.$transaction(async (tx) => {
-      // Membership admission takes this lock before adding a member. Lock every
-      // sole-member candidate, sorted, then re-count under the locks so a join
-      // that raced the snapshot is seen before erasing anything.
-      const soleCandidates = [...soleMemberOrgIds].sort();
-      for (const orgId of soleCandidates) {
-        await lockOrganizationForMembership(tx, orgId);
-      }
-      const eraseOrgIds: string[] = [];
-      for (const orgId of soleCandidates) {
-        const otherMembers = await tx.userOrganization.count({
-          where: { organizationId: orgId, userId: { not: userId } },
-        });
-        if (otherMembers === 0) {
-          eraseOrgIds.push(orgId);
-        } else {
-          this._logger.log(
-            `Kept organization ${orgId}: another member joined after the sole-member scan`
-          );
-        }
-      }
-      const eraseOrgIdSet = new Set(eraseOrgIds);
-
-      // Repeat the owner check under the per-org owner lock that member removal
-      // and role changes take, so a concurrent demotion or removal of the other
-      // Owner cannot commit between the check above and the membership delete.
-      // Lock every shared org (including a sole-member candidate that gained a
-      // member), not only those where the snapshot shows an Owner, and re-read
-      // this user's memberships under the locks: a concurrent promotion of this
-      // user is then seen too. Sorted so two deletions that share orgs lock
-      // them in the same order.
-      const sharedOrgIds = [
-        ...new Set(
-          memberships
-            .map((m) => m.organizationId)
-            .filter((orgId) => !eraseOrgIdSet.has(orgId))
-        ),
-      ].sort();
-      if (sharedOrgIds.length > 0) {
-        for (const orgId of sharedOrgIds) {
-          await lockOwnerMembershipChanges(tx, orgId);
-        }
-        const lockedMemberships = await tx.userOrganization.findMany({
-          where: { userId, organizationId: { in: sharedOrgIds } },
-          select: DELETION_MEMBERSHIP_SELECT,
-        });
-        this._assertNoStrandedOrgs(
-          await this._lastOwnerSharedOrgNames(
-            userId,
-            lockedMemberships,
-            eraseOrgIdSet,
-            tx
-          )
-        );
-      }
-
-      // All authoritative checks passed: erase the sole-member organizations.
-      for (const orgId of eraseOrgIds) {
-        const erased = await this._eraseOrganizationInTransaction(
+    try {
+      await this._prisma.$transaction(async (tx) => {
+        const eraseOrgIds = await this._planEraseOrganizationsInTransaction(
           tx,
-          orgId,
-          userId
+          userId,
+          memberships,
+          soleMemberOrgIds
         );
-        erasedOrganizations.push({ orgId, ...erased });
+
+        // All authoritative checks passed: erase the sole-member organizations.
+        for (const orgId of eraseOrgIds) {
+          const erased = await this._eraseOrganizationInTransaction(
+            tx,
+            orgId,
+            userId
+          );
+          erasedOrganizations.push({ orgId, ...erased });
+        }
+
+        // Portability jobs owned by the user but still attached to a shared org
+        // would cascade with the user row and strand their archives. Read the
+        // paths and remove the rows explicitly before the user delete.
+        const jobs = await tx.orgPortabilityJob.findMany({
+          where: { ownerId: userId },
+          select: { spoolPath: true },
+        });
+        spoolPaths.push(...jobs.map((job) => job.spoolPath));
+        await tx.orgPortabilityJob.deleteMany({ where: { ownerId: userId } });
+
+        // Required-FK rows that would block the user delete (no cascade).
+        // (DesignTemplate has no creator FK — nothing to delete there.
+        //  DesignVersion.createdById is SetNull: versions this user saved on a
+        //  TEAMMATE's design are preserved, anonymized to createdById = null.)
+        await tx.design.deleteMany({ where: { createdById: userId } });
+        // DesignBatch.createdById is RESTRICT. Only Bulk Create sets Design.batchId,
+        // always with the batch creator as the design's creator, so the delete
+        // above has already emptied this user's batches.
+        await tx.designBatch.deleteMany({ where: { createdById: userId } });
+        await tx.comments.deleteMany({ where: { userId } });
+        await tx.postCommentRead.deleteMany({ where: { userId } });
+        await tx.oAuthAuthorization.deleteMany({ where: { userId } });
+        // FederationGrant.userId is RESTRICT (only the org side cascades).
+        await tx.federationGrant.deleteMany({ where: { userId } });
+        await tx.apiKey.deleteMany({ where: { userId } });
+        // AiDesignerSession.userId is RESTRICT (messages cascade off the session).
+        await tx.aiDesignerSession.deleteMany({ where: { userId } });
+
+        // Membership rows for shared orgs (the sole-owned ones are already gone).
+        await tx.userOrganization.deleteMany({ where: { userId } });
+
+        // Every RESTRICT FK to User is cleared above: UserOrganization, Comments,
+        // PostCommentRead, OAuthAuthorization, FederationGrant, ApiKey, Design,
+        // DesignBatch, AiDesignerSession. A new required User relation without
+        // onDelete: Cascade MUST be added here, or account deletion 500s.
+        // Cascade-marked children (Session, UserProfile, NotificationPreference,
+        // NotificationDigestQueue, PushToken, NotificationRead, CommsUserLink)
+        // drop with the user.
+        // Optional FKs (AISpendLog/AISettingsAudit/AIMediaJob.userId,
+        // SocialComment.assigneeId, DesignVersion.createdById) null out via
+        // their relation's SetNull.
+        // Post.approvedById/createdById, Campaign/CampaignItem/CampaignNote
+        // .createdById are plain scalars with no FK — left as dangling ids.
+        await tx.user.delete({ where: { id: userId } });
+      }, DeletionService.TX_OPTIONS);
+    } catch (err) {
+      if (claimedOrgIds.length) {
+        const intents = await this._prisma.organizationDeletionIntent
+          .findMany({
+            where: { organizationId: { in: claimedOrgIds } },
+            select: { organizationId: true, vendorCanceledAt: true },
+          })
+          .catch(() => []);
+        const cancelledIds = intents
+          .filter((intent) => !!intent.vendorCanceledAt)
+          .map((intent) => intent.organizationId);
+        const uncancelledIds = intents
+          .filter((intent) => !intent.vendorCanceledAt)
+          .map((intent) => intent.organizationId);
+        await this._clearUncancelledDeletionClaims(uncancelledIds);
+        if (cancelledIds.length) {
+          await this._recordDeletionIntentFailure(
+            cancelledIds,
+            (err as Error)?.message ?? String(err)
+          );
+          throw this._withTeardownFailureContext(err, cancelledIds, 'account');
+        }
       }
-
-      // Portability jobs owned by the user but still attached to a shared org
-      // would cascade with the user row and strand their archives. Read the
-      // paths and remove the rows explicitly before the user delete.
-      const jobs = await tx.orgPortabilityJob.findMany({
-        where: { ownerId: userId },
-        select: { spoolPath: true },
-      });
-      spoolPaths.push(...jobs.map((job) => job.spoolPath));
-      await tx.orgPortabilityJob.deleteMany({ where: { ownerId: userId } });
-
-      // Required-FK rows that would block the user delete (no cascade).
-      // (DesignTemplate has no creator FK — nothing to delete there.
-      //  DesignVersion.createdById is SetNull: versions this user saved on a
-      //  TEAMMATE's design are preserved, anonymized to createdById = null.)
-      await tx.design.deleteMany({ where: { createdById: userId } });
-      // DesignBatch.createdById is RESTRICT. Only Bulk Create sets Design.batchId,
-      // always with the batch creator as the design's creator, so the delete
-      // above has already emptied this user's batches.
-      await tx.designBatch.deleteMany({ where: { createdById: userId } });
-      await tx.comments.deleteMany({ where: { userId } });
-      await tx.postCommentRead.deleteMany({ where: { userId } });
-      await tx.oAuthAuthorization.deleteMany({ where: { userId } });
-      // FederationGrant.userId is RESTRICT (only the org side cascades).
-      await tx.federationGrant.deleteMany({ where: { userId } });
-      await tx.apiKey.deleteMany({ where: { userId } });
-      // AiDesignerSession.userId is RESTRICT (messages cascade off the session).
-      await tx.aiDesignerSession.deleteMany({ where: { userId } });
-
-      // Membership rows for shared orgs (the sole-owned ones are already gone).
-      await tx.userOrganization.deleteMany({ where: { userId } });
-
-      // Every RESTRICT FK to User is cleared above: UserOrganization, Comments,
-      // PostCommentRead, OAuthAuthorization, FederationGrant, ApiKey, Design,
-      // DesignBatch, AiDesignerSession. A new required User relation without
-      // onDelete: Cascade MUST be added here, or account deletion 500s.
-      // Cascade-marked children (Session, UserProfile, NotificationPreference,
-      // NotificationDigestQueue, PushToken, NotificationRead, CommsUserLink)
-      // drop with the user.
-      // Optional FKs (AISpendLog/AISettingsAudit/AIMediaJob.userId,
-      // SocialComment.assigneeId, DesignVersion.createdById) null out via
-      // their relation's SetNull.
-      // Post.approvedById/createdById, Campaign/CampaignItem/CampaignNote
-      // .createdById are plain scalars with no FK — left as dangling ids.
-      await tx.user.delete({ where: { id: userId } });
-    }, DeletionService.TX_OPTIONS);
+      throw err;
+    }
 
     this._removeSpoolArchives(spoolPaths);
     for (const { orgId, spoolPaths: orgSpoolPaths, queued } of erasedOrganizations) {
@@ -369,6 +670,75 @@ export class DeletionService {
 
     this._logger.log(`Deleted user ${userId} and owned data`);
     return { id: userId };
+  }
+
+  /**
+   * Lock the sole-member candidates and shared organizations, repeat the
+   * membership and owner rechecks under those locks, and return the
+   * organizations that are safe to erase. Shared by the claim transaction and
+   * the teardown transaction so both observe the same authoritative checks.
+   */
+  private async _planEraseOrganizationsInTransaction(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    memberships: DeletionMembership[],
+    soleMemberOrgIds: string[]
+  ): Promise<string[]> {
+    // Membership admission takes this lock before adding a member. Lock every
+    // sole-member candidate, sorted, then re-count under the locks so a join
+    // that raced the snapshot is seen before erasing anything.
+    const soleCandidates = [...soleMemberOrgIds].sort();
+    for (const orgId of soleCandidates) {
+      await lockOrganizationForMembership(tx, orgId);
+    }
+    const eraseOrgIds: string[] = [];
+    for (const orgId of soleCandidates) {
+      const otherMembers = await tx.userOrganization.count({
+        where: { organizationId: orgId, userId: { not: userId } },
+      });
+      if (otherMembers === 0) {
+        eraseOrgIds.push(orgId);
+      } else {
+        this._logger.log(
+          `Kept organization ${orgId}: another member joined after the sole-member scan`
+        );
+      }
+    }
+    const eraseOrgIdSet = new Set(eraseOrgIds);
+
+    // Repeat the owner check under the per-org owner lock that member removal
+    // and role changes take, so a concurrent demotion or removal of the other
+    // Owner cannot commit between the check above and the membership delete.
+    // Lock every shared org (including a sole-member candidate that gained a
+    // member), not only those where the snapshot shows an Owner, and re-read
+    // this user's memberships under the locks: a concurrent promotion of this
+    // user is then seen too. Sorted so two deletions that share orgs lock
+    // them in the same order.
+    const sharedOrgIds = [
+      ...new Set(
+        memberships
+          .map((m) => m.organizationId)
+          .filter((orgId) => !eraseOrgIdSet.has(orgId))
+      ),
+    ].sort();
+    if (sharedOrgIds.length > 0) {
+      for (const orgId of sharedOrgIds) {
+        await lockOwnerMembershipChanges(tx, orgId);
+      }
+      const lockedMemberships = await tx.userOrganization.findMany({
+        where: { userId, organizationId: { in: sharedOrgIds } },
+        select: DELETION_MEMBERSHIP_SELECT,
+      });
+      this._assertNoStrandedOrgs(
+        await this._lastOwnerSharedOrgNames(
+          userId,
+          lockedMemberships,
+          eraseOrgIdSet,
+          tx
+        )
+      );
+    }
+    return eraseOrgIds;
   }
 
   /**
@@ -530,7 +900,7 @@ export class DeletionService {
     // rolling upgrade. Detach them (`orgId` -> NULL) before the organization
     // delete cascades, while `RedeemedLifetimeCode` (no org link) stays the
     // permanent tombstone for new replicas. The trigger added in
-    // 20261218130000_lifetime_code_legacy_receipt does the same for older
+    // 20261220000026_lifetime_code_legacy_receipt does the same for older
     // replicas that delete UsedCodes explicitly.
     await tx.usedCodes.updateMany({
       where: { orgId },
@@ -594,8 +964,9 @@ export class DeletionService {
     await tx.userOrganization.deleteMany({ where: org });
     await tx.appRole.deleteMany({ where: org });
 
-    // --- Subscription
+    // --- Subscription + deletion intent (the organization delete also cascades both)
     await tx.subscription.deleteMany({ where: org });
+    await tx.organizationDeletionIntent.deleteMany({ where: org });
 
     return storageQueue;
   }

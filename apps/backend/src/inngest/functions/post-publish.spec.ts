@@ -24,11 +24,15 @@ vi.mock('@postmill-ai/backend/providers.generated', () => ({
 }));
 
 import { createPostPublishFunctions } from './post-publish';
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import { SocialPostPartialError } from '@postmill-ai/provider-kernel';
+import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 
 describe('createPostPublishFunctions', () => {
   const postActivity = {} as any;
@@ -152,6 +156,7 @@ const makeActivity = (over: any = {}) => {
   return {
     getPost: vi.fn(async () => post),
     getPostsList: vi.fn(async () => [post]),
+    hasActivePublishingPlan: vi.fn(async () => true),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
     claimForRepeat: vi.fn(async () => 1),
@@ -165,8 +170,10 @@ const makeActivity = (over: any = {}) => {
     ]),
     postThreadFinisher: vi.fn(async () => []),
     updatePost: vi.fn(async () => {}),
+    savePartialPost: vi.fn(async () => {}),
     notifyPostPublished: vi.fn(async () => {}),
     notifyPostFailed: vi.fn(async () => {}),
+    notifyPostPublishOutcomeUnknown: vi.fn(async () => {}),
     notifyChannelError: vi.fn(async () => {}),
     changeState: vi.fn(async () => {}),
     refreshTokenWithCause: vi.fn(async () => ({ accessToken: 'new' })),
@@ -218,6 +225,57 @@ describe('runPostPublish handler', () => {
     expect(activity.changeState).not.toHaveBeenCalled();
   });
 
+  it('KAN-2707 — marks the post ERROR with the no-active-plan message when the workspace has no live plan', async () => {
+    const activity = makeActivity({
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).toHaveBeenCalledWith('org-1');
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      NO_ACTIVE_PLAN_MESSAGE
+    );
+    expect(NO_ACTIVE_PLAN_MESSAGE).toMatch(/no active plan/i);
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a stale event for an already-published post does not check the plan or flip it to ERROR', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ state: 'PUBLISHED' })),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a missing post still records the original No Post error', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => false),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      'No Post'
+    );
+  });
+
   it('0.7 — aborts without posting when claimForPublish loses the race (0)', async () => {
     const activity = makeActivity({ claimForPublish: vi.fn(async () => 0) });
     const handler = getHandler(activity);
@@ -226,7 +284,6 @@ describe('runPostPublish handler', () => {
 
     expect(activity.claimForPublish).toHaveBeenCalledTimes(1);
     expect(activity.postSocial).not.toHaveBeenCalled();
-    expect(activity.getPostsList).not.toHaveBeenCalled();
   });
 
   it('0.7 — proceeds to post when claimForPublish wins the race (1)', async () => {
@@ -261,6 +318,736 @@ describe('runPostPublish handler', () => {
       'org-1'
     );
     expect(order).toEqual(['attempt', 'post']);
+  });
+
+  it('KAN-2774 — skips postSocial when the attempt stamp loses the claimed row', async () => {
+    const activity = makeActivity({
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      'post-1',
+      'org-1'
+    );
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — a repeat occurrence still publishes when the attempt stamp matches the PUBLISHED row', async () => {
+    const post = rootPost({
+      state: 'PUBLISHED',
+      intervalInDays: 1,
+      repeatGeneration: 4,
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        repeatGeneration: 4,
+        occurrenceDate: '2026-07-08T00:00:00.000Z',
+      }),
+    });
+
+    expect(activity.claimForRepeat).toHaveBeenCalledTimes(1);
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'PLATFORM123',
+      'http://x/1',
+      'org-1',
+      undefined,
+      undefined
+    );
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — waits for a retried child comment delay before claiming it', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 240,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        order.push('claim');
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'child-release', releaseURL: 'http://x/c' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      sleep: vi.fn(async (id: string) => {
+        if (id === 'wait-comment-delay') {
+          order.push('delay');
+        }
+      }),
+    };
+
+    await handler({ step, event: runEvent({ postId: child.id }) });
+
+    expect(order).toEqual(['delay', 'claim', 'attempt', 'comment']);
+    expect(step.sleep).toHaveBeenCalledWith('wait-comment-delay', 240 * 60000);
+    expect(activity.claimForPublish).toHaveBeenCalledWith(
+      child.id,
+      'org-1',
+      undefined
+    );
+  });
+
+  it('KAN-2774 — waits for resume before claiming a retried thread child', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      isOrganizationPaused: vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false),
+      claimForPublish: vi.fn(async () => {
+        order.push('claim');
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'child-release', releaseURL: 'http://x/c' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      waitForEvent: vi.fn(async (id: string) => {
+        if (id === 'wait-for-resume-comment-1') {
+          order.push('resume');
+        }
+      }),
+    };
+
+    await handler({ step, event: runEvent({ postId: child.id }) });
+
+    expect(order).toEqual(['resume', 'claim', 'attempt', 'comment']);
+    expect(step.waitForEvent).toHaveBeenCalledWith(
+      'wait-for-resume-comment-1',
+      expect.objectContaining({ event: 'post/resume' })
+    );
+  });
+
+  it('KAN-2774 — skips postComment when the retried child attempt stamp loses the claim', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'root-release',
+      releaseURL: 'http://x/root',
+      parentPostId: null,
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.claimForPublish).toHaveBeenCalledTimes(1);
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      child.id,
+      'org-1'
+    );
+    expect(activity.postComment).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2774 — a retried recurring occurrence reposts already-PUBLISHED thread children after a zero-row claim and stamp', async () => {
+    const root: any = rootPost({
+      state: 'QUEUE',
+      intervalInDays: 1,
+      releaseId: 'OLDROOT',
+      releaseURL: 'http://x/old-root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'PUBLISHED',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      releaseId: 'OLDCHILD',
+      releaseURL: 'http://x/old-child',
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        order.push(`claim:${id}`);
+        if (id === root.id && root.state === 'QUEUE') {
+          root.state = 'PUBLISHING';
+          return 1;
+        }
+        // The thread child is already PUBLISHED from the earlier occurrence,
+        // so the QUEUE->PUBLISHING claim updates zero rows.
+        return 0;
+      }),
+      markPublishAttempt: vi.fn(async (id: string) => {
+        order.push(`attempt:${id}`);
+        // markPublishAttempt only matches PUBLISHING rows; the already-
+        // PUBLISHED child therefore stamps zero rows.
+        return id === root.id ? 1 : 0;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push('post:post-1');
+        return [{ postId: 'NEWROOT', releaseURL: 'http://x/new-root' }];
+      }),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => {
+        order.push(`comment:${post.id}`);
+        return [
+          {
+            id: post.id,
+            postId: 'NEWCHILD',
+            releaseURL: 'http://x/new-child',
+          },
+        ];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(order).toEqual([
+      'claim:post-1',
+      'attempt:post-1',
+      'post:post-1',
+      'claim:post-2',
+      'attempt:post-2',
+      'comment:post-2',
+    ]);
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'NEWROOT',
+      'http://x/new-root',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-2',
+      'NEWCHILD',
+      'http://x/new-child',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2756 — stamps the publish attempt for a retried child inside post-comment before the provider call', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'c1', releaseURL: 'http://x/c1' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(step.run).toHaveBeenCalledWith('post-comment', expect.any(Function));
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      child.id,
+      'org-1'
+    );
+    expect(order).toEqual(['attempt', 'comment']);
+  });
+
+  it('KAN-2756 — a retried child that dies after the comment step is flagged ERROR by stale recovery, not reset to QUEUE', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt,
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+
+    // In-memory post model implementing only the writes used by
+    // markPublishAttempt and recoverStalePublishing.
+    const updateMany = vi.fn(async (args: any) => {
+      if (args.where.id === child.id && args.where.state === 'PUBLISHING') {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (args.where.id?.in?.includes(child.id)) {
+        if (child.state !== args.where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        child.publishClaimedAt = claimedAt;
+        child.publishAttemptedAt = null;
+        return 1;
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) =>
+        repository.markPublishAttempt(id, orgId)
+      ),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c1', releaseURL: 'http://x/c1' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const dyingStep = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) => {
+        // The run dies after post-comment, before update-post can persist
+        // PUBLISHED for the child.
+        if (id === 'update-post' || id === 'record-published') {
+          throw new Error('run terminated');
+        }
+        return fn();
+      }),
+    };
+
+    await expect(
+      handler({
+        step: dyingStep,
+        event: runEvent({ postId: child.id }),
+      })
+    ).rejects.toThrow('run terminated');
+
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(child.publishAttemptedAt).toEqual(expect.any(Date));
+    expect(child.state).toBe('PUBLISHING');
+
+    const recovery = await repository.recoverStalePublishing();
+
+    expect(recovery.reset).toBe(0);
+    expect(recovery.flagged).toEqual([
+      { id: child.id, organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(child.state).toBe('ERROR');
+    expect(child.error).toContain('Publish outcome unknown');
+    expect(
+      updateMany.mock.calls.some(([args]: any[]) => args.data?.state === 'QUEUE')
+    ).toBe(false);
+  });
+
+  it('KAN-2776 — a live retried child waits its comment delay before claiming, so stale recovery does not flag it mid-delay', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() + 60 * 1000).toISOString(),
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 240,
+      integration: root.integration,
+    };
+
+    const updateMany = vi.fn(async (args: any) => {
+      const where = args.where || {};
+      if (where.state === 'QUEUE' && where.id === child.id) {
+        if (child.state !== 'QUEUE') return { count: 0 };
+        Object.assign(child, args.data);
+        // Simulate a claim that has already crossed the 3-hour stale grace,
+        // as the hourly sweep observes it during the delayed run.
+        if (args.data.state === 'PUBLISHING') {
+          child.publishClaimedAt = claimedAt;
+        }
+        return { count: 1 };
+      }
+      if (
+        where.state === 'PUBLISHING' &&
+        where.id === child.id &&
+        args.data.publishAttemptedAt
+      ) {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (where.id?.in?.includes(child.id)) {
+        if (child.state !== where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          parentPostId: child.parentPostId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const order: string[] = [];
+    const recoveryResults: any[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string, orgId: string, runId: string) => {
+        order.push('claim');
+        return repository.claimForPublish(id, orgId, runId);
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) => {
+        order.push('attempt');
+        return repository.markPublishAttempt(id, orgId);
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'c1', releaseURL: 'http://x/c1' }];
+      }),
+      updatePost: vi.fn(async (id: string) => {
+        order.push('update');
+        if (id === child.id) child.state = 'PUBLISHED';
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      sleep: vi.fn(async (id: string) => {
+        if (id === 'wait-comment-delay') {
+          order.push('delay');
+          // The hourly stale sweep runs while the retried child is waiting on
+          // its 240-minute comment delay.
+          recoveryResults.push(await repository.recoverStalePublishing());
+        }
+      }),
+    };
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(
+      step.sleep.mock.calls.some(
+        ([id, ms]: any[]) => id === 'wait-comment-delay' && ms === 240 * 60000
+      )
+    ).toBe(true);
+    expect(order).toEqual(['delay', 'claim', 'attempt', 'comment', 'update']);
+    expect(recoveryResults).toEqual([{ reset: 0, flagged: [] }]);
+    expect(child.state).toBe('PUBLISHED');
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2776 — a retried child that dies between claim and attempt stamp is flagged ERROR for retry, not reset to an unreachable QUEUE', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt,
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+
+    const updateMany = vi.fn(async (args: any) => {
+      if (args.where.id === child.id && args.where.state === 'PUBLISHING') {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (args.where.id?.in?.includes(child.id)) {
+        if (child.state !== args.where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          parentPostId: child.parentPostId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        child.publishClaimedAt = claimedAt;
+        child.publishAttemptedAt = null;
+        return 1;
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) =>
+        repository.markPublishAttempt(id, orgId)
+      ),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c1', releaseURL: 'http://x/c1' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const dyingStep = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) => {
+        // The run commits claim-publish (PUBLISHING) and dies before the next
+        // step can stamp publishAttemptedAt.
+        if (id === 'claim-publish') {
+          await fn();
+          throw new Error('run terminated');
+        }
+        return fn();
+      }),
+    };
+
+    await expect(
+      handler({
+        step: dyingStep,
+        event: runEvent({ postId: child.id }),
+      })
+    ).rejects.toThrow('run terminated');
+
+    expect(child.state).toBe('PUBLISHING');
+    expect(child.publishAttemptedAt).toBeNull();
+    expect(activity.postComment).not.toHaveBeenCalled();
+
+    const recovery = await repository.recoverStalePublishing();
+
+    expect(recovery.reset).toBe(0);
+    expect(recovery.flagged).toEqual([
+      { id: child.id, organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(child.state).toBe('ERROR');
+    expect(child.error).toContain('Publish outcome unknown');
+    expect(
+      updateMany.mock.calls.some(([args]: any[]) => args.data?.state === 'QUEUE')
+    ).toBe(false);
   });
 
   it('persists provider-returned settings with the publish result', async () => {
@@ -440,6 +1227,79 @@ describe('runPostPublish handler', () => {
     );
     expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-1']);
     expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2726 — routes outcome_unknown to the neutral review notice instead of a publish failure', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: '',
+          releaseURL: '',
+          status: 'outcome_unknown',
+          error:
+            'Publish outcome unknown: Reddit accepted the submission but did not return a post id. Verify the post on Reddit before rescheduling.',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'X',
+      'post-1',
+      expect.stringContaining('Publish outcome unknown')
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
+    expect(errorCalls[0][3]).toContain('Publish outcome unknown');
+    expect(activity.savePartialPost).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2726 — preserves any already-resolved release ids on a partial outcome_unknown', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'abc123',
+          releaseURL: 'https://www.reddit.com/r/one/comments/abc123/a_title/',
+          status: 'outcome_unknown',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+    expect(activity.savePartialPost).toHaveBeenCalledWith(
+      'post-1',
+      'abc123',
+      releaseURL,
+      'org-1'
+    );
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    const notifyCall =
+      activity.notifyPostPublishOutcomeUnknown.mock.calls[0];
+    expect(notifyCall[3]).toContain('r/one');
+    expect(notifyCall[3]).toContain(releaseURL);
+    expect(notifyCall[4]).toBe(releaseURL);
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][3]).toContain(releaseURL);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
   });
 
   it('0.10 — a step-propagated RefreshTokenError (name only) reaches refresh-token', async () => {
@@ -1810,6 +2670,350 @@ describe('runPostPublish handler', () => {
     ).toBe(false);
     // The completed thread still gets its finisher.
     expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2773 — claims and stamps a trailing thread child after a resumed child retry', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child2: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      integration: root.integration,
+    };
+    const child3: any = {
+      id: 'post-3',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child2),
+      getPostsList: vi.fn(async () => [root, child2, child3]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        const child =
+          id === child2.id ? child2 : id === child3.id ? child3 : null;
+        if (!child || child.state !== 'QUEUE') return 0;
+        child.state = 'PUBLISHING';
+        order.push(`claim:${id}`);
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async (id: string) => {
+        order.push(`attempt:${id}`);
+        return 1;
+      }),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => {
+        order.push(`comment:${post.id}`);
+        return [
+          {
+            id: post.id,
+            postId: `platform-${post.id}`,
+            releaseURL: `http://x/${post.id}`,
+          },
+        ];
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent({ postId: child2.id }) });
+
+    expect(activity.claimForPublish).toHaveBeenCalledWith(
+      child2.id,
+      'org-1',
+      undefined
+    );
+    expect(activity.claimForPublish).toHaveBeenCalledWith(
+      child3.id,
+      'org-1',
+      undefined
+    );
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(child2.id, 'org-1');
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(child3.id, 'org-1');
+    expect(order).toEqual([
+      `claim:${child2.id}`,
+      `attempt:${child2.id}`,
+      `comment:${child2.id}`,
+      `claim:${child3.id}`,
+      `attempt:${child3.id}`,
+      `comment:${child3.id}`,
+    ]);
+  });
+
+  it('KAN-2773 — a trailing child that dies after posting is flagged ERROR by stale recovery', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+      publishDate: claimedAt.toISOString(),
+    });
+    const child2: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt.toISOString(),
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+    const child3: any = {
+      id: 'post-3',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt.toISOString(),
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+    const children = [child2, child3];
+    const updateMany = vi.fn(async (args: any) => {
+      const targets = children.filter((child) =>
+        args.where.id?.in
+          ? args.where.id.in.includes(child.id)
+          : args.where.id === child.id
+      );
+      let count = 0;
+      for (const child of targets) {
+        if (args.where.state && child.state !== args.where.state) continue;
+        if (
+          args.where.publishAttemptedAt === null &&
+          child.publishAttemptedAt !== null
+        ) {
+          continue;
+        }
+        Object.assign(child, args.data);
+        count++;
+      }
+      return { count };
+    });
+    const findMany = vi.fn(async () => {
+      return children
+        .filter((child) => child.state === 'PUBLISHING')
+        .map((child) => ({
+          id: child.id,
+          organizationId: child.organizationId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        }));
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      const updated: any[] = [];
+      for (const child of children) {
+        if (!args.where.id.in.includes(child.id)) continue;
+        if (args.where.state && child.state !== args.where.state) continue;
+        Object.assign(child, args.data);
+        updated.push({ id: child.id });
+      }
+      return updated;
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child2),
+      getPostsList: vi.fn(async () => [root, child2, child3]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        const child = children.find((candidate) => candidate.id === id);
+        if (!child || child.state !== 'QUEUE') return 0;
+        child.state = 'PUBLISHING';
+        child.publishClaimedAt = claimedAt;
+        child.publishAttemptedAt = null;
+        return 1;
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) =>
+        repository.markPublishAttempt(id, orgId)
+      ),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => [
+        {
+          id: post.id,
+          postId: `platform-${post.id}`,
+          releaseURL: `http://x/${post.id}`,
+        },
+      ]),
+      updatePost: vi.fn(async (id: string, postId: string, releaseURL: string) => {
+        const child = children.find((candidate) => candidate.id === id);
+        if (child) {
+          child.state = 'PUBLISHED';
+          child.releaseId = postId;
+          child.releaseURL = releaseURL;
+        }
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    let updatePostAttempts = 0;
+    const dyingStep = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) => {
+        if (id === 'update-post') {
+          updatePostAttempts++;
+          if (updatePostAttempts === 2) {
+            throw new Error('run terminated');
+          }
+        }
+        if (id === 'record-published') {
+          throw new Error('run terminated');
+        }
+        return fn();
+      }),
+    };
+
+    await expect(
+      handler({ step: dyingStep, event: runEvent({ postId: child2.id }) })
+    ).rejects.toThrow('run terminated');
+
+    expect(activity.postComment).toHaveBeenCalledTimes(2);
+    expect(child2.state).toBe('PUBLISHED');
+    expect(child3.state).toBe('PUBLISHING');
+    expect(child3.publishClaimedAt).toEqual(claimedAt);
+    expect(child3.publishAttemptedAt).toEqual(expect.any(Date));
+
+    const recovery = await repository.recoverStalePublishing();
+
+    expect(recovery.reset).toBe(0);
+    expect(recovery.flagged).toEqual([
+      { id: child3.id, organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(child3.state).toBe('ERROR');
+    expect(child3.error).toContain('Publish outcome unknown');
+    expect(
+      updateMany.mock.calls.some(([args]: any[]) => args.data?.state === 'QUEUE')
+    ).toBe(false);
+  });
+
+  it('KAN-2773 — claims and stamps every follow-up child of a fresh thread before posting', async () => {
+    const root = rootPost();
+    const child2: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      delay: 0,
+      integration: root.integration,
+    };
+    const child3: any = {
+      id: 'post-3',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      delay: 0,
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPostsList: vi.fn(async () => [root, child2, child3]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        const post = id === root.id ? root : id === child2.id ? child2 : child3;
+        if (post.state !== 'QUEUE') return 0;
+        post.state = 'PUBLISHING';
+        order.push(`claim:${id}`);
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async (id: string) => {
+        order.push(`attempt:${id}`);
+        return 1;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push(`post:${root.id}`);
+        return [{ postId: 'PLATFORMROOT', releaseURL: 'http://x/root' }];
+      }),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => {
+        order.push(`comment:${post.id}`);
+        return [
+          {
+            id: post.id,
+            postId: `platform-${post.id}`,
+            releaseURL: `http://x/${post.id}`,
+          },
+        ];
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(order).toEqual([
+      `claim:${root.id}`,
+      `attempt:${root.id}`,
+      `post:${root.id}`,
+      `claim:${child2.id}`,
+      `attempt:${child2.id}`,
+      `comment:${child2.id}`,
+      `claim:${child3.id}`,
+      `attempt:${child3.id}`,
+      `comment:${child3.id}`,
+    ]);
+  });
+
+  it('KAN-2773 — repeat occurrences keep reposting published thread children without a QUEUE claim', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      intervalInDays: 1,
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'PUBLISHED',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      releaseId: 'PLATFORMCHILD',
+      releaseURL: 'http://x/child',
+      delay: 0,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForRepeat: vi.fn(async () => 1),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'PLATFORMCHILD2', releaseURL: 'http://x/child2' },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postNow: true, repeat: true }),
+    });
+
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.claimForRepeat).toHaveBeenCalledTimes(1);
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      child.id,
+      'PLATFORMCHILD2',
+      'http://x/child2',
+      'org-1',
+      undefined,
+      undefined
+    );
   });
 
   it.each([

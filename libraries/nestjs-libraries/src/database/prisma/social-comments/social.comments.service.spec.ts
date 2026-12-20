@@ -42,7 +42,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
   releaseLock: mockReleaseLock,
 }));
 
-import { SocialCommentsService } from './social.comments.service';
+import {
+  ChannelReconnectRequiredException,
+  SocialCommentsService,
+} from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import {
@@ -3038,7 +3041,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         },
       });
 
-      it('scopes the drain to unbound integrations sharing the platform env bot', async () => {
+      it('passes the drained bot token so candidate resolution includes every config sharing it', async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
           nextCursor: '11',
@@ -3050,7 +3053,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          null,
+          'bot-token',
         );
         expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
           'telegram',
@@ -3060,30 +3063,48 @@ describe('SocialCommentsService — controller-moved logic', () => {
         );
       });
 
-      it('scopes a BYO-bot drain to integrations bound to its provider config', async () => {
+      it('uses the env token when the drained client info has no client id', async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
           nextCursor: '11',
         });
-        syncRepository.getCommentQueueIntegrationIds.mockResolvedValue(['integration-byo']);
+        syncRepository.getCommentQueueIntegrationIds.mockResolvedValue([
+          'integration-env',
+        ]);
         syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([]);
-        const byoPost = {
-          ...telegramPost,
-          integration: { ...telegramPost.integration, providerConfigId: 'cfg-bot' },
+        const integrationManager = {
+          getSocialIntegrationUnchecked: vi
+            .fn()
+            .mockReturnValue(makeQueuedProvider(fetchCommentUpdates)),
+          requireClientInformation: vi
+            .fn()
+            .mockResolvedValue({ client_id: '', token: 'env-bot' }),
         };
-        const queuedService = makeQueuedService(fetchCommentUpdates);
+        const queuedService = new SocialCommentsService(
+          syncRepository,
+          syncPostsService,
+          integrationManager as any,
+          { refresh: vi.fn() },
+          integrationService,
+          { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+          {},
+          guardrails as any,
+          { getBrand: vi.fn() } as any,
+          undefined,
+          undefined,
+        );
 
-        await queuedService.syncComments('org-1', byoPost as any);
+        await queuedService.syncComments('org-1', telegramPost);
 
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          'cfg-bot',
+          'env-bot',
         );
         expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
           'telegram',
           ['-1001'],
           ['42'],
-          ['integration-byo'],
+          ['integration-env'],
         );
       });
 
@@ -3575,7 +3596,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect(syncPostsService.updateCommentCount).toHaveBeenCalled();
         expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
           'telegram',
-          null,
+          'bot-token',
         );
         expect(mockRedisSet).toHaveBeenCalledWith(
           expect.stringContaining('comments:update-cursor:telegram:'),
@@ -4534,6 +4555,10 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
 
   let replyService: SocialCommentsService;
   let replyRepository: any;
+  let replyRefresh: ReturnType<typeof vi.fn>;
+  let replyIntegrationService: {
+    disconnectChannel: ReturnType<typeof vi.fn>;
+  };
   let replyProvider: {
     replyToComment: ReturnType<typeof vi.fn>;
     createComment?: ReturnType<typeof vi.fn>;
@@ -4580,15 +4605,15 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     const guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
     };
+    replyRefresh = vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' });
+    replyIntegrationService = { disconnectChannel: vi.fn() };
 
     replyService = new SocialCommentsService(
       replyRepository,
       postsService,
       integrationManager,
-      {
-        refresh: vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' }),
-      } as any,
-      { disconnectChannel: vi.fn() } as any,
+      { refresh: replyRefresh } as any,
+      replyIntegrationService as any,
       { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
       {} as any,
       guardrails as any,
@@ -4821,6 +4846,135 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    [
+      'returns no token',
+      (refresh: ReturnType<typeof vi.fn>) =>
+        refresh.mockResolvedValue(false),
+    ],
+    [
+      'throws',
+      (refresh: ReturnType<typeof vi.fn>) =>
+        refresh.mockRejectedValue(new Error('refresh failed')),
+    ],
+  ])(
+    'releases the claim when a forced refresh after a RefreshToken rejection %s',
+    async (_label, failRefresh) => {
+      replyProvider.replyToComment
+        .mockRejectedValueOnce(
+          new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+        )
+        .mockResolvedValueOnce(reply);
+      replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      failRefresh(replyRefresh);
+
+      let claimed = false;
+      mockRedisSet.mockImplementation(async () => {
+        if (claimed) return null;
+        claimed = true;
+        return 'OK';
+      });
+      mockRedisDel.mockImplementation(async () => {
+        claimed = false;
+        return 1;
+      });
+
+      const failure = await replyService
+        .replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          'refresh-fail-key',
+        )
+        .catch((err) => err);
+
+      expect(failure).toBeInstanceOf(ChannelReconnectRequiredException);
+      expect(failure).toBeInstanceOf(BadRequestException);
+      expect(replyRefresh).toHaveBeenCalledTimes(1);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+      expect(mockRedisDel).toHaveBeenCalledWith(
+        'idem:org-1:refresh-fail-key',
+      );
+
+      await expect(
+        replyService.replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          'refresh-fail-key',
+        ),
+      ).resolves.toEqual(reply);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('releases the claim for a root comment when a forced refresh after a RefreshToken rejection fails', async () => {
+    replyProvider.replyToComment
+      .mockRejectedValueOnce(
+        new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+      )
+      .mockResolvedValueOnce(reply);
+    replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+    replyRefresh.mockResolvedValue(false);
+
+    let claimed = false;
+    mockRedisSet.mockImplementation(async () => {
+      if (claimed) return null;
+      claimed = true;
+      return 'OK';
+    });
+    mockRedisDel.mockImplementation(async () => {
+      claimed = false;
+      return 1;
+    });
+
+    const failure = await replyService
+      .addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'refresh-fail-root-key',
+      )
+      .catch((err) => err);
+
+    expect(failure).toBeInstanceOf(ChannelReconnectRequiredException);
+    expect(replyRefresh).toHaveBeenCalledTimes(1);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(replyIntegrationService.disconnectChannel).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ id: 'integration-1' }),
+    );
+    expect(mockRedisDel).toHaveBeenCalledWith(
+      'idem:org-1:refresh-fail-root-key',
+    );
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'refresh-fail-root-key',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+    expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the claim when the provider rejects definitely before writing', async () => {
     replyProvider.replyToComment.mockRejectedValueOnce(
       new BadBody('x', '{}', '{}', 'provider 400', 400),
@@ -4862,6 +5016,111 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:k');
     expect(replyRepository.upsertComment).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'reddit',
+      'Reddit rejected the post: The thread is locked',
+      () =>
+        new BadBody(
+          'reddit',
+          '{}',
+          '{}',
+          'Reddit rejected the post: The thread is locked',
+          400,
+        ),
+    ],
+    [
+      'slack',
+      'Slack reply failed: channel_not_found',
+      () =>
+        new BadBody(
+          'slack',
+          '{}',
+          '{}',
+          'Slack reply failed: channel_not_found',
+          400,
+        ),
+    ],
+    [
+      'telegram',
+      'Telegram rejected the reply: chat not found',
+      () =>
+        new BadBody(
+          'telegram',
+          '{}',
+          '{}',
+          'Telegram rejected the reply: chat not found',
+          400,
+        ),
+    ],
+    [
+      'hashnode',
+      'Hashnode rejected the reply: Comment not found',
+      () =>
+        new BadBody(
+          'hashnode',
+          '{}',
+          '{}',
+          'Hashnode rejected the reply: Comment not found',
+          400,
+        ),
+    ],
+  ])(
+    'releases the claim for a definite %s rejection so a same-key retry reaches the provider again',
+    async (providerId, message, makeError) => {
+      const key = `definite-${providerId}`;
+      replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      replyProvider.replyToComment
+        .mockRejectedValueOnce(makeError())
+        .mockResolvedValueOnce(reply);
+
+      // Emulate Redis SET NX: only a released key can be claimed a second time.
+      let claimed = false;
+      mockRedisSet.mockImplementation(async () => {
+        if (claimed) return null;
+        claimed = true;
+        return 'OK';
+      });
+      mockRedisDel.mockImplementation(async () => {
+        claimed = false;
+        return 1;
+      });
+
+      const failure = await replyService
+        .replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          key,
+        )
+        .catch((err) => err);
+
+      expect(failure).toBeInstanceOf(BadBody);
+      expect((failure as Error).message).toBe(message);
+      expect(mockRedisDel).toHaveBeenCalledWith(`idem:org-1:${key}`);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+
+      await expect(
+        replyService.replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          key,
+        ),
+      ).resolves.toEqual(reply);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps the claim and replays the check-before-retrying guidance after an ambiguous write', async () => {
     const ambiguous = new SocialCommentAmbiguousError(

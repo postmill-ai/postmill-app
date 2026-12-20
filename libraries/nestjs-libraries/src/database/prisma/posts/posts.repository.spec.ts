@@ -292,6 +292,52 @@ describe('PostsRepository', () => {
       expect(flagged.select).toEqual({ id: true });
     });
 
+    it('flags a claimed-but-never-attempted thread child ERROR for manual retry instead of re-queueing it (KAN-2776)', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'child-never-attempted',
+          organizationId: 'org-1',
+          parentPostId: 'root-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: null,
+          integration: { name: 'X' },
+        },
+      ]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const updateManyAndReturn = vi
+        .fn()
+        .mockResolvedValue([{ id: 'child-never-attempted' }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateMany, updateManyAndReturn } },
+      };
+
+      const result = await repository.recoverStalePublishing();
+
+      expect(result).toEqual({
+        reset: 0,
+        flagged: [
+          {
+            id: 'child-never-attempted',
+            organizationId: 'org-1',
+            integrationName: 'X',
+          },
+        ],
+      });
+      // The root-only missing-post finder can never dispatch a child, and the
+      // aged-out sweep/retry path only accept ERROR rows, so re-queueing would
+      // strand it. Flag it ERROR instead so the user can retry it.
+      expect(updateMany).not.toHaveBeenCalled();
+      const flagged = updateManyAndReturn.mock.calls[0][0];
+      expect(flagged.where.id.in).toEqual(['child-never-attempted']);
+      expect(flagged.data).toEqual({
+        state: 'ERROR',
+        error: expect.stringContaining('Publish outcome unknown'),
+      });
+      expect(findMany.mock.calls[0][0].select.parentPostId).toBe(true);
+    });
+
     it('reports only rows whose flag write actually won the race', async () => {
       const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
       const findMany = vi.fn().mockResolvedValue([
@@ -515,17 +561,102 @@ describe('PostsRepository', () => {
     });
   });
 
-  describe('flagAgedOutQueueAsError (KAN-1084)', () => {
-    it('marks QUEUE rows more than 2 days overdue ERROR with a retryable message', async () => {
-      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
-      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { updateMany } } };
+  describe('flagAgedOutQueueAsError (KAN-1084, KAN-2776)', () => {
+    const matchesWhere = (row: any, where: any): boolean => {
+      if (!where) return true;
+      if (typeof where.state === 'string' && row.state !== where.state) {
+        return false;
+      }
+      if (where.deletedAt === null && row.deletedAt != null) return false;
+      if (where.integrationId?.not === null && row.integrationId == null) {
+        return false;
+      }
+      if (where.pausedAt === null && row.pausedAt != null) return false;
+      if (
+        where.organization?.pausedAt === null &&
+        row.organization?.pausedAt != null
+      ) {
+        return false;
+      }
+      if ('parentPostId' in where) {
+        if (where.parentPostId === null) {
+          if (row.parentPostId != null) return false;
+        } else if (where.parentPostId?.not === null) {
+          if (row.parentPostId == null) return false;
+        }
+      }
+      if (typeof where.id === 'string' && row.id !== where.id) return false;
+      if (where.id?.in && !where.id.in.includes(row.id)) return false;
+      if (where.publishDate?.lt) {
+        if (
+          !row.publishDate ||
+          row.publishDate.getTime() >= where.publishDate.lt.getTime()
+        ) {
+          return false;
+        }
+      }
+      if (where.group?.in && !where.group.in.includes(row.group)) return false;
+      return true;
+    };
+
+    const makeRepository = (rows: any[]) => {
+      const updateMany = vi.fn(async (args: any) => {
+        let count = 0;
+        for (const row of rows) {
+          if (!matchesWhere(row, args.where)) continue;
+          Object.assign(row, args.data);
+          count += 1;
+        }
+        return { count };
+      });
+      const findMany = vi.fn(async (args: any) =>
+        rows.filter((row) => matchesWhere(row, args.where))
+      );
+      const repository = Object.create(
+        PostsRepository.prototype
+      ) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { updateMany, findMany } },
+      };
+      return { repository, updateMany, findMany };
+    };
+
+    const makeRow = (over: any = {}) => ({
+      state: 'QUEUE',
+      deletedAt: null,
+      integrationId: 'int-1',
+      pausedAt: null,
+      organization: { pausedAt: null },
+      parentPostId: null,
+      delay: 0,
+      group: 'g1',
+      updatedAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000),
+      ...over,
+    });
+
+    it('marks QUEUE root rows more than 2 days overdue ERROR with a retryable message', async () => {
+      const now = dayjs.utc();
+      const oldRoot = makeRow({
+        id: 'root-old',
+        publishDate: now.subtract(3, 'day').toDate(),
+      });
+      const recentRoot = makeRow({
+        id: 'root-recent',
+        publishDate: now.subtract(1, 'day').toDate(),
+      });
+      const { repository, updateMany, findMany } = makeRepository([
+        oldRoot,
+        recentRoot,
+      ]);
 
       const count = await repository.flagAgedOutQueueAsError();
 
       expect(count).toBe(1);
-      const args = updateMany.mock.calls[0][0];
-      expect(args.where).toEqual({
+      expect(oldRoot.state).toBe('ERROR');
+      expect(oldRoot.error).toBe(AGED_OUT_QUEUE_ERROR);
+      expect(recentRoot.state).toBe('QUEUE');
+      const rootCall = updateMany.mock.calls[0][0];
+      expect(rootCall.where).toEqual({
         state: 'QUEUE',
         deletedAt: null,
         integrationId: { not: null },
@@ -534,12 +665,268 @@ describe('PostsRepository', () => {
         parentPostId: null,
         publishDate: { lt: expect.any(Date) },
       });
-      expect(args.data).toEqual({
+      expect(rootCall.data).toEqual({
         state: 'ERROR',
         error: AGED_OUT_QUEUE_ERROR,
       });
-      const cutoff = dayjs.utc(args.where.publishDate.lt);
-      expect(Math.abs(cutoff.diff(dayjs.utc().subtract(2, 'day'), 'minute'))).toBeLessThanOrEqual(1);
+      const cutoff = dayjs.utc(rootCall.where.publishDate.lt);
+      expect(
+        Math.abs(cutoff.diff(dayjs.utc().subtract(2, 'day'), 'minute'))
+      ).toBeLessThanOrEqual(1);
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            state: 'QUEUE',
+            parentPostId: { not: null },
+          }),
+        })
+      );
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps thread children QUEUE while their cumulative comment-delay schedule is not yet overdue (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(2, 'day').subtract(12, 'hour').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      });
+      const c1 = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: rootDate,
+        delay: 1440,
+      });
+      const c2 = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 1440,
+      });
+      const c3 = makeRow({
+        id: 'c3',
+        parentPostId: 'c2',
+        publishDate: rootDate,
+        delay: 1440,
+      });
+      const rows = [root, c1, c2, c3];
+      const { repository, updateMany } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(0);
+      expect(rows.map((row) => row.state)).toEqual([
+        'PUBLISHED',
+        'QUEUE',
+        'QUEUE',
+        'QUEUE',
+      ]);
+      // Only the root pass ran; no child was flipped ERROR.
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(updateMany.mock.calls[0][0].where.parentPostId).toBeNull();
+    });
+
+    it('ages out thread children only after their own cumulative due time while keeping later children QUEUE (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(5, 'day').subtract(12, 'hour').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      });
+      const c1 = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // due -4.5d
+      const c2 = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // due -3.5d
+      const c3 = makeRow({
+        id: 'c3',
+        parentPostId: 'c2',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // due -2.5d
+      const c4 = makeRow({
+        id: 'c4',
+        parentPostId: 'c3',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // due -1.5d (still inside window)
+      const rows = [root, c1, c2, c3, c4];
+      const { repository, updateMany } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(3);
+      expect(rows.map((row) => row.state)).toEqual([
+        'PUBLISHED',
+        'ERROR',
+        'ERROR',
+        'ERROR',
+        'QUEUE',
+      ]);
+      expect(c1.error).toBe(AGED_OUT_QUEUE_ERROR);
+      const childCall = updateMany.mock.calls[1][0];
+      expect(childCall.where.parentPostId).toEqual({ not: null });
+      expect(childCall.where.id.in).toEqual(['c1', 'c2', 'c3']);
+      expect(childCall.where.publishDate).toEqual({
+        lt: expect.any(Date),
+      });
+      expect(childCall.data).toEqual({
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      });
+    });
+
+    it('uses a retried child fresh publishDate + delay instead of the old root schedule (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(5, 'day').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      });
+      const childPublishDate = now
+        .subtract(2, 'day')
+        .subtract(12, 'hour')
+        .toDate(); // still older than the 2-day queue cutoff
+      const child = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: childPublishDate,
+        delay: 1440, // retry due = publishDate + 24h = 1.5d ago, inside window
+      });
+      const { repository, updateMany } = makeRepository([root, child]);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(0);
+      expect(child.state).toBe('QUEUE');
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps later thread children QUEUE while an earlier retried ancestor waits its delay (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(4, 'day').subtract(12, 'hour').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      }); // published 4.5 days ago
+      const retried = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: now.toDate(),
+        delay: 1440,
+      }); // retried to a fresh publishDate and waiting its 24h delay
+      const later = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // still on the shared old root publishDate
+      const laterStill = makeRow({
+        id: 'c3',
+        parentPostId: 'c2',
+        publishDate: rootDate,
+        delay: 1440,
+      });
+      const rows = [root, retried, later, laterStill];
+      const { repository, updateMany } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(0);
+      expect(rows.map((row) => row.state)).toEqual([
+        'PUBLISHED',
+        'QUEUE',
+        'QUEUE',
+        'QUEUE',
+      ]);
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('ages out later thread children once the retried ancestor schedule is also overdue (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(10, 'day').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      });
+      const retried = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: now.subtract(4, 'day').toDate(),
+        delay: 60,
+      });
+      const later = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 60,
+      });
+      const rows = [root, retried, later];
+      const { repository } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(2);
+      expect(later.state).toBe('ERROR');
+      expect(later.error).toBe(AGED_OUT_QUEUE_ERROR);
+    });
+
+    it('skips children while their root is actively publishing under a fresh claim (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(5, 'day').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHING',
+        publishDate: rootDate,
+        updatedAt: now.toDate(),
+      });
+      const child = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: rootDate,
+        delay: 0,
+      });
+      const { repository, updateMany } = makeRepository([root, child]);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(0);
+      expect(child.state).toBe('QUEUE');
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('heals a stranded child whose root chain is missing once its publishDate is aged out (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const orphan = makeRow({
+        id: 'orphan-child',
+        parentPostId: 'missing-root',
+        publishDate: now.subtract(3, 'day').toDate(),
+        delay: 0,
+      });
+      const { repository } = makeRepository([orphan]);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(1);
+      expect(orphan.state).toBe('ERROR');
+      expect(orphan.error).toBe(AGED_OUT_QUEUE_ERROR);
     });
   });
 
@@ -630,6 +1017,51 @@ describe('PostsRepository', () => {
       const result = await repository.deletePost('org-1', 'missing-group');
 
       expect(result).toEqual({ count: 0, post: null, posts: [] });
+    });
+  });
+
+  describe('deletePostsForGroups', () => {
+    it('soft-deletes 1,000 posts in one update statement and reads parent ids once', async () => {
+      const groups = Array.from({ length: 1_000 }, (_, index) => `group-${index}`);
+      const parentPosts = groups.map((_, index) => ({ id: `post-${index}` }));
+      const findMany = vi.fn().mockResolvedValue(parentPosts);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1_000 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      const result = await repository.deletePostsForGroups('org-1', groups);
+
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: { in: groups },
+          parentPostId: null,
+        },
+        select: { id: true },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: { in: groups },
+        },
+        data: { deletedAt: expect.any(Date) },
+      });
+      expect(result).toEqual({ count: 1_000, posts: parentPosts });
+    });
+
+    it('returns immediately without querying when there are no groups', async () => {
+      const findMany = vi.fn();
+      const updateMany = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      await expect(
+        repository.deletePostsForGroups('org-1', [])
+      ).resolves.toEqual({ count: 0, posts: [] });
+      expect(findMany).not.toHaveBeenCalled();
+      expect(updateMany).not.toHaveBeenCalled();
     });
   });
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { Slider } from '@postmill-ai/react/form/slider';
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import type { Subscription } from '@prisma/client';
@@ -17,6 +17,7 @@ import {
 import { FAQComponent } from '@postmill-ai/frontend/components/billing/faq.component';
 import { useSWRConfig } from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { updateUserSelfTier } from '@postmill-ai/frontend/components/layout/user-self.cache';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
@@ -47,26 +48,52 @@ export const Prorate: FC<{
   const fetch = useFetch();
   const [price, setPrice] = useState<number | false>(0);
   const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
+  const [error, setError] = useState(false);
   const calculatePrice = useDebouncedCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setPrice(false);
-    setPrice(
-      (
-        await (
-          await fetch('/billing/prorate', {
-            method: 'POST',
-            body: JSON.stringify({
-              period,
-              billing: pack,
-            }),
-          })
-        ).json()
-      ).price
-    );
-    setLoading(false);
+    setError(false);
+    try {
+      const res = await fetch('/billing/prorate', {
+        method: 'POST',
+        body: JSON.stringify({
+          period,
+          billing: pack,
+        }),
+      });
+      if (request !== requestId.current) {
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`Prorate request failed with status ${res.status}`);
+      }
+      const body = await res.json();
+      if (request !== requestId.current) {
+        return;
+      }
+      if (typeof body?.price !== 'number') {
+        throw new Error('Prorate response is missing a price');
+      }
+      setPrice(body.price);
+    } catch {
+      if (request !== requestId.current) {
+        return;
+      }
+      setError(true);
+    } finally {
+      if (request === requestId.current) {
+        setLoading(false);
+      }
+    }
   }, 500);
   useEffect(() => {
     calculatePrice();
+    return () => {
+      requestId.current += 1;
+      calculatePrice.cancel();
+    };
   }, [period, pack, calculatePrice]);
   if (loading) {
     return (
@@ -75,12 +102,19 @@ export const Prorate: FC<{
       </div>
     );
   }
+  if (error) {
+    return (
+      <div className="text-[12px] flex pt-[12px] text-dangerText">
+        {t('error_occurred', 'An error occurred. Please try again.')}
+      </div>
+    );
+  }
   if (price === false) {
     return null;
   }
   return (
     <div className="text-[12px] flex pt-[12px]">
-      ({t('pay_today', 'Pay Today')} ${(price < 0 ? 0 : price)?.toFixed(1)})
+      ({t('pay_today', 'Pay Today')} ${(price < 0 ? 0 : price).toFixed(1)})
     </div>
   );
 };
@@ -386,9 +420,24 @@ export const MainBillingComponent: FC<{
   }, [sub, subscription?.id]);
 
   const updatePayment = useCallback(async () => {
-    const { portal } = await (await fetch('/billing/portal')).json();
-    window.location.href = portal;
-  }, [fetch]);
+    try {
+      const res = await fetch('/billing/portal');
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.portal) {
+        // A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          toast.show(
+            billingErrorMessage(t, body, 'error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
+        }
+        return;
+      }
+      window.location.href = body.portal;
+    } catch {
+      toast.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+    }
+  }, [fetch, toast, t]);
   const manageUrl = billingConfig?.org?.manageUrl;
 
   const currentPackage = useMemo(() => {
@@ -621,16 +670,7 @@ export const MainBillingComponent: FC<{
           pendingTier: null,
           cancelAt: null,
         }));
-        mutate(
-          '/user/self',
-          {
-            ...user,
-            tier: pricing[billing],
-          },
-          {
-            revalidate: false,
-          }
-        );
+        void updateUserSelfTier(mutate, billing).catch(() => undefined);
         toast.show(
           t(
             'billing_subscription_updated_successfully',
@@ -640,7 +680,7 @@ export const MainBillingComponent: FC<{
       }
       setLoading(false);
     },
-    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, user, utm]
+    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, utm]
   );
 
   if (user?.isLifetime) {

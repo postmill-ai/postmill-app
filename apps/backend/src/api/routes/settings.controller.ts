@@ -84,6 +84,17 @@ export class SettingsController {
     return this._organizationService.deleteTeamMember(org, id, user.id);
   }
 
+  @Post('/team/:id/re-enable')
+  @RequirePermission('members', 'manage')
+  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  reEnableTeamMember(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Param('id') id: string
+  ) {
+    return this._organizationService.reEnableTeamMember(org, user, id);
+  }
+
   @Get('/shortlink')
   @RequirePermission('settings', 'read')
   async getShortlinkPreference(@GetOrgFromRequest() org: Organization) {

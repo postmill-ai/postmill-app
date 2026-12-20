@@ -12,6 +12,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import {
+  hasActiveOrganizationDeletionClaim,
+  isOrganizationDeletionClaimActive,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organization-deletion-claim';
+import {
   effectiveTeamSeatLimit,
   TEAM_SEAT_LIMIT_MESSAGE,
   TeamSeatSubscriptionColumns,
@@ -423,6 +427,13 @@ export class OrganizationRepository {
         // admission lock used when billing is enabled.
         await lockOrganizationForMembership(tx, orgId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+        if (await hasActiveOrganizationDeletionClaim(tx, orgId)) {
+          Logger.warn(
+            `addUserToOrg: org=${orgId} is being deleted`,
+            OrganizationRepository.name
+          );
+          return false;
+        }
         const inviteConsumed = await tx.user.findFirst({
           where: { inviteId: id },
           select: { id: true },
@@ -610,8 +621,17 @@ export class OrganizationRepository {
 
     const organization = await this._organization.model.organization.findFirst({
       where: { id: orgId },
-      select: { subscription: true },
+      select: {
+        subscription: true,
+        organizationDeletionIntent: {
+          select: { id: true, vendorCanceledAt: true, updatedAt: true },
+        },
+      },
     });
+
+    if (isOrganizationDeletionClaimActive(organization?.organizationDeletionIntent)) {
+      return 'invitation_join_failed';
+    }
 
     if (
       !(await this._seatAvailable(
@@ -645,6 +665,9 @@ export class OrganizationRepository {
       // erasing as its sole-member organization.
       await lockOrganizationForMembership(tx, invite.orgId);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
+      if (await hasActiveOrganizationDeletionClaim(tx, invite.orgId)) {
+        throw new BadRequestException('Organization is being deleted');
+      }
       await this._assertInviteOpen(tx, invite);
 
       const existingUser = await tx.user.findFirst({
@@ -844,6 +867,9 @@ export class OrganizationRepository {
         // Hold the per-organization lock even when billing is disabled so
         // account deletion cannot erase this org while a member is added.
         await lockOrganizationForMembership(tx, orgId);
+        if (await hasActiveOrganizationDeletionClaim(tx, orgId)) {
+          throw new BadRequestException('Organization is being deleted');
+        }
         if (billingEnabled()) {
           const organization = await tx.organization.findFirst({
             where: { id: orgId },
@@ -1243,6 +1269,111 @@ export class OrganizationRepository {
         disabled: false,
       },
       data: { disabled: true },
+    });
+  }
+
+  /**
+   * Re-enable disabled non-owner members up to the plan's seat allowance.
+   *
+   * A downgrade disables excess members (`disableExcessNonOwnerUsers`); when a
+   * later plan change raises the seat cap, those members would otherwise stay
+   * locked out forever. Restore them oldest-first so an upgrade predictably
+   * reverses the prune order. Owners always count against the allowance but are
+   * never disabled by pruning, so only non-owner memberships are restored here.
+   * The per-org membership lock serialises seat accounting with invites and
+   * direct account creation.
+   */
+  async reEnableNonOwnerUsers(orgId: string, keep: number) {
+    return this._transaction.model.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      // Only enabled memberships consume seats; owners count against `keep`
+      // just like non-owners.
+      const enabledCount = await tx.userOrganization.count({
+        where: {
+          organizationId: orgId,
+          disabled: false,
+        },
+      });
+      const freeSeats = Math.max(0, keep - enabledCount);
+      if (!freeSeats) {
+        return { count: 0 };
+      }
+
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
+      const disabledMembers = await tx.userOrganization.findMany({
+        where: {
+          organizationId: orgId,
+          roleId: { notIn: ownerRoleIds },
+          disabled: true,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      if (!disabledMembers.length) {
+        return { count: 0 };
+      }
+
+      const toEnable = disabledMembers.slice(0, freeSeats).map((m) => m.id);
+      // Re-check role and disabled state at write time so a membership promoted
+      // or enabled between the read and the write is not touched.
+      return tx.userOrganization.updateMany({
+        where: {
+          id: { in: toEnable },
+          organizationId: orgId,
+          roleId: { notIn: ownerRoleIds },
+          disabled: true,
+        },
+        data: { disabled: false },
+      });
+    });
+  }
+
+  /**
+   * Re-enable one disabled membership after an owner-facing action. The seat
+   * count and write share the per-org admission lock and re-run `_seatAvailable`
+   * so concurrent invites/re-enables cannot both take the last seat. Re-enabling
+   * an already-enabled membership is idempotent.
+   */
+  async reEnableTeamMember(orgId: string, userId: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      const membership = await tx.userOrganization.findUnique({
+        where: {
+          userId_organizationId: { userId, organizationId: orgId },
+        },
+      });
+      if (!membership) {
+        throw new NotFoundException('User is not part of this organization');
+      }
+      if (!membership.disabled) {
+        return membership;
+      }
+
+      const organization = await tx.organization.findFirst({
+        where: { id: orgId },
+        select: { subscription: true },
+      });
+      if (!organization) {
+        throw new NotFoundException('Organization not found');
+      }
+      if (
+        !(await this._seatAvailable(
+          tx,
+          orgId,
+          organization.subscription
+        ))
+      ) {
+        throw new QuotaExceededException('team_members');
+      }
+
+      return tx.userOrganization.update({
+        where: {
+          userId_organizationId: { userId, organizationId: orgId },
+        },
+        data: { disabled: false },
+      });
     });
   }
 

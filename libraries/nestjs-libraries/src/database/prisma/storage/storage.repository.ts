@@ -3,6 +3,7 @@ import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import {
+  bucketFlatKeyScope,
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
   storedFileStorageIdentityKeys,
@@ -37,6 +38,69 @@ export class StorageRepository {
     return this._storage.model.storageProviderConfig.findUnique({
       where: { id, organizationId: orgId },
     });
+  }
+
+  /**
+   * Concrete provider config ids across every organization that resolve to the
+   * same bucket scope as `metadata`. Used to keep a conservative identity
+   * guard scoped to rows that could actually alias a candidate object: shared
+   * custom storage is addressable through distinct config ids in different
+   * organizations, while two buckets on one endpoint origin stay disjoint.
+   */
+  async findIdsSharingBucketScope(
+    metadata: StorageConfigIdentityMetadata,
+  ): Promise<string[]> {
+    const bucketScope = bucketFlatKeyScope(metadata);
+    const bucket = metadata.bucket?.trim();
+    if (!bucketScope || !bucket) return [];
+    const configs = await this._storage.model.storageProviderConfig.findMany({
+      where: { bucket },
+      select: {
+        id: true,
+        type: true,
+        bucket: true,
+        endpoint: true,
+        publicUrl: true,
+        region: true,
+      },
+    });
+    return configs
+      .filter((config) => bucketFlatKeyScope(config) === bucketScope)
+      .map((config) => config.id);
+  }
+
+  /**
+   * Organizations that own a provider config resolving to the same bucket
+   * scope as `metadata`. Their rows with NULL provenance (written before
+   * File.storageProviderId existed, or by a pre-v2 replica) may still point
+   * into the shared bucket, so the identity guard must treat them as possible
+   * aliases until provenance is repaired.
+   */
+  async findOrganizationIdsSharingBucketScope(
+    metadata: StorageConfigIdentityMetadata,
+  ): Promise<string[]> {
+    const bucketScope = bucketFlatKeyScope(metadata);
+    const bucket = metadata.bucket?.trim();
+    if (!bucketScope || !bucket) return [];
+    const configs = await this._storage.model.storageProviderConfig.findMany({
+      where: { bucket },
+      select: {
+        organizationId: true,
+        type: true,
+        bucket: true,
+        endpoint: true,
+        publicUrl: true,
+        region: true,
+      },
+    });
+    return [
+      ...new Set(
+        configs
+          .filter((config) => bucketFlatKeyScope(config) === bucketScope)
+          .map((config) => config.organizationId)
+          .filter((id): id is string => typeof id === 'string' && !!id),
+      ),
+    ];
   }
 
   create(data: {
@@ -127,20 +191,29 @@ export class StorageRepository {
     // A LOCAL source is the platform base when the deployment stores the
     // platform on local disk; new rows normalize to null, and `source.id` covers
     // rows written before that normalization. With an S3 platform base, LOCAL is
-    // a distinct backend, so only its own id belongs to it.
-    const storageProviderId =
-      source.type === StorageProviderType.LOCAL
-        ? getPlatformStorageConfig().provider === 's3'
-          ? source.id
-          : { in: [null, source.id] }
-        : source.id;
+    // a distinct backend, so only its own id belongs to it. NULL needs its own
+    // branch (OR), because Prisma rejects a null element in `in` and SQL `IN`
+    // never matches NULL.
+    const localPlatformBase =
+      source.type === StorageProviderType.LOCAL &&
+      getPlatformStorageConfig().provider !== 's3';
 
     // Trashed rows still hold bytes on the source backend and count toward
     // deleteConfig's countFilesByProvider, so migration must move them too
     // (KAN-2276). They keep their deletedAt state and remain restorable.
+    if (localPlatformBase) {
+      return {
+        organizationId: orgId,
+        OR: [
+          { storageProviderId: null },
+          { storageProviderId: source.id },
+        ],
+      };
+    }
+
     return {
       organizationId: orgId,
-      storageProviderId,
+      storageProviderId: source.id,
     };
   }
 
