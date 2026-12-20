@@ -83,6 +83,23 @@ export class DeletionService {
     return { provider: intent.provider, customerRef: intent.customerRef };
   }
 
+  private _canceledSubscriptionSnapshot(
+    plan: OrganizationDeletionCancellationPlan
+  ): {
+    canceledSubscriptionId: string | null;
+    canceledSubscriptionProvider: string | null;
+    canceledSubscriptionRef: string | null;
+    canceledSubscriptionIdentifier: string | null;
+  } {
+    const identity = plan.subscription;
+    return {
+      canceledSubscriptionId: identity?.id ?? null,
+      canceledSubscriptionProvider: identity?.provider ?? plan.providerId ?? null,
+      canceledSubscriptionRef: identity?.providerSubscriptionRef ?? null,
+      canceledSubscriptionIdentifier: identity?.identifier ?? null,
+    };
+  }
+
   /**
    * Record the durable deletion claim/intent for an organization inside the
    * caller's transaction, under the membership lock. Membership admission
@@ -274,6 +291,7 @@ export class DeletionService {
             customerRef: plan.customerRef,
             status: 'vendor_canceled',
             vendorCanceledAt: new Date(),
+            ...this._canceledSubscriptionSnapshot(plan),
             lastError: null,
           },
         });
@@ -549,6 +567,7 @@ export class DeletionService {
             data: {
               status: 'vendor_canceled',
               vendorCanceledAt: new Date(),
+              ...this._canceledSubscriptionSnapshot(plan),
               lastError: null,
             },
           });

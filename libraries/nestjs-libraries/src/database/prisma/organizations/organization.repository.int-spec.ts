@@ -24,7 +24,7 @@ const makeRepository = (prisma: PrismaService) =>
   );
 
 describe('OrganizationRepository invite acceptance (integration)', () => {
-  it('releases a vendor-cancelled deletion claim and admits an invite once the org has a live subscription again', async () => {
+  it('keeps a vendor-cancelled claim active while the just-cancelled live row remains, then releases it on a new binding', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = makeRepository(prisma as unknown as PrismaService);
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -47,6 +47,16 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
       await prisma.appRole.create({
         data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
       });
+      const cancelledSubscription = await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'PRO',
+          totalChannels: 10,
+          provider: 'stripe',
+          providerSubscriptionRef: `sub_old_${suffix}`,
+          identifier: `old_${suffix}`,
+        },
+      });
       await prisma.organizationDeletionIntent.create({
         data: {
           organizationId,
@@ -54,24 +64,34 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
           customerRef: `cus_${suffix}`,
           status: 'vendor_canceled',
           vendorCanceledAt: new Date(),
+          canceledSubscriptionId: cancelledSubscription.id,
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: `sub_old_${suffix}`,
+          canceledSubscriptionIdentifier: `old_${suffix}`,
         },
       });
 
-      // Without a live subscription the vendor-cancelled claim still blocks.
+      // The just-cancelled local row is still live and unchanged: the claim
+      // blocks admission and must not be deleted.
       await expect(
         repository.addUserToOrg(userId, inviteId, organizationId, 'USER')
       ).resolves.toBe(false);
       expect(
         await prisma.userOrganization.count({ where: { userId, organizationId } })
       ).toBe(0);
+      expect(
+        await prisma.organizationDeletionIntent.findUnique({
+          where: { organizationId },
+        })
+      ).not.toBeNull();
 
-      // A live subscription again releases the claim and the invite joins.
-      await prisma.subscription.create({
+      // A genuinely new live binding (manual plan grant, same row updated)
+      // releases the claim and the invite joins.
+      await prisma.subscription.update({
+        where: { organizationId },
         data: {
-          organizationId,
-          subscriptionTier: 'PRO',
-          totalChannels: 10,
           provider: 'manual',
+          identifier: `new_${suffix}`,
         },
       });
       await expect(

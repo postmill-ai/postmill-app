@@ -277,9 +277,11 @@ there is no API-key path.
 When an organization or account erasure cancels the payment-vendor subscription and then fails
 locally, the durable `OrganizationDeletionIntent` keeps `vendorCanceledAt` set so a retry can
 finish erasing the organization. While that claim exists, new invites and member adds are refused
-with "Organization is being deleted". The claim is released automatically once the organization
-has a live subscription again (for example the owner resubscribes or an operator grants a plan).
-An operator can also release it without a new subscription:
+with "Organization is being deleted". The intent records the cancelled subscription binding; the
+claim is released automatically only once the organization has a live subscription with a new
+binding (for example the owner resubscribes or an operator grants a plan), not while the
+just-cancelled local row is still present for teardown. An operator can also release it without a
+new subscription:
 
 ```
 DELETE /admin/orgs/:orgId/deletion-claim

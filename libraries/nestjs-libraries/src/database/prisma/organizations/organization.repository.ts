@@ -624,7 +624,15 @@ export class OrganizationRepository {
       select: {
         subscription: true,
         organizationDeletionIntent: {
-          select: { id: true, vendorCanceledAt: true, updatedAt: true },
+          select: {
+            id: true,
+            vendorCanceledAt: true,
+            updatedAt: true,
+            canceledSubscriptionId: true,
+            canceledSubscriptionProvider: true,
+            canceledSubscriptionRef: true,
+            canceledSubscriptionIdentifier: true,
+          },
         },
       },
     });

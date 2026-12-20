@@ -1144,6 +1144,12 @@ describe('DeletionService', () => {
       providerId: 'stripe',
       customerRef: 'cus_1',
       capability: {},
+      subscription: {
+        id: 'sub-row-1',
+        provider: 'stripe',
+        providerSubscriptionRef: 'sub_old',
+        identifier: 'purchase-old',
+      },
     };
     const payments = {
       prepareOrganizationDeletion: vi.fn(async (orgId: string) => {
@@ -1187,6 +1193,10 @@ describe('DeletionService', () => {
         data: expect.objectContaining({
           status: 'vendor_canceled',
           vendorCanceledAt: expect.any(Date),
+          canceledSubscriptionId: 'sub-row-1',
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: 'sub_old',
+          canceledSubscriptionIdentifier: 'purchase-old',
         }),
       })
     );
@@ -1328,6 +1338,12 @@ describe('DeletionService', () => {
       providerId: 'stripe',
       customerRef: 'cus_solo',
       capability: {},
+      subscription: {
+        id: 'sub-solo-row',
+        provider: 'stripe',
+        providerSubscriptionRef: 'sub_solo_old',
+        identifier: 'purchase_solo_old',
+      },
     };
     const payments = {
       prepareOrganizationDeletion: vi.fn(async (orgId: string) => {
@@ -1389,6 +1405,10 @@ describe('DeletionService', () => {
         data: expect.objectContaining({
           status: 'vendor_canceled',
           vendorCanceledAt: expect.any(Date),
+          canceledSubscriptionId: 'sub-solo-row',
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: 'sub_solo_old',
+          canceledSubscriptionIdentifier: 'purchase_solo_old',
         }),
       })
     );

@@ -10,29 +10,80 @@ import {
  * membership lock before any payment-vendor call; if the process crashes before
  * recording a cancellation, the row must not block membership forever. A
  * confirmed cancellation (`vendorCanceledAt` set) stays authoritative until the
- * erasure finishes or the organization has a live subscription again.
+ * erasure finishes or the organization has a genuinely new live subscription
+ * binding again.
  */
 export const ORGANIZATION_DELETION_CLAIM_TTL_MS = 15 * 60_000;
 
 export type OrganizationDeletionClaimRow = {
   vendorCanceledAt: Date | null;
-  updatedAt: Date;
+  updatedAt?: Date;
+  canceledSubscriptionId?: string | null;
+  canceledSubscriptionProvider?: string | null;
+  canceledSubscriptionRef?: string | null;
+  canceledSubscriptionIdentifier?: string | null;
 };
+
+type SubscriptionBindingColumns = SubscriptionLivenessColumns & {
+  id?: string | null;
+  provider?: string | null;
+  providerSubscriptionRef?: string | null;
+  identifier?: string | null;
+};
+
+function hasCanceledSubscriptionSnapshot(
+  claim: OrganizationDeletionClaimRow
+): boolean {
+  return (
+    claim.canceledSubscriptionId != null ||
+    claim.canceledSubscriptionProvider != null ||
+    claim.canceledSubscriptionRef != null ||
+    claim.canceledSubscriptionIdentifier != null
+  );
+}
+
+/**
+ * True only when the live subscription row is a different binding than the one
+ * recorded as cancelled at the vendor. The just-cancelled local row is left in
+ * place for the teardown transaction, so liveness alone is not proof of
+ * resubscription. Claims written before the snapshot existed cannot prove a
+ * replacement and stay blocking until operator release or erasure.
+ */
+export function isSubscriptionBindingReplaced(
+  claim: OrganizationDeletionClaimRow,
+  subscription: SubscriptionBindingColumns | null | undefined
+): boolean {
+  if (!subscription || !hasCanceledSubscriptionSnapshot(claim)) {
+    return false;
+  }
+  return (
+    (claim.canceledSubscriptionId ?? null) !== (subscription.id ?? null) ||
+    (claim.canceledSubscriptionProvider ?? null) !==
+      (subscription.provider ?? null) ||
+    (claim.canceledSubscriptionRef ?? null) !==
+      (subscription.providerSubscriptionRef ?? null) ||
+    (claim.canceledSubscriptionIdentifier ?? null) !==
+      (subscription.identifier ?? null)
+  );
+}
 
 export function isOrganizationDeletionClaimActive(
   claim: OrganizationDeletionClaimRow | null | undefined,
   now: Date = new Date(),
-  subscription?: SubscriptionLivenessColumns | null
+  subscription?: SubscriptionBindingColumns | null
 ): boolean {
   if (!claim) {
     return false;
   }
   if (claim.vendorCanceledAt) {
-    // A vendor-cancelled claim blocks membership until the erasure retries. If
-    // the organization has a live subscription again (resubscribed or granted a
-    // new plan after the failed erasure), the claim is obsolete and must not
-    // block invites or member adds forever.
-    return !isSubscriptionLive(subscription, now);
+    // A vendor-cancelled claim blocks membership until the erasure retries. A
+    // live subscription only releases it when it is a genuinely new binding
+    // (resubscription or operator plan grant), not the subscription row that
+    // was just cancelled at the vendor and is still present for teardown.
+    if (!isSubscriptionLive(subscription, now)) {
+      return true;
+    }
+    return !isSubscriptionBindingReplaced(claim, subscription);
   }
   // Tests construct minimal claim rows without a timestamp; treat them as live.
   if (!claim.updatedAt) {
@@ -60,10 +111,22 @@ export async function hasActiveOrganizationDeletionClaim(
       id: true,
       vendorCanceledAt: true,
       updatedAt: true,
+      canceledSubscriptionId: true,
+      canceledSubscriptionProvider: true,
+      canceledSubscriptionRef: true,
+      canceledSubscriptionIdentifier: true,
       organization: {
         select: {
           subscription: {
-            select: { deletedAt: true, gracePeriodEnd: true, cancelAt: true },
+            select: {
+              id: true,
+              provider: true,
+              providerSubscriptionRef: true,
+              identifier: true,
+              deletedAt: true,
+              gracePeriodEnd: true,
+              cancelAt: true,
+            },
           },
         },
       },
@@ -83,7 +146,7 @@ export async function hasActiveOrganizationDeletionClaim(
   }
   if (claim.vendorCanceledAt) {
     // Release the vendor-cancelled claim because the organization has a live
-    // subscription again.
+    // subscription binding that replaces the cancelled one.
     await tx.organizationDeletionIntent.deleteMany({
       where: { organizationId, vendorCanceledAt: { not: null } },
     });
