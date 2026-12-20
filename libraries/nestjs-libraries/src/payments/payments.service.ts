@@ -1704,9 +1704,7 @@ export class PaymentsService {
         (type): type is AddonType => type in ADDONS
       )
     );
-    const previous = await this._subscriptionService.getSubscription(org.id);
     const payload: Partial<Record<AddonExtraColumn, number>> = {};
-    let decreased = false;
     for (const type of Object.keys(ADDONS) as AddonType[]) {
       if (pastDueTypes.has(type)) {
         // Dunning: leave the previously paid packs and their extra column
@@ -1714,12 +1712,7 @@ export class PaymentsService {
         // disable capacity; the add-on's final cancellation syncs the decrease.
         continue;
       }
-      const column = ADDONS[type].column;
-      const next = (quantities[type] || 0) * addonPackSize(type);
-      payload[column] = next;
-      if (previous && next < (previous[column] ?? 0)) {
-        decreased = true;
-      }
+      payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
     }
     // The vendor read is unbounded; if the lease expired or was taken over while
     // it ran, reject before persisting stale quantities.
@@ -1727,14 +1720,13 @@ export class PaymentsService {
     if (Object.keys(payload).length > 0) {
       await this._subscriptionService.updateAddonQuantities(org.id, payload);
     }
-    // Prune on every non-dunning pass instead of inferring a decrease from the
-    // pre-update snapshot: pruning is idempotent and re-reads the stored extras,
-    // so a retry after the quantity write commits and pruning fails still
-    // converges. While an add-on is past_due skip the prune unless another type
-    // actually decreased, because the past-due column was intentionally kept.
-    if (pastDueTypes.size === 0 || decreased) {
-      await this._subscriptionService.pruneToPlanLimits(org.id);
-    }
+    // Prune on every pass instead of inferring a decrease from the pre-update
+    // snapshot: pruning is idempotent and re-reads the stored extras, so a retry
+    // after the quantity write commits and pruning fails still converges. This
+    // also runs while an add-on is past_due: its column was preserved in the
+    // update above, so pruning leaves its paid capacity in place while still
+    // converging other changes and re-enabling seats after an increase.
+    await this._subscriptionService.pruneToPlanLimits(org.id);
     return { ok: true };
   }
 
@@ -2432,7 +2424,7 @@ export class PaymentsService {
           await this._notifyPaymentFailed(
             providerId,
             event.customerRef,
-            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+            "We couldn't process your latest add-on payment. Your paid add-on capacity stays active while the payment is retried, so please update your billing details.",
             context,
             'notify.payment_failed.addon',
           );

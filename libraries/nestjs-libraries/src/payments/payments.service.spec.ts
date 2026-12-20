@@ -1337,7 +1337,7 @@ describe('applyEvent — subscription transitions', () => {
     );
   });
 
-  it('addons.changed keeps the extra capacity and skips pruning while an add-on is past_due', async () => {
+  it('addons.changed keeps the extra capacity while still pruning when an add-on is past_due', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({
       extraChannels: addonPackSize('channels'),
@@ -1348,7 +1348,7 @@ describe('applyEvent — subscription transitions', () => {
 
     const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
     expect(payload).not.toHaveProperty(ADDONS.channels.column);
-    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
   it('addons.changed prunes when a past_due add-on is finally cancelled', async () => {
@@ -1396,6 +1396,51 @@ describe('applyEvent — subscription transitions', () => {
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(2);
     expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(2);
     expect(subscriptionService.pruneToPlanLimits).toHaveBeenLastCalledWith('org-1');
+  });
+
+  it('still prunes on redelivery after lowering an active add-on while another is past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: 2 * addonPackSize('channels'),
+      extraTeamMembers: addonPackSize('team_seats'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({ channels: 1 });
+    capability.listPastDueAddonTypes.mockResolvedValue(['team_seats']);
+    subscriptionService.pruneToPlanLimits.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).rejects.toThrow('db down');
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ [ADDONS.channels.column]: addonPackSize('channels') }),
+    );
+    const firstPayload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(firstPayload).not.toHaveProperty(ADDONS.team_seats.column);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(1);
+
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenLastCalledWith('org-1');
+  });
+
+  it('prunes after raising team seats while another add-on is past_due', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.listAddonQuantities.mockResolvedValue({ team_seats: 2 });
+    capability.listPastDueAddonTypes.mockResolvedValue(['channels']);
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({
+        [ADDONS.team_seats.column]: 2 * addonPackSize('team_seats'),
+      }),
+    );
+    const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
+    expect(payload).not.toHaveProperty(ADDONS.channels.column);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 });
 
@@ -2985,7 +3030,12 @@ describe('dunning grace (F5)', () => {
         orgId: 'org-1',
         category: 'budget',
         link: 'https://app/billing',
-        message: expect.stringContaining('that add-on is off until the payment goes through'),
+        message: expect.stringContaining('paid add-on capacity stays active while the payment is retried'),
+      }),
+    );
+    expect(addon.notificationService.notify).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('add-on is off'),
       }),
     );
 
@@ -4004,7 +4054,7 @@ describe('add-on purchases', () => {
     expect(capability.upsertAddon).toHaveBeenCalledWith('cus_1', expect.objectContaining({ type: 'channels' }), 2);
     const payload = subscriptionService.updateAddonQuantities.mock.calls[0]?.[1] ?? {};
     expect(payload).not.toHaveProperty(ADDONS.channels.column);
-    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
   it('propagates an inactive add-on creation failure and writes no capacity through', async () => {
