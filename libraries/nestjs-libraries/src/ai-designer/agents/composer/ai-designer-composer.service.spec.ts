@@ -8137,4 +8137,95 @@ describe('AiDesignerComposerService subject knockouts', () => {
       'https://example.com/b.png'
     );
   });
+
+  it('buys one cut-out for compose, recompose, and rebuild in the same session', async () => {
+    const { service, imageBgRemove, fileService } = makeComposeService();
+    const plan = makePlan();
+    plan.slots = plan.slots.map((s) =>
+      s.id === 'img' ? { ...s, mask: 'subject-knockout' } : s
+    );
+    const recomposePlan = service.planForRecompose(
+      plan,
+      'poster-left',
+      SQUARE,
+      makeCopy()
+    );
+    expect(recomposePlan).not.toBeNull();
+
+    const dispatch = async (dispatchPlan: DesignPlan) => {
+      const response = await (service as any)._handler({
+        raw_input: JSON.stringify({
+          type: 'compose-request',
+          plan: dispatchPlan,
+          copy: makeCopy(),
+          assets: makeAssets(),
+          outputs: [SQUARE],
+          orgId: 'o1',
+          userId: 'u1',
+        }),
+        metadata: { orgId: 'o1', sessionId: 'session-1' },
+      });
+      return JSON.parse(response.content).doc;
+    };
+
+    const docs = [
+      await dispatch(plan),
+      await dispatch(recomposePlan!),
+      await dispatch(plan),
+    ];
+
+    expect(imageBgRemove).toHaveBeenCalledTimes(1);
+    expect(imageBgRemove).toHaveBeenCalledWith(
+      'o1',
+      'https://example.com/i.png'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
+    expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {
+      url: 'https://provider.test/cut.png',
+      name: 'subject-knockout',
+      aiDesigner: 'asset',
+      aiDesignerSessionId: 'session-1',
+    });
+    for (const doc of docs) {
+      const img = doc.outputs[0].children.find(
+        (el: any) => el.type === 'image' && el.originId === 'img'
+      );
+      expect(img).toMatchObject({
+        src: '/uploads/cut.png',
+        fileId: 'cut-file',
+        fitMode: 'contain',
+        // KAN-2803: the cut-out is the filter source, with its file id.
+        originalSrc: '/uploads/cut.png',
+        originalFileId: 'cut-file',
+      });
+    }
+  });
+
+  it('does not share a remembered cut-out with another session', async () => {
+    const { service, imageBgRemove, fileService } = makeComposeService();
+    const plan = makePlan();
+    plan.slots = plan.slots.map((s) =>
+      s.id === 'img' ? { ...s, mask: 'subject-knockout' } : s
+    );
+    const dispatch = async (sessionId: string) => {
+      await (service as any)._handler({
+        raw_input: JSON.stringify({
+          type: 'compose-request',
+          plan,
+          copy: makeCopy(),
+          assets: makeAssets(),
+          outputs: [SQUARE],
+          orgId: 'o1',
+          userId: 'u1',
+        }),
+        metadata: { orgId: 'o1', sessionId },
+      });
+    };
+
+    await dispatch('session-1');
+    await dispatch('session-2');
+
+    expect(imageBgRemove).toHaveBeenCalledTimes(2);
+    expect(fileService.importFromUrl).toHaveBeenCalledTimes(2);
+  });
 });
