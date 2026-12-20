@@ -227,6 +227,30 @@ describe('OrgImportService._mapRow File provenance', () => {
     expect(row).toMatchObject({ id: 'file-destination' });
     expect(row.storageProviderId).toBeNull();
   });
+
+  it('clears a retained original TIFF path because the archive does not carry those bytes', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://source.example.com/scan.png',
+        metadata: {
+          mimeType: 'image/png',
+          width: 640,
+          originalTiffPath: 'https://source.example.com/scan.tif',
+        },
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row.metadata).toEqual({ mimeType: 'image/png', width: 640 });
+    expect(row.metadata).not.toHaveProperty('originalTiffPath');
+  });
 });
 
 describe('OrgImportService._mapRow notification targeting', () => {

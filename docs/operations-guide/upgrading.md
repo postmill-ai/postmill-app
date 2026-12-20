@@ -359,6 +359,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
+  - `20261220000030_file_storage_identity_keys_v5_idx` builds the concurrent partial index
+    `File_storageIdentityKeys_v5_current_idx` over rows whose `storageIdentityKeys` lack the v5
+    marker after retained legacy-TIFF paths (`metadata.originalTiffPath`) joined the identity
+    shape; `20261220000031_drop_file_storage_identity_keys_v4_idx` drops the superseded v4
+    `File_storageIdentityKeys_v4_current_idx` index. Boot reconciliation rewrites v2/v3/v4 rows to
+    the v5 format including the retained-TIFF identity.
   - `20261220000026_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
     `RedeemedLifetimeCode` from existing `UsedCodes` receipts, and adds triggers that detach
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
@@ -397,7 +403,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     until the unique index is rebuilt.
   - `20261218234500_drop_unused_file_storage_identity_keys_empty_idx` drops the superseded
     empty-array partial index `File_storageIdentityKeys_empty_idx` concurrently; lookups use the
-    v4 marker predicate instead, so the index had no reader but was maintained on every `File`
+    current marker predicate instead, so the index had no reader but was maintained on every `File`
     write.
   - `20261219100000_file_ready_notice_pending_idx` builds the concurrent partial index
     `File_readyNoticePending_createdAt_idx` on `File(createdAt)` for rows whose
@@ -410,7 +416,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261220000000_payment_refund_decision` creates `PaymentRefundDecision` (unique per
     `(provider, chargeId)`, indexed by `organizationId`) to record the operator's
     cancel-or-keep decision for each refunded charge.
-  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus four concurrent
+  - Sixteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus five concurrent
     `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -429,14 +435,18 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261218100000_file_storage_identity_keys_v4_idx`
     (`File_storageIdentityKeys_v4_current_idx`),
     `20261219100000_file_ready_notice_pending_idx`
-    (`File_readyNoticePending_createdAt_idx`). The concurrent drops are
+    (`File_readyNoticePending_createdAt_idx`),
+    `20261220000030_file_storage_identity_keys_v5_idx`
+    (`File_storageIdentityKeys_v5_current_idx`). The concurrent drops are
     `20261218100100_drop_file_storage_identity_keys_legacy_idx`
     (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
     (`File_storageIdentityKeys_v3_current_idx`),
     `20261218234000_email_log_provider_message_idx_drop`
-    (`EmailLog_provider_providerMessageId_idx`), and
+    (`EmailLog_provider_providerMessageId_idx`),
     `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`
-    (`File_storageIdentityKeys_empty_idx`).
+    (`File_storageIdentityKeys_empty_idx`), and
+    `20261220000031_drop_file_storage_identity_keys_v4_idx`
+    (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -581,11 +591,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   uploads stored before the upload MIME map learned `.tif` are `document` rows, and legacy inline
   Designer TIFF assets are `image` rows containing TIFF bytes; the `BackfillService` converts
   single-page files to PNG so browsers and pickers can display them and updates the rows to the new
-  PNG paths. The original TIFF objects stay in storage, so multi-page scans, layered files and CMYK
-  masters remain recoverable from the uploads volume or bucket. Multi-page document-row TIFFs are
-  left untouched as documents rather than flattened to a first-page image, and TIFFs larger than
-  the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`, default 50 MB) are skipped before reading and
-  left unchanged. No manual step or environment variable is required.
+  PNG paths and record the original TIFF path on the row so file deletion, trash purge and
+  organization erasure remove it too. The original TIFF objects stay in storage until then, so
+  multi-page scans, layered files and CMYK masters remain recoverable from the uploads volume or
+  bucket. Multi-page document-row TIFFs are left untouched as documents rather than flattened to a
+  first-page image, and TIFFs larger than the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`,
+  default 50 MB), undecodable TIFFs and multi-page document rows are marked as skipped so later
+  boots do not re-download them. No manual step or environment variable is required.
 - **Permission changes.**
   - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
     `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without

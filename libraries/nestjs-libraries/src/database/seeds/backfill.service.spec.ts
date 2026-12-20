@@ -1801,9 +1801,25 @@ describe('BackfillService — TIFF media rows', () => {
 
   const makeFileDelegate = (data: Row[]) => {
     const findMany = vi.fn(async (args: any) => {
+      const excludesSkipped =
+        Array.isArray(args.where.OR) &&
+        args.where.OR.some(
+          (clause: any) =>
+            clause?.metadata?.path?.[0] === 'tiffBackfillSkipped',
+        );
       let matching = data
         .filter((row) => row.type === args.where.type)
         .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .filter(
+          (row) =>
+            !excludesSkipped ||
+            !(
+              row.metadata &&
+              typeof row.metadata === 'object' &&
+              (row.metadata as Record<string, unknown>).tiffBackfillSkipped ===
+                true
+            ),
+        )
         .sort((a, b) => a.id.localeCompare(b.id));
       if (args.where.id?.gt) {
         matching = matching.filter((row) => row.id > args.where.id.gt);
@@ -1933,6 +1949,7 @@ describe('BackfillService — TIFF media rows', () => {
         mimeType: 'image/png',
         width: 37,
         height: 21,
+        originalTiffPath: '/uploads/scan.tif',
       },
       organizationId: 'org-1',
       folderId: null,
@@ -1940,6 +1957,9 @@ describe('BackfillService — TIFF media rows', () => {
       fileSize: written[0].buffer.length,
       storageIdentityKeys: expect.any(Array),
     });
+    expect(data[0].storageIdentityKeys).toEqual(
+      expect.arrayContaining(['path:/uploads/scan.tif']),
+    );
     // The original TIFF object is kept so the customer's bytes stay recoverable.
     expect(removed).toEqual([]);
     expect(objects.has('/uploads/scan.tif')).toBe(true);
@@ -1947,7 +1967,7 @@ describe('BackfillService — TIFF media rows', () => {
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
   });
 
-  it('leaves a multi-page TIFF untouched as a document', async () => {
+  it('leaves a multi-page TIFF untouched as a document and does not re-read it on the next run', async () => {
     const objects = new Map([['/uploads/scan.tif', MULTI_PAGE_TIFF]]);
     const { storage, written, removed, adapter } = makeStorage(objects);
     const { tx, data } = makeFileTx([
@@ -1964,10 +1984,19 @@ describe('BackfillService — TIFF media rows', () => {
     expect(adapter.readFileStream).toHaveBeenCalledWith('/uploads/scan.tif');
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    // The deterministic skip is stamped so the next boot excludes the row.
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[0].type).toBe('document');
     expect(data[0].path).toBe('/uploads/scan.tif');
     expect(objects.get('/uploads/scan.tif')).toBe(MULTI_PAGE_TIFF);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].path).toBe('/uploads/scan.tif');
   });
 
   it('skips a file above the size cap before reading it', async () => {
@@ -1990,7 +2019,8 @@ describe('BackfillService — TIFF media rows', () => {
     expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[0].type).toBe('document');
     expect(objects.has('/uploads/huge.tif')).toBe(true);
   });
@@ -2038,8 +2068,13 @@ describe('BackfillService — TIFF media rows', () => {
     );
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
     expect(data.map((row) => row.type)).toEqual(['document', 'document']);
+    expect(data[0].metadata).toMatchObject({
+      fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+      tiffBackfillSkipped: true,
+    });
+    expect(data[1].metadata).toMatchObject({ tiffBackfillSkipped: true });
     expect(oversized.get('/uploads/meta-huge.tif')).toBe(tiff);
     expect(oversized.get('/uploads/stream-huge.tif')).toBe(tiff);
   });
@@ -2129,7 +2164,9 @@ describe('BackfillService — TIFF media rows', () => {
     await runStep(tx, storage);
 
     expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+    expect(data[0].metadata).toEqual({ tiffBackfillSkipped: true });
     expect(data[1].metadata?.mimeType).toBe('image/png');
+    expect(data[1].metadata?.originalTiffPath).toBe('/uploads/good.tif');
     expect(written).toHaveLength(1);
     expect(removed).toEqual([]);
     expect(objects.has('/uploads/good.tif')).toBe(true);
@@ -2426,9 +2463,25 @@ describe('BackfillService — inline TIFF design assets', () => {
 
   const makeFileDelegate = (data: Row[]) => ({
     findMany: vi.fn(async (args: any) => {
+      const excludesSkipped =
+        Array.isArray(args.where.OR) &&
+        args.where.OR.some(
+          (clause: any) =>
+            clause?.metadata?.path?.[0] === 'tiffBackfillSkipped',
+        );
       let matching = data
         .filter((row) => row.type === args.where.type)
         .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .filter(
+          (row) =>
+            !excludesSkipped ||
+            !(
+              row.metadata &&
+              typeof row.metadata === 'object' &&
+              (row.metadata as Record<string, unknown>).tiffBackfillSkipped ===
+                true
+            ),
+        )
         .sort((a, b) => a.id.localeCompare(b.id));
       if (args.where.id?.gt) {
         matching = matching.filter((row) => row.id > args.where.id.gt);
@@ -2618,9 +2671,19 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(written).toHaveLength(0);
     expect(removed).toHaveLength(0);
-    expect(data[0]).toMatchObject({ id: 'file-1', path: oldPath });
+    expect(data[0]).toMatchObject({
+      id: 'file-1',
+      path: oldPath,
+      metadata: { tiffBackfillSkipped: true },
+    });
     expect(docData.design[0].doc).toEqual(designDoc(oldPath));
     expect(objects.has(oldPath)).toBe(true);
+
+    await runStep(db, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(data[0].path).toBe(oldPath);
   });
 
   it('converts a stored inline TIFF to PNG and repoints design references', async () => {
@@ -2668,8 +2731,12 @@ describe('BackfillService — inline TIFF design assets', () => {
           .createHash('sha256')
           .update(written[0].buffer)
           .digest('hex'),
+        originalTiffPath: oldPath,
       },
     });
+    expect(data[0].storageIdentityKeys).toEqual(
+      expect.arrayContaining([`path:${oldPath}`]),
+    );
     for (const doc of [
       ...docData.design,
       ...docData.designVersion,
@@ -2822,7 +2889,11 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(data[0]).toMatchObject({
       type: 'image',
       path: oldPath,
-      metadata: { source: 'designer-inline', mime: 'image/tiff' },
+      metadata: {
+        source: 'designer-inline',
+        mime: 'image/tiff',
+        tiffBackfillSkipped: true,
+      },
     });
     expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-bad'));
     expect(objects.has(oldPath)).toBe(true);
@@ -3868,11 +3939,11 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'legacy-poster-row',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: {
         storageIdentityKeys: expect.arrayContaining([
-          'storage-identity:v4',
+          'storage-identity:v5',
           'path:https://app.example.com/uploads/org-1/video.mp4',
           'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
           'key:org-1:2026/01/15/poster.jpg',
@@ -3904,7 +3975,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
         },
         orderBy: { id: 'asc' },
       }),
@@ -3913,12 +3984,45 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
       expect.objectContaining({
         data: {
           storageIdentityKeys: expect.arrayContaining([
-            'storage-identity:v4',
+            'storage-identity:v5',
             'path:https://app.example.com/uploads/org-1/empty.png',
           ]),
         },
       }),
     );
+  });
+
+  it('reconciles a v4-marked converted TIFF row with the v5 marker and original-TIFF identity', async () => {
+    const pngPath = 'https://app.example.com/uploads/org-1/scan.png';
+    const tiffPath = 'https://app.example.com/uploads/org-1/scan.tif';
+    const queryRaw = vi.fn().mockResolvedValueOnce([
+      {
+        id: 'converted-tiff-row',
+        organizationId: 'org-1',
+        path: pngPath,
+        thumbnail: null,
+        metadata: { originalTiffPath: tiffPath },
+        storageProviderId: null,
+      },
+    ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const db = { file, $queryRaw: queryRaw };
+
+    await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'converted-tiff-row',
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
+      },
+      data: {
+        storageIdentityKeys: expect.arrayContaining([
+          'storage-identity:v5',
+          `path:${pngPath}`,
+          `path:${tiffPath}`,
+        ]),
+      },
+    });
   });
 });
 
@@ -3953,7 +4057,7 @@ describe('BackfillService — periodic storage identity reconciliation (KAN-2716
     expect(data).not.toContain('unresolved');
     expect(data).toEqual(
       expect.arrayContaining([
-        'storage-identity:v4',
+        'storage-identity:v5',
         'path:https://pub-x.r2.dev/abc.png',
       ]),
     );
@@ -3992,7 +4096,7 @@ describe('BackfillService — storage identity reconciliation metadata failures 
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'row-1',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v5' } },
       },
       data: { storageIdentityKeys: ['unresolved'] },
     });
