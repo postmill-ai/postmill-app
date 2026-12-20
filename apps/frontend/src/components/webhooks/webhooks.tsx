@@ -17,6 +17,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { useIntegrationsList } from '@postmill-ai/frontend/components/shared/use-integrations-list';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
@@ -71,11 +72,7 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   const integrations = useWatch({ control: form.control, name: 'integrations' });
   const url = useWatch({ control: form.control, name: 'url' });
 
-  const integrationList = useCallback(async () => (await fetch('/integrations/list')).json(), [fetch]);
-  const { data: dataList, isLoading } = useSWR('integrations', integrationList, {
-    revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
-    revalidateOnMount: true, refreshWhenHidden: false, refreshWhenOffline: false,
-  });
+  const { data: dataList, isLoading, error: integrationsError } = useIntegrationsList();
 
   const changeIntegration = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     const findValue = options.find((o) => o.value === e.target.value)!;
@@ -170,7 +167,13 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
             {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
           </Select>
 
-          {allIntegrations.value === 'specific' && dataList && !isLoading && (
+          {allIntegrations.value === 'specific' && integrationsError && (
+            <div role="alert" className="text-dangerText text-[13px] mb-[12px]">
+              {integrationsError.message || t('failed_loading_integrations', 'Failed to load integrations')}
+            </div>
+          )}
+
+          {allIntegrations.value === 'specific' && dataList && !isLoading && !integrationsError && (
             <PickPlatforms
               integrations={dataList.integrations}
               selectedIntegrations={integrations as any[]}
