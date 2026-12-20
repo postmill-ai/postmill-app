@@ -7598,7 +7598,7 @@
   "delete_folder_unfile_contents": "删除文件夹并将其内容移回“无文件夹”？",
   "delete_folder_unfile_contents_all_files": "删除文件夹并将内容移至“所有文件”？",
   "delete_post_group_scope": "此帖子已排期到多个频道 — 删除后将从所有频道移除。确定吗？",
-  "delete_role_confirm": "确定要删除此角色吗？分配给该角色的成员需要重新分配角色。",
+  "delete_role_confirm": "确定要删除此角色吗？只能删除未分配给任何成员的角色。",
   "delete_session": "删除会话",
   "delete_session_confirm": "删除此会话？",
   "delete_share": "删除分享",
