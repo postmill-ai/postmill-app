@@ -68,6 +68,10 @@ import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.serv
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 import { AnalyticsData } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  postAnalyticsFailureKey,
+  postAnalyticsFailureTtlSeconds,
+} from '@postmill-ai/nestjs-libraries/analytics/post-analytics.cache';
 import { normalizeMetric, pickPostCounters, POST_COUNTER_METRICS } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -96,6 +100,10 @@ type PostWithConditionals = Post & {
   integration?: Integration;
   childrenPost: Post[];
 };
+
+// Calendar enrichment asks for the latest counters, so it uses a fixed window
+// (matching the default post-detail window) rather than Date.now().
+const CALENDAR_ANALYTICS_DAYS = 30;
 
 // Post-creation idempotency: one composer submit that is retried after an
 // ambiguous 502/504 must not mint a second group (or publish twice). The
@@ -379,15 +387,43 @@ export class PostsService {
     }
 
     const getIntegration = post.integration!;
+    const cacheKey = `integration:${orgId}:${post.id}:${date}`;
+    const failureKey = postAnalyticsFailureKey(orgId, post.id, date);
+    const markFailed = async () => {
+      try {
+        await ioRedis.set(
+          failureKey,
+          '1',
+          'EX',
+          postAnalyticsFailureTtlSeconds()
+        );
+      } catch {
+        // Best-effort backoff marker; a Redis outage must not break the read.
+      }
+    };
+
+    if (!forceRefresh && (await ioRedis.get(failureKey))) {
+      return [];
+    }
 
     if (
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._runWithChannelEgress(getIntegration, () =>
-        this._refreshIntegrationService.refresh(getIntegration)
-      );
+      let data: any;
+      try {
+        data = await this._runWithChannelEgress(getIntegration, () =>
+          this._refreshIntegrationService.refresh(getIntegration)
+        );
+      } catch (e) {
+        Logger.warn(
+          `checkPostAnalytics refresh error: ${(e as Error)?.message}`
+        );
+        await markFailed();
+        return [];
+      }
       if (!data) {
+        await markFailed();
         return [];
       }
 
@@ -401,14 +437,20 @@ export class PostsService {
         }
       } else {
         await this._integrationService.disconnectChannel(orgId, getIntegration);
+        await markFailed();
         return [];
       }
     }
 
-    const getIntegrationData = await ioRedis.get(
-      `integration:${orgId}:${post.id}:${date}`
-    );
+    const getIntegrationData = await ioRedis.get(cacheKey);
     if (getIntegrationData) {
+      if (forceRefresh) {
+        try {
+          await ioRedis.del(failureKey);
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
       return JSON.parse(getIntegrationData);
     }
 
@@ -434,16 +476,22 @@ export class PostsService {
           )
       );
       await ioRedis.set(
-        `integration:${orgId}:${post.id}:${date}`,
+        cacheKey,
         JSON.stringify(loadAnalytics),
         'EX',
         !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
           ? 1
           : 3600
       );
+      try {
+        await ioRedis.del(failureKey);
+      } catch {
+        // Best-effort cleanup.
+      }
       return loadAnalytics;
     } catch (e) {
       Logger.warn(`checkPostAnalytics error: ${(e as Error)?.message}`);
+      await markFailed();
       if (e instanceof RefreshTokenError) {
         return this.checkPostAnalytics(orgId, postId, date, true);
       }
@@ -522,7 +570,11 @@ export class PostsService {
       await Promise.allSettled(
         batch.map(async (post) => {
           try {
-            const result = await this.checkPostAnalytics(orgId, post.id, Date.now());
+            const result = await this.checkPostAnalytics(
+              orgId,
+              post.id,
+              CALENDAR_ANALYTICS_DAYS
+            );
             if (!Array.isArray(result)) return;
 
             // Mirror the snapshot pipeline (analytics.activity): normalize each
