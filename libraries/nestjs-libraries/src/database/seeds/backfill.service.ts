@@ -1566,7 +1566,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: nextMetadata as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.JsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,
@@ -1963,7 +1963,7 @@ export class BackfillService {
         {
           path: pngPath,
           thumbnail: row.thumbnail ?? null,
-          metadata: nextMetadata as Prisma.InputJsonValue,
+          metadata: nextMetadata as Prisma.JsonValue,
           storageProviderId: row.storageProviderId,
         },
         storage,

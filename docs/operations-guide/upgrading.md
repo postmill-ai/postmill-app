@@ -359,10 +359,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
-  - `20261220000028_file_storage_identity_keys_v5_idx` builds the concurrent partial index
+  - `20261220000030_file_storage_identity_keys_v5_idx` builds the concurrent partial index
     `File_storageIdentityKeys_v5_current_idx` over rows whose `storageIdentityKeys` lack the v5
     marker after retained legacy-TIFF paths (`metadata.originalTiffPath`) joined the identity
-    shape; `20261220000029_drop_file_storage_identity_keys_v4_idx` drops the superseded v4
+    shape; `20261220000031_drop_file_storage_identity_keys_v4_idx` drops the superseded v4
     `File_storageIdentityKeys_v4_current_idx` index. Boot reconciliation rewrites v2/v3/v4 rows to
     the v5 format including the retained-TIFF identity.
   - `20261220000026_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
@@ -436,7 +436,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     (`File_storageIdentityKeys_v4_current_idx`),
     `20261219100000_file_ready_notice_pending_idx`
     (`File_readyNoticePending_createdAt_idx`),
-    `20261220000028_file_storage_identity_keys_v5_idx`
+    `20261220000030_file_storage_identity_keys_v5_idx`
     (`File_storageIdentityKeys_v5_current_idx`). The concurrent drops are
     `20261218100100_drop_file_storage_identity_keys_legacy_idx`
     (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
@@ -445,7 +445,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     (`EmailLog_provider_providerMessageId_idx`),
     `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`
     (`File_storageIdentityKeys_empty_idx`), and
-    `20261220000029_drop_file_storage_identity_keys_v4_idx`
+    `20261220000031_drop_file_storage_identity_keys_v4_idx`
     (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
