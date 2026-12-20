@@ -36,6 +36,20 @@ const isS3FamilyConfig = (type: StorageProviderType) =>
   type !== StorageProviderType.CLOUDFLARE_R2 &&
   type !== StorageProviderType.MEDIALOCKER;
 
+export interface StorageProvenanceResolver {
+  (organizationId: string, path: string): string | null | undefined;
+  /**
+   * True when `path` still starts with one of `providerId`'s own persisted
+   * prefixes. Used to leave a row alone when a nested/longer prefix resolves it
+   * to a different owner but the current provider could also have written it.
+   */
+  matchesProvider(
+    organizationId: string,
+    path: string,
+    providerId: string | null,
+  ): boolean;
+}
+
 /**
  * Build a `(organizationId, path) => providerId | null | undefined` resolver for
  * the legacy storage-provenance backfill (KAN-1171).
@@ -50,7 +64,7 @@ export function createStorageProvenanceResolver(
   configs: StorageProvenanceConfig[],
   platform: StorageProvenancePlatform,
   frontendUrl: string,
-): (organizationId: string, path: string) => string | null | undefined {
+): StorageProvenanceResolver {
   const frontend = trimSlash(frontendUrl);
   // Local adapter paths are `${FRONTEND_URL}/uploads/...`; bare `/uploads/...`
   // is the same adapter when FRONTEND_URL is unset (self-host).
@@ -137,12 +151,23 @@ export function createStorageProvenanceResolver(
     byOrg.set(organizationId, bindings);
   }
 
-  return (organizationId, path) => {
+  const resolve = ((organizationId: string, path: string) => {
     if (!path) return undefined;
     const bindings = byOrg.get(organizationId) ?? platformBindings;
     for (const binding of bindings) {
       if (path.startsWith(binding.prefix)) return binding.providerId;
     }
     return undefined;
+  }) as StorageProvenanceResolver;
+
+  resolve.matchesProvider = (organizationId, path, providerId) => {
+    if (!path) return false;
+    const bindings = byOrg.get(organizationId) ?? platformBindings;
+    return bindings.some(
+      (binding) =>
+        binding.providerId === providerId && path.startsWith(binding.prefix),
+    );
   };
+
+  return resolve;
 }

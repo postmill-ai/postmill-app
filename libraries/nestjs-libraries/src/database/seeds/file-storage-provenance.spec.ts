@@ -335,4 +335,30 @@ describe('createStorageProvenanceResolver — custom-endpoint S3 path-style fixt
       ),
     ).toBeUndefined();
   });
+
+  it('reports when a path also matches the current provider prefix despite a longer nested prefix', () => {
+    const nested = {
+      ...r2,
+      id: 'nested-1',
+      publicUrl: 'https://cdn.r2.example.com/nested',
+    };
+    const resolve = createStorageProvenanceResolver(
+      [r2, nested],
+      { provider: 'local' },
+      frontend,
+    );
+    const path = 'https://cdn.r2.example.com/nested/key.png';
+
+    expect(resolve('org-1', path)).toBe('nested-1');
+    expect(resolve.matchesProvider('org-1', path, 'r2-1')).toBe(true);
+    expect(resolve.matchesProvider('org-1', path, 'nested-1')).toBe(true);
+    expect(resolve.matchesProvider('org-1', path, null)).toBe(false);
+    expect(
+      resolve.matchesProvider(
+        'org-1',
+        'https://app.example.com/uploads/org-1/key.png',
+        null,
+      ),
+    ).toBe(true);
+  });
 });

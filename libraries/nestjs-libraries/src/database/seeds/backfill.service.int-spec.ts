@@ -1,4 +1,5 @@
 import { describe, expect, inject, it } from 'vitest';
+import { StorageProviderType } from '@prisma/client';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
@@ -228,5 +229,90 @@ describe('BackfillService — Pinterest pin click rate percent (integration)', (
     });
     expect(cutoffRow.appliedAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
     expect(cutoffRow.appliedAt.getTime()).toBeLessThanOrEqual(after.getTime());
+  });
+});
+
+const PROVENANCE_REPAIR_KEY = 'backfill:file storage provenance repair';
+const PROVENANCE_OLD_KEY = 'backfill:file storage provenance';
+
+describe('BackfillService — file storage provenance full repair (KAN-2823)', () => {
+  it('corrects a wrong non-NULL BYO provenance row once and does not run again', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const ledger = new MigrationLedgerRepository(
+      new PrismaRepository<'migrationLedger'>(prisma as unknown as PrismaService),
+    );
+    const service = new BackfillService(
+      prisma as unknown as PrismaService,
+      ledger,
+    );
+    const originalFrontend = process.env.FRONTEND_URL;
+    const originalStorageProvider = process.env.STORAGE_PROVIDER;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    delete process.env.STORAGE_PROVIDER;
+
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [PROVENANCE_REPAIR_KEY, PROVENANCE_OLD_KEY] } },
+    });
+    const org = await prisma.organization.create({
+      data: { name: 'KAN-2823 provenance repair' },
+    });
+    try {
+      const byo = await prisma.storageProviderConfig.create({
+        data: {
+          organizationId: org.id,
+          type: StorageProviderType.CLOUDFLARE_R2,
+          name: 'BYO',
+          publicUrl: 'https://cdn.r2.example.com',
+          bucket: 'byo-bucket',
+          region: 'auto',
+        },
+      });
+      const wrong = await prisma.file.create({
+        data: {
+          organizationId: org.id,
+          name: 'video.mp4',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: byo.id,
+          type: 'video',
+        },
+      });
+
+      await service.backfill();
+
+      expect(
+        await prisma.migrationLedger.findUnique({
+          where: { key: PROVENANCE_REPAIR_KEY },
+        }),
+      ).not.toBeNull();
+      expect(
+        (
+          await prisma.file.findUniqueOrThrow({ where: { id: wrong.id } })
+        ).storageProviderId,
+      ).toBeNull();
+
+      // The one-time pass is ledger-gated: a row still stamped with the BYO id
+      // is not rewritten on a later boot.
+      await prisma.file.update({
+        where: { id: wrong.id },
+        data: { storageProviderId: byo.id },
+      });
+      await service.backfill();
+
+      expect(
+        (
+          await prisma.file.findUniqueOrThrow({ where: { id: wrong.id } })
+        ).storageProviderId,
+      ).toBe(byo.id);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org.id } });
+      await prisma.migrationLedger.deleteMany({
+        where: { key: { in: [PROVENANCE_REPAIR_KEY, PROVENANCE_OLD_KEY] } },
+      });
+      if (originalFrontend === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontend;
+      if (originalStorageProvider === undefined) delete process.env.STORAGE_PROVIDER;
+      else process.env.STORAGE_PROVIDER = originalStorageProvider;
+      await prisma.$disconnect();
+    }
   });
 });

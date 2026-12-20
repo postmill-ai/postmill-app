@@ -401,13 +401,25 @@ export class BackfillService {
       'agent design preview visibility',
       () => this.backfillAgentDesignPreviews(),
     );
+    // KAN-1171/KAN-2823: one-time full repair for rows whose provenance was
+    // already populated (by the folder-derived migration or an old backend) but
+    // disagrees with the stored path. The original KAN-1171 ledger marker may
+    // already be applied on existing deployments, so this uses its own key.
+    // Runs outside a single interactive transaction and compares-and-sets each
+    // row; only organizations with a non-LOCAL storage config can own one.
+    await this._runOneTimeStepOutsideTransaction(
+      'file storage provenance repair',
+      () => this.repairFileStorageProvenance(),
+    );
     // KAN-1171/KAN-2743: reconcile NULL provenance rows from the stored path.
     // Old backends during a rolling deploy (and v1.x replicas after the old
     // one-time ledger marker) write `storageProviderId = NULL` even when the
     // bytes live in an org's BYO bucket, so this must run every boot instead of
-    // being ledger-gated. Runs outside a single interactive transaction: it
-    // pages the NULL rows in idempotent batches, which would exceed Prisma's 5s
-    // transaction timeout on a real deployment. Partial progress is safe to keep.
+    // being ledger-gated. Limited to organizations that own a non-LOCAL storage
+    // config so platform-only deployments never scan File on boot. Runs outside
+    // a single interactive transaction: it pages the NULL rows in idempotent
+    // batches, which would exceed Prisma's 5s transaction timeout on a real
+    // deployment. Partial progress is safe to keep.
     await this._runReconciliationStepOutsideTransaction(
       'file storage provenance',
       () => this.backfillFileStorageProvenance(),
@@ -2685,25 +2697,15 @@ export class BackfillService {
   }
 
   /**
-   * KAN-1171/KAN-2743: repair legacy/rolling-deploy `File.storageProviderId`
-   * from the file's stored path (rewritten by every move) against each storage
-   * config's public URL / bucket plus the platform prefixes.
-   *
-   * Only rows whose provenance is still NULL are selected (using the
-   * `File_storageProviderId_idx` index), and the scan runs on every boot.
-   * Rows written by a v1.x replica during a rolling deploy get NULL and are
-   * healed on the next boot; rows that already carry a provenance value are
-   * never rewritten (even when two configs share a public base URL and the
-   * resolver's tie-break picks the other one). Unmatched paths and paths that
-   * resolve to the platform base (NULL, matching the row's current provider)
-   * are left untouched. Idempotent. Includes trashed rows: `restore` puts them
-   * back into use and permanent delete removes their object, both through the
-   * provenance column.
+   * Load the non-LOCAL storage configs that can own BYO provenance and build
+   * the path resolver for them. Returns null when no organization owns a
+   * non-LOCAL config, so platform-only deployments skip the File scan entirely.
    */
-  private async backfillFileStorageProvenance(
-    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  private async _fileStorageProvenanceContext(
+    db: Pick<PrismaService, 'storageProviderConfig'>,
   ) {
     const configs = await db.storageProviderConfig.findMany({
+      where: { type: { not: StorageProviderType.LOCAL } },
       select: {
         id: true,
         organizationId: true,
@@ -2714,11 +2716,106 @@ export class BackfillService {
         endpoint: true,
       },
     });
+    // Filter here too: test doubles and older mocks may ignore the where clause.
+    const byoConfigs = configs.filter(
+      (config) => config.type !== StorageProviderType.LOCAL,
+    );
+    if (!byoConfigs.length) return null;
+    const organizationIds = [
+      ...new Set(byoConfigs.map((config) => config.organizationId)),
+    ];
     const resolve = createStorageProvenanceResolver(
-      configs,
+      byoConfigs,
       getPlatformStorageConfig(),
       process.env.FRONTEND_URL || '',
     );
+    return { organizationIds, resolve };
+  }
+
+  /**
+   * KAN-1171/KAN-2823: one-time full pass that corrects wrong folder-derived
+   * `File.storageProviderId` values (e.g. generated media written to platform
+   * storage while filed under a BYO mount). Rewrites a non-NULL value only when
+   * the stored path resolves to a different owner and does not also match the
+   * current provider's own prefix. Scoped to organizations with a non-LOCAL
+   * storage config; paged outside a transaction with a compare-and-set per row.
+   */
+  private async repairFileStorageProvenance(
+    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  ) {
+    const context = await this._fileStorageProvenanceContext(db);
+    if (!context) return;
+    const { organizationIds, resolve } = context;
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageProviderId: { not: null },
+          organizationId: { in: organizationIds },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        if (row.storageProviderId === null) continue;
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        if (
+          resolve.matchesProvider(
+            row.organizationId,
+            row.path,
+            row.storageProviderId,
+          )
+        ) {
+          continue;
+        }
+        // Compare-and-set on the provenance value we read: a row deleted or
+        // given new provenance since the page was read is skipped, and
+        // updateMany never throws P2025 when the row is gone.
+        await db.file.updateMany({
+          where: { id: row.id, storageProviderId: row.storageProviderId },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
+    }
+  }
+
+  /**
+   * KAN-1171/KAN-2743: repair legacy/rolling-deploy `File.storageProviderId`
+   * from the file's stored path (rewritten by every move) against each storage
+   * config's public URL / bucket plus the platform prefixes.
+   *
+   * Only rows whose provenance is still NULL are selected (using the
+   * `File_storageProviderId_idx` index), limited to organizations that own a
+   * non-LOCAL storage config, and the scan runs on every boot. Rows written by
+   * a v1.x replica during a rolling deploy get NULL and are healed on the next
+   * boot; rows that already carry a provenance value are never rewritten here.
+   * Unmatched paths, paths that resolve to the platform base (NULL, matching
+   * the row's current provider), and paths matching the current provider's own
+   * prefix are left untouched. Idempotent. Includes trashed rows: `restore`
+   * puts them back into use and permanent delete removes their object, both
+   * through the provenance column.
+   */
+  private async backfillFileStorageProvenance(
+    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  ) {
+    const context = await this._fileStorageProvenanceContext(db);
+    if (!context) return;
+    const { organizationIds, resolve } = context;
 
     const batchSize = 500;
     let cursor: string | undefined;
@@ -2726,6 +2823,7 @@ export class BackfillService {
       const rows = await db.file.findMany({
         where: {
           storageProviderId: null,
+          organizationId: { in: organizationIds },
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: {
@@ -2746,6 +2844,9 @@ export class BackfillService {
         if (row.storageProviderId !== null) continue;
         const resolved = resolve(row.organizationId, row.path);
         if (resolved === undefined || resolved === row.storageProviderId) continue;
+        if (resolve.matchesProvider(row.organizationId, row.path, null)) {
+          continue;
+        }
         // Compare-and-set on the provenance value we read: a row deleted or
         // given provenance since the page was read is skipped, and updateMany
         // never throws P2025 when the row is gone.

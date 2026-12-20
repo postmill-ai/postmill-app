@@ -3368,9 +3368,17 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
 
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
+    expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { type: { not: 'LOCAL' } },
+      }),
+    );
     expect(tx.file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { storageProviderId: null },
+        where: {
+          storageProviderId: null,
+          organizationId: { in: ['org-1'] },
+        },
         orderBy: { id: 'asc' },
       }),
     );
@@ -3417,6 +3425,7 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
     expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith({
+      where: { type: { not: 'LOCAL' } },
       select: expect.objectContaining({ endpoint: true }),
     });
     expect(tx.file.updateMany).toHaveBeenCalledWith({
@@ -3511,11 +3520,13 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
       },
     };
     const ledger = {
-      // Simulate a deployment where the old one-time marker is already applied.
+      // Simulate a deployment where the one-time markers are already applied.
       wasApplied: vi
         .fn()
         .mockImplementation(
-          async (key: string) => key === 'backfill:file storage provenance',
+          async (key: string) =>
+            key === 'backfill:file storage provenance' ||
+            key === 'backfill:file storage provenance repair',
         ),
       markApplied: vi.fn().mockResolvedValue(undefined),
     };
@@ -3532,7 +3543,10 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     const provenanceCall = prisma.file.findMany.mock.calls.find(
       (call) => call[0]?.select?.storageProviderId,
     );
-    expect(provenanceCall?.[0]?.where).toEqual({ storageProviderId: null });
+    expect(provenanceCall?.[0]?.where).toEqual({
+      storageProviderId: null,
+      organizationId: { in: ['org-1'] },
+    });
     expect(provenanceCall?.[0]?.where).not.toHaveProperty('deletedAt');
   });
 
@@ -3634,6 +3648,128 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     );
     expect(rows.find((row) => row.id === 'late')?.storageProviderId).toBe('r2-1');
     expect(rows.find((row) => row.id === 'ok')?.storageProviderId).toBeNull();
+  });
+
+  it('repairs wrong non-NULL provenance from the path and leaves ambiguous prefixes untouched', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+      },
+      {
+        // Nested under r2's public URL: the longest prefix resolves this path
+        // to a different owner, but it also matches r2's own prefix.
+        id: 'nested-1',
+        organizationId: 'org-1',
+        type: 'S3_COMPATIBLE',
+        publicUrl: 'https://cdn.r2.example.com/nested',
+        bucket: 'nested-bucket',
+        region: 'us-east-1',
+        endpoint: null,
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // Folder-derived BYO id, but its bytes live on platform storage.
+        {
+          id: 'wrong',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: 'r2-1',
+        },
+        // Already correct: path matches the current provider.
+        {
+          id: 'correct',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/correct.png',
+          storageProviderId: 'r2-1',
+        },
+        // Ambiguous: matches both r2's prefix and the nested config's prefix.
+        {
+          id: 'ambiguous',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/nested/maybe.png',
+          storageProviderId: 'r2-1',
+        },
+        // Unmatched path: keep the current value.
+        {
+          id: 'unmatched',
+          organizationId: 'org-1',
+          path: 'https://unknown.example.com/u.png',
+          storageProviderId: 'r2-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).repairFileStorageProvenance(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          storageProviderId: { not: null },
+          organizationId: { in: ['org-1'] },
+        },
+        orderBy: { id: 'asc' },
+      }),
+    );
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'wrong', storageProviderId: 'r2-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not scan File on boot for a platform-only deployment', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    const fileFindMany = vi.fn(async () => []);
+    const fileUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const prisma = {
+      ...tx,
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      storageProviderConfig: {
+        findMany: vi.fn(async (args: any) => {
+          // The secret re-encryption scan selects credentials; keep it empty
+          // so this stub only feeds the provenance context.
+          if (args?.select?.credentials) return [];
+          return [
+            {
+              id: 'local-1',
+              organizationId: 'org-1',
+              type: 'LOCAL',
+              publicUrl: null,
+              bucket: null,
+              region: null,
+              endpoint: null,
+            },
+          ];
+        }),
+      },
+      file: {
+        findMany: fileFindMany,
+        updateMany: fileUpdateMany,
+        update: vi.fn(),
+      },
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    const provenanceScans = fileFindMany.mock.calls.filter(
+      (call) => (call[0] as any)?.select?.storageProviderId,
+    );
+    expect(provenanceScans).toHaveLength(0);
+    expect(fileUpdateMany).not.toHaveBeenCalled();
   });
 });
 
