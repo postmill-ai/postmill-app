@@ -49,7 +49,8 @@ async function applyMigration(prisma: PrismaClient) {
       }
     }
   });
-  // The index migrations are single-statement CONCURRENTLY operations; they
+  // The unique constraint is attached outside the data-cleanup transaction;
+  // the index-drop migration is a single-statement CONCURRENTLY operation and
   // cannot run inside a transaction block.
   await prisma.$executeRawUnsafe(UNIQUE_INDEX_SQL);
   await prisma.$executeRawUnsafe(DROP_OLD_INDEX_SQL);

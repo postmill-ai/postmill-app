@@ -33,6 +33,20 @@ const Harness = () => {
       </button>
       <button
         type="button"
+        onClick={() => toaster.show('Failed to save your post', 'warning')}
+      >
+        show warning
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          toaster.show('Rate limit reached. Try again later.', 'warning')
+        }
+      >
+        show second warning
+      </button>
+      <button
+        type="button"
         onClick={() =>
           toaster.show(
             'Saved to Files: b.png',
@@ -110,6 +124,81 @@ describe('Toaster sticky notices', () => {
       vi.advanceTimersByTime(4200);
     });
     expect(screen.queryByText('Saved')).toBeNull();
+  });
+
+  it('shows a warning transient over a sticky notice and restores the sticky notice afterwards', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show sticky'));
+    fireEvent.click(screen.getByText('show warning'));
+
+    // The warning takes the single toast slot immediately instead of waiting
+    // for the sticky notice to be dismissed.
+    expect(screen.getByText('Failed to save your post')).toBeTruthy();
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+
+    // Once the warning auto-hides, the sticky notice and its action return.
+    expect(screen.queryByText('Failed to save your post')).toBeNull();
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+    expect(screen.getByText('Open in Files')).toBeTruthy();
+
+    // The restored sticky notice stays until dismissed.
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+  });
+
+  it('gives a newer warning over a sticky notice its full timeout before restoring the sticky notice', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show sticky'));
+    fireEvent.click(screen.getByText('show warning'));
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    fireEvent.click(screen.getByText('show second warning'));
+
+    expect(screen.getByText('Rate limit reached. Try again later.')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    // The first warning's timer must not restore the sticky notice early.
+    expect(screen.getByText('Rate limit reached. Try again later.')).toBeTruthy();
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+  });
+
+  it('keeps sticky notices queued in order when a warning interrupts them', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show sticky'));
+    fireEvent.click(screen.getByText('show warning'));
+    fireEvent.click(screen.getByText('show second sticky'));
+    expect(screen.getByText('Failed to save your post')).toBeTruthy();
+    expect(screen.queryByText('Saved to Files: b.png')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.getByText('Saved to Files: b.png')).toBeTruthy();
   });
 
   it('lets a transient toast finish before showing a sticky notice that arrives while it is visible', () => {

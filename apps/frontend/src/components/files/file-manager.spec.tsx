@@ -11,10 +11,10 @@ let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files', search: '' };
 const toasterShow = vi.hoisted(() => vi.fn());
-const uploaderProps = vi.hoisted(() => ({
+const uploaderPropsRef = vi.hoisted(() => ({
   current: null as any,
-  header: null as any,
-  empty: null as any,
+  open: vi.fn(),
+  mounts: 0,
 }));
 const translationCalls = vi.hoisted(
   () => [] as { key: string; fallback: string; vars?: Record<string, unknown> }[]
@@ -57,16 +57,26 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(false) }),
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here. Keep the
-// latest props for each mount so a test can emit completion from either the
-// page-header uploader or the empty-state "Upload your first file" uploader.
-vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: (props: any) => {
-    uploaderProps.current = props;
-    if (props.label) uploaderProps.empty = props;
-    else uploaderProps.header = props;
-    return <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>;
-  },
-}));
+// latest props for the page's single uploader and expose its imperative handle
+// so the empty-state action can drive it.
+vi.mock('@postmill-ai/frontend/components/files/file-uploader', async () => {
+  const React = await import('react');
+  return {
+    FileUploader: React.forwardRef(function FileUploaderMock(props: any, ref: any) {
+      React.useImperativeHandle(ref, () => ({ open: () => uploaderPropsRef.open() }));
+      React.useEffect(() => {
+        uploaderPropsRef.current = props;
+      });
+      React.useEffect(() => {
+        uploaderPropsRef.mounts += 1;
+        return () => {
+          uploaderPropsRef.mounts -= 1;
+        };
+      }, []);
+      return <div data-testid="uploader" />;
+    }),
+  };
+});
 
 import { FileManager } from './file-manager';
 
@@ -126,12 +136,14 @@ const respondWith = ({ files = FILES, folders = FOLDERS }: { files?: unknown[]; 
   });
 };
 
+const managerTree = (props: Record<string, unknown> = {}) => (
+  <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+    <FileManager standalone {...props} />
+  </SWRConfig>
+);
+
 const renderManager = (props: Record<string, unknown> = {}) =>
-  render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <FileManager standalone {...props} />
-    </SWRConfig>
-  );
+  render(managerTree(props));
 
 beforeEach(() => {
   localStorage.clear();
@@ -147,9 +159,9 @@ beforeEach(() => {
     navigation.pathname = String(url);
   });
   toasterShow.mockReset();
-  uploaderProps.current = null;
-  uploaderProps.header = null;
-  uploaderProps.empty = null;
+  uploaderPropsRef.current = null;
+  uploaderPropsRef.open.mockReset();
+  uploaderPropsRef.mounts = 0;
   translationCalls.length = 0;
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
@@ -201,7 +213,8 @@ describe('FileManager folders in the browse area', () => {
     renderManager();
 
     await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
-    expect(screen.getByTestId('empty-uploader')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Upload your first file' })).toBeTruthy();
+    expect(screen.getAllByTestId('uploader')).toHaveLength(1);
   });
 
   it('shows Clear filters only for filtered empty results and resets the query', async () => {
@@ -223,7 +236,7 @@ describe('FileManager folders in the browse area', () => {
     renderManager({ standalone: false, lockedType: 'image' });
 
     await waitFor(() => expect(screen.getByText('This folder is empty')).toBeTruthy());
-    expect(screen.queryByTestId('empty-uploader')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Upload your first file' })).toBeNull();
   });
 
   it('makes the previous folder’s file tiles inert while the next folder loads', async () => {
@@ -328,12 +341,62 @@ describe('FileManager sidebar', () => {
   });
 });
 
+describe('FileManager empty-state upload', () => {
+  it('refreshes the grid when a batch started from the empty state completes', async () => {
+    respondWith({ files: [], folders: [] });
+    renderManager();
+
+    const start = await screen.findByRole('button', { name: 'Upload your first file' });
+    // One uploader stays mounted for the page; the empty-state button drives it.
+    expect(screen.getAllByTestId('uploader')).toHaveLength(1);
+    expect(uploaderPropsRef.mounts).toBe(1);
+    fireEvent.click(start);
+    expect(uploaderPropsRef.open).toHaveBeenCalledTimes(1);
+
+    // The listing becomes non-empty during the batch, so the empty state
+    // unmounts while the upload keeps running on the page uploader.
+    const inFlight = {
+      ...FILES[0],
+      id: 'in-flight',
+      name: 'in-flight.png',
+      originalName: 'in-flight.png',
+    };
+    respondWith({ files: [inFlight], folders: [] });
+    const typeGroup = await screen.findByRole('group', { name: 'Filter by file type' });
+    fireEvent.click(within(typeGroup).getByRole('button', { name: 'Videos' }));
+    expect(await screen.findByText('in-flight.png')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Upload your first file' })).toBeNull();
+    expect(uploaderPropsRef.mounts).toBe(1);
+
+    // Completing the batch revalidates the listing and paints the saved row.
+    const uploaded = {
+      ...FILES[0],
+      id: 'uploaded',
+      name: 'uploaded.png',
+      originalName: 'uploaded.png',
+    };
+    respondWith({ files: [uploaded, inFlight], folders: [] });
+    const listingCalls = () =>
+      mockFetch.mock.calls.filter(
+        ([url]) => typeof url === 'string' && url.startsWith('/files?')
+      ).length;
+    const before = listingCalls();
+
+    act(() =>
+      uploaderPropsRef.current.onUploadComplete([{ id: uploaded.id, folderId: null }])
+    );
+
+    expect(await screen.findByText('uploaded.png')).toBeTruthy();
+    expect(listingCalls()).toBeGreaterThan(before);
+  });
+});
+
 describe('FileManager upload failure notice', () => {
   const completeUploadWithFailures = (
     files: { id?: string; folderId: string | null }[],
     failures: { name: string; message: string }[]
   ) => {
-    act(() => uploaderProps.current.onUploadComplete(files, failures));
+    act(() => uploaderPropsRef.current.onUploadComplete(files, failures));
   };
 
   const openBrandAssetsThenRoot = async () => {
@@ -625,7 +688,10 @@ describe('FileManager ?highlight= deep link', () => {
     folderId: 'd1',
   };
 
-  const respondForHighlight = (matches: unknown[]) => {
+  const respondForHighlight = (
+    matches: Array<{ id: string; folderId?: string | null }>,
+    pages = 1
+  ) => {
     mockFetch.mockImplementation((url: string) => {
       if (url.startsWith('/files/by-ids')) {
         return Promise.resolve({ ok: true, json: async () => ({ results: matches }) });
@@ -633,14 +699,36 @@ describe('FileManager ?highlight= deep link', () => {
       if (url.startsWith('/files/folders')) {
         return Promise.resolve({ ok: true, json: async () => FOLDERS });
       }
+      const highlight = new URLSearchParams(url.split('?')[1] ?? '').get('highlight');
+      const pinned = highlight
+        ? matches.find((file) => file?.id === highlight)
+        : undefined;
+      // A file that sorts onto a later page is only returned when the server
+      // pin is requested; without `highlight=` the first page lacks it.
       if (url.includes('folderId=d1')) {
+        const results =
+          pinned && pinned.folderId === 'd1' ? [pinned] : [];
         return Promise.resolve({
           ok: true,
-          json: async () => ({ results: [FOLDER_FILE], pages: 1 }),
+          json: async () => ({ results, pages }),
         });
       }
-      return Promise.resolve({ ok: true, json: async () => ({ results: [FILES[0]], pages: 1 }) });
+      const results =
+        pinned && (pinned.folderId ?? null) === null ? [pinned] : [FILES[0]];
+      return Promise.resolve({ ok: true, json: async () => ({ results, pages }) });
     });
+  };
+
+  const revealPinnedFile = async (pages = 1) => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE], pages);
+    const rendered = renderManager({ urlSync: true });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+    return rendered;
   };
 
   it('opens the file’s folder and marks the file selected', async () => {
@@ -674,6 +762,151 @@ describe('FileManager ?highlight= deep link', () => {
     );
   });
 
+  it('keeps the pinned file in the grid after the reveal and a revalidation', async () => {
+    await revealPinnedFile();
+
+    // A revalidation while the user stays on this view still carries the pin,
+    // so the file that sorts onto a later page stays on screen.
+    mockFetch.mockClear();
+    act(() => uploaderPropsRef.current.onUploadComplete([]));
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) =>
+            typeof url === 'string' &&
+            url.startsWith('/files?') &&
+            url.includes('folderId=d1') &&
+            url.includes('highlight=f9')
+        )
+      ).toBe(true)
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+  });
+
+  it('stops sending the highlight param when the sort changes after the reveal', async () => {
+    navigation.search = '?highlight=f1';
+    respondForHighlight([FILES[0]]);
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f1"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+    expect(
+      mockFetch.mock.calls.some(
+        ([url]) =>
+          typeof url === 'string' &&
+          url.startsWith('/files?') &&
+          url.includes('highlight=f1')
+      )
+    ).toBe(true);
+
+    mockFetch.mockClear();
+    fireEvent.change(screen.getByLabelText('Sort files'), {
+      target: { value: 'name-asc' },
+    });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('sort=name'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+    // The tile remains selected even though the listing is no longer pinned.
+    expect(
+      document.querySelector('[data-file-id="f1"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
+  it('stops sending the highlight param when the type filter changes after the reveal', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Photos' })[0]);
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=image'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('stops sending the highlight param when the search changes after the reveal', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    fireEvent.change(screen.getByPlaceholderText('Search files by name, tags...'), {
+      target: { value: 'agent' },
+    });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('search=agent'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('stops sending the highlight param when the page changes after the reveal', async () => {
+    await revealPinnedFile(2);
+    mockFetch.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('page=2'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('keeps the pinned file when the already-active page number is clicked', async () => {
+    await revealPinnedFile(2);
+    mockFetch.mockClear();
+
+    // Page 1 is the current page and remains a clickable button.
+    fireEvent.click(screen.getByRole('button', { name: '1' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const listingCalls = mockFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/files?')
+    );
+    expect(
+      listingCalls.every(([url]) => String(url).includes('highlight=f9'))
+    ).toBe(true);
+    expect(
+      document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
+  it('keeps the pinned file when the already-active type tab is clicked', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    // "All" is already active but OverflowTabs still renders it as a button.
+    fireEvent.click(screen.getAllByRole('button', { name: 'All' })[0]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const listingCalls = mockFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/files?')
+    );
+    expect(
+      listingCalls.every(([url]) => String(url).includes('highlight=f9'))
+    ).toBe(true);
+    expect(
+      document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
+  it('stops sending the highlight param when the folder changes after the reveal', async () => {
+    const { rerender } = await revealPinnedFile();
+    mockFetch.mockClear();
+
+    const trail = await screen.findByLabelText('Folder path');
+    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    // The real router re-renders on the pushed pathname; mirror that after the
+    // mock pushState above updated `navigation.pathname`.
+    rerender(managerTree({ urlSync: true }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
   it('ignores an unknown or foreign id and stays at the root', async () => {
     navigation.search = '?highlight=foreign';
     respondForHighlight([]);
@@ -702,11 +935,11 @@ describe('FileManager ?highlight= deep link', () => {
 describe('FileManager upload destination labels', () => {
   it('labels the root uploader All Files at /files', async () => {
     renderManager();
-    await waitFor(() => expect(uploaderProps.current).toBeTruthy());
+    await waitFor(() => expect(uploaderPropsRef.current).toBeTruthy());
 
-    expect(uploaderProps.current.folderId).toBeNull();
-    expect(uploaderProps.current.folderName).toBeNull();
-    expect(uploaderProps.current.folderHref).toBe('/files');
+    expect(uploaderPropsRef.current.folderId).toBeNull();
+    expect(uploaderPropsRef.current.folderName).toBeNull();
+    expect(uploaderPropsRef.current.folderHref).toBe('/files');
   });
 
   it('passes the full folder path and deep link to the uploader', async () => {
@@ -714,26 +947,26 @@ describe('FileManager upload destination labels', () => {
     renderManager({ urlSync: true });
 
     await waitFor(() =>
-      expect(uploaderProps.current?.folderName).toBe('Brand assets / Logos')
+      expect(uploaderPropsRef.current?.folderName).toBe('Brand assets / Logos')
     );
-    expect(uploaderProps.current.folderId).toBe('d1a');
-    expect(uploaderProps.current.folderHref).toBe(
+    expect(uploaderPropsRef.current.folderId).toBe('d1a');
+    expect(uploaderPropsRef.current.folderHref).toBe(
       '/files/Brand%20assets/Logos'
     );
   });
 
   it('updates the uploader destination when the user opens another folder', async () => {
     renderManager();
-    await waitFor(() => expect(uploaderProps.current).toBeTruthy());
-    expect(uploaderProps.current.folderId).toBeNull();
+    await waitFor(() => expect(uploaderPropsRef.current).toBeTruthy());
+    expect(uploaderPropsRef.current.folderId).toBeNull();
 
     fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
 
     await waitFor(() =>
-      expect(uploaderProps.current.folderId).toBe('d1')
+      expect(uploaderPropsRef.current.folderId).toBe('d1')
     );
-    expect(uploaderProps.current.folderName).toBe('Brand assets');
-    expect(uploaderProps.current.folderHref).toBe('/files/Brand%20assets');
+    expect(uploaderPropsRef.current.folderName).toBe('Brand assets');
+    expect(uploaderPropsRef.current.folderHref).toBe('/files/Brand%20assets');
   });
 });
 
@@ -977,7 +1210,7 @@ describe('FileManager file deep links', () => {
 
 describe('FileManager upload destination notice', () => {
   const completeUpload = (files: { id?: string; folderId?: string | null }[]) => {
-    act(() => uploaderProps.current.onUploadComplete(files));
+    act(() => uploaderPropsRef.current.onUploadComplete(files));
   };
 
   const openFolder = async (name: string) => {
@@ -1004,6 +1237,11 @@ describe('FileManager upload destination notice', () => {
 
     expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
     expect(screen.getByText('Upload complete')).toBeTruthy();
+    const noticeIcon = screen.getByText('Upload complete').closest('[role="status"]')?.querySelector('span[aria-hidden="true"]');
+    expect(noticeIcon?.classList.contains('bg-(--positive)/15')).toBe(true);
+    expect(noticeIcon?.classList.contains('text-(--positive)')).toBe(true);
+    expect(noticeIcon?.classList.contains('bg-positive/15')).toBe(false);
+    expect(noticeIcon?.classList.contains('text-positive')).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
 
@@ -1124,15 +1362,14 @@ describe('FileManager upload destination notice', () => {
     await openFolder('Brand assets');
     await openFolder('Logos');
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
-    const emptyUploader = uploaderProps.empty;
-    expect(emptyUploader).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Upload your first file' })).toBeTruthy();
 
     await backToAllFiles();
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
 
-    // The empty-state uploader is gone from the tree by now, exactly as when a
-    // batch finishes after the user leaves the folder it was started in.
-    act(() => emptyUploader.onUploadComplete([{ id: 'f1', folderId: 'd1a' }]));
+    // A batch started from the empty state finishes after the user leaves the
+    // folder it was started in; the persistent destination notice still names it.
+    act(() => uploaderPropsRef.current.onUploadComplete([{ id: 'f1', folderId: 'd1a' }]));
 
     expect(await screen.findByText('Files uploaded to "Brand assets / Logos"')).toBeTruthy();
   });
@@ -1323,7 +1560,7 @@ describe('FileManager upload completion notice', () => {
     renderManager();
     await screen.findByTestId('uploader');
 
-    act(() => uploaderProps.current.onUploadComplete([{ id: 'uploaded-1', folderId: 'd1' }]));
+    act(() => uploaderPropsRef.current.onUploadComplete([{ id: 'uploaded-1', folderId: 'd1' }]));
 
     await waitFor(() => {
       expect(

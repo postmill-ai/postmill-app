@@ -422,6 +422,127 @@ describe('ShortLinkService', () => {
       expect(result).toEqual(['Check (https://bit.ly/short1).']);
     });
 
+    it.each([
+      ['non-ASCII Latin letters', 'https://de.wikipedia.org/wiki/München'],
+      ['a CJK slug', 'https://zh.wikipedia.org/wiki/中文'],
+      ['a hiragana slug', 'https://ja.wikipedia.org/wiki/お知らせ'],
+      ['a hiragana query value', 'https://example.com/search?q=こんにちは'],
+      ['a Katakana slug', 'https://ja.wikipedia.org/wiki/ラーメン'],
+      ['a Katakana query value', 'https://example.com/search?q=ラーメン'],
+      [
+        'a mixed Han/Katakana slug',
+        'https://ja.wikipedia.org/wiki/東京タワー',
+      ],
+      ['a halfwidth Katakana slug', 'https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ'],
+      ['a Cyrillic hostname and path', 'https://пример.рф/путь'],
+      ['a mixed Latin/Cyrillic hostname', 'https://example.рф/path'],
+      ['a CJK hostname', 'https://例え.jp/path'],
+      ['a non-ASCII fragment', 'https://ru.wikipedia.org/wiki/Москва#История'],
+      ['a non-ASCII fragment after an ASCII path', 'https://example.com/page#раздел'],
+      ['a non-ASCII namespace segment', 'https://example.com/wiki/Category:Пример'],
+      ['a non-ASCII handle', 'https://example.com/@пользователь'],
+      ['a bare non-ASCII query value', 'https://example.com/search?запрос'],
+    ])('shortens a URL with %s as one destination', async (_label, url) => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [`check ${url}`]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledTimes(1);
+      expect(adapter.createShortLink).toHaveBeenCalledWith(expect.any(Object), url);
+      expect(repository.recordLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          originalUrl: url,
+          shortUrl: 'https://bit.ly/short1',
+        }),
+      );
+      expect(result).toEqual(['check https://bit.ly/short1']);
+    });
+
+    it('leaves non-ASCII text glued after a URL outside the shortened destination', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        '詳細はhttps://example.com/pageをご覧ください',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com/page',
+      );
+      expect(result).toEqual(['詳細はhttps://bit.ly/short1をご覧ください']);
+    });
+
+    it('leaves glued CJK prose after a trailing URL delimiter outside the shortened destination', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        '詳細はhttps://example.com/をご覧ください',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com/',
+      );
+      expect(result).toEqual(['詳細はhttps://bit.ly/short1をご覧ください']);
+    });
+
+    it.each([
+      [
+        'Han prose after a root slash',
+        '请看https://example.com/查看详情',
+        'https://example.com/',
+        '请看https://bit.ly/short1查看详情',
+      ],
+      [
+        'Han prose after a root query',
+        '请看https://example.com/?查看详情',
+        'https://example.com/',
+        '请看https://bit.ly/short1?查看详情',
+      ],
+      [
+        'Hangul prose after a root slash',
+        '자세한 내용 https://example.com/자세히',
+        'https://example.com/',
+        '자세한 내용 https://bit.ly/short1자세히',
+      ],
+      [
+        'Han prose after a Unicode hostname path',
+        '请看https://пример.рф/путь查看详情',
+        'https://пример.рф/путь',
+        '请看https://bit.ly/short1查看详情',
+      ],
+    ])('leaves %s outside the shortened destination', async (_label, input, destination, expected) => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/short1' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [input]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        destination,
+      );
+      expect(result).toEqual([expected]);
+    });
+
     it('shortens and records URLs with top-level domains longer than six characters', async () => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',

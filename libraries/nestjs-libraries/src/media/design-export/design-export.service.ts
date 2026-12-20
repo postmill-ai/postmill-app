@@ -7,6 +7,7 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { redactSecrets } from '@postmill-ai/provider-kernel';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -653,7 +654,7 @@ export class DesignExportService {
       userId: job.userId ?? undefined,
       jobId: job.id ?? '',
       title: 'Design export failed',
-      message: `The .pdesign export could not be completed: ${error}`,
+      message: `The .pdesign export could not be completed: ${redactSecrets(error)}`,
       metadata: { exportOutcome: 'failed' },
     });
   }

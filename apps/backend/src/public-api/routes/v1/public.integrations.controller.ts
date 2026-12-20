@@ -37,7 +37,10 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
-import { encodePublicPostsCursor } from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
+import {
+  encodePublicPostsCursor,
+  parseLegacyPublicPostsOffset,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -48,7 +51,9 @@ import { ChangePostStatusDto } from '@postmill-ai/nestjs-libraries/dtos/posts/ch
 import {
   AuthorizationActions,
   Sections,
+  SubscriptionException,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { UploadDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.dto';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
@@ -124,8 +129,28 @@ export class PublicIntegrationsController {
     private _storageService: StorageService,
     private _aiDefaults: AiDefaultsService,
     private _aiMediaService: AiMediaService,
+    private _permissionsService: PermissionsService,
     private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Status changes to draft stay free at the monthly post cap; promoting back
+  // into the scheduled queue consumes the allowance. The route policy runs
+  // before the body is read, so scheduled transitions re-check Create here and
+  // answer the same 402 envelope as PoliciesGuard.
+  private async _assertPostScheduleAllowance(org: Organization) {
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      'USER',
+      [[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.POSTS_PER_MONTH)) {
+      throw new SubscriptionException({
+        section: Sections.POSTS_PER_MONTH,
+        action: AuthorizationActions.Create,
+      });
+    }
+  }
 
   // The object is already stored when saveFile runs; on any post-write failure
   // (its own 402 quota re-check, a DB error) delete it best-effort so the bytes
@@ -304,7 +329,8 @@ export class PublicIntegrationsController {
     status: 200,
     description:
       'Posts in the requested publish-date window, capped at `limit` (default/max 100). ' +
-      '`cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.',
+      '`cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; ' +
+      '`nextCursor` is the opaque keyset cursor for the next page and is null on the last page.',
   })
   async getPosts(
     @GetOrgFromRequest() org: Organization,
@@ -331,7 +357,15 @@ export class PublicIntegrationsController {
     });
 
     const hasMore = all.length > limit;
+    // Keep the v1.6.0 numeric offset in `cursor` for existing clients and
+    // expose the opaque keyset position additively as `nextCursor`. A page
+    // fetched with `nextCursor` has no reliable offset, so leave `cursor` null
+    // rather than returning a misleading page-size value.
     const cursor =
+      query.nextCursor == null && hasMore && page.length
+        ? (parseLegacyPublicPostsOffset(query.cursor) ?? 0) + page.length
+        : null;
+    const nextCursor =
       hasMore && page.length
         ? encodePublicPostsCursor(page[page.length - 1])
         : null;
@@ -339,6 +373,7 @@ export class PublicIntegrationsController {
     return {
       posts,
       cursor,
+      nextCursor,
       // comments,
     };
   }
@@ -857,7 +892,7 @@ export class PublicIntegrationsController {
   @RequirePermission('posts', 'update')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
-    [AuthorizationActions.Create, Sections.POSTS_PER_MONTH]
+    [AuthorizationActions.Update, Sections.POSTS_PER_MONTH]
   )
   async changePostStatus(
     @GetOrgFromRequest() org: Organization,
@@ -865,6 +900,9 @@ export class PublicIntegrationsController {
     @Body() body: ChangePostStatusDto
   ) {
     Sentry.metrics.count('public_api-request', 1);
+    if (body.status === 'schedule') {
+      await this._assertPostScheduleAllowance(org);
+    }
     return this._postsService.changePostStatus(org.id, id, body.status);
   }
 

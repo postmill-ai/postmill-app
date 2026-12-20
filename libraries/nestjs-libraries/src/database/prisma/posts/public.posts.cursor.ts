@@ -12,6 +12,11 @@ export interface PublicPostsCursor {
 
 export const PUBLIC_POSTS_MAX_LIMIT = 100;
 
+// Legacy numeric-offset cursors are walked in bounded chunks; reject offsets
+// deeper than this so a crafted cursor cannot force unbounded work.
+export const PUBLIC_POSTS_LEGACY_MAX_OFFSET = 10_000;
+export const PUBLIC_POSTS_LEGACY_CHUNK_SIZE = 500;
+
 export function publicPostsKey(post: {
   publishDate: Date | string;
   id: string;
@@ -101,10 +106,11 @@ export function decodePublicPostsCursor(cursor: string): PublicPostsCursor {
 }
 
 /**
- * Cursors returned before keyset pagination were numeric offsets. Keep
+ * Cursors returned by the original public listing were numeric offsets. Keep
  * accepting them (and numeric strings from query parsing) so in-flight clients
- * and stored cursors continue to work; new responses always emit opaque keyset
- * cursors.
+ * and stored cursors continue to work; the legacy numeric offset is still
+ * returned in `cursor`, while new responses also expose the opaque keyset
+ * cursor as the additive `nextCursor` field.
  */
 export function parseLegacyPublicPostsOffset(
   cursor: string | number | null | undefined
@@ -114,6 +120,9 @@ export function parseLegacyPublicPostsOffset(
   }
   if (typeof cursor === 'number') {
     if (Number.isInteger(cursor) && cursor >= 0 && Number.isSafeInteger(cursor)) {
+      if (cursor > PUBLIC_POSTS_LEGACY_MAX_OFFSET) {
+        throw new BadRequestException('Legacy cursor offset is too large');
+      }
       return cursor;
     }
     throw new BadRequestException('Invalid cursor');
@@ -121,6 +130,9 @@ export function parseLegacyPublicPostsOffset(
   if (/^\d+$/.test(cursor)) {
     const parsed = Number(cursor);
     if (Number.isSafeInteger(parsed) && parsed >= 0) {
+      if (parsed > PUBLIC_POSTS_LEGACY_MAX_OFFSET) {
+        throw new BadRequestException('Legacy cursor offset is too large');
+      }
       return parsed;
     }
   }

@@ -1,8 +1,9 @@
 /**
  * Drives one `.pdesign` export from the Designer surface.
  *
- * Resumes a still-remembered job before enqueuing a new one (a retry must not
- * stack a second artifact in Files), keeps polling through transient status
+ * Resumes a still-remembered job when the saved design revision is unchanged
+ * (a retry must not stack a second artifact in Files); an edited and re-saved
+ * design starts a new job instead of downloading the older artifact. Keeps polling through transient status
  * failures, and reports `background` when the poll had to stop while the
  * server job keeps running — the in-app notification is the durable signal in
  * that case.
@@ -18,6 +19,8 @@ import { readErrorMessage } from './read-error-message';
 
 export interface RunPdesignExportDeps {
   designId: string;
+  /** Saved design revision at enqueue time; resuming requires the same value. */
+  revision?: string | null;
   fetchImpl: (url: string, options?: RequestInit) => Promise<Response>;
   download: (artifactUrl: string) => Promise<void>;
   /** Test seams. */
@@ -38,6 +41,7 @@ const isTerminalPollVerdict = (err: unknown): err is DesignExportPollError =>
 
 export const runPdesignExport = async ({
   designId,
+  revision = null,
   fetchImpl,
   download,
   poll = waitForDesignExport,
@@ -45,7 +49,8 @@ export const runPdesignExport = async ({
   now,
 }: RunPdesignExportDeps): Promise<PdesignExportOutcome> => {
   const recall = () => recallPdesignExportJob(designId, now?.(), storage);
-  const remember = (jobId: string) => rememberPdesignExportJob(designId, jobId, now?.(), storage);
+  const remember = (jobId: string) =>
+    rememberPdesignExportJob(designId, jobId, now?.(), storage, revision);
   const forget = () => forgetPdesignExportJob(designId, storage);
 
   const startNewExport = async (): Promise<PdesignExportOutcome> => {
@@ -79,7 +84,7 @@ export const runPdesignExport = async ({
   };
 
   const pending = recall();
-  if (pending) {
+  if (pending && (pending.revision ?? null) === revision) {
     // Only the poll can decide the remembered job is unusable. A download
     // failure must leave the completed job in place, otherwise the next click
     // enqueues a second export and writes another Files copy.
@@ -101,6 +106,10 @@ export const runPdesignExport = async ({
     forget();
     return 'downloaded';
   }
+
+  // A remembered job for another saved revision cannot produce this revision's
+  // artifact; drop it and enqueue a fresh export for the current design.
+  if (pending) forget();
 
   return startNewExport();
 };

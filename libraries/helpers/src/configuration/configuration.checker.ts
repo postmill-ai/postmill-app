@@ -34,6 +34,7 @@ export class ConfigurationChecker {
     this.checkNonEmpty('JWT_SECRET');
     this.checkIsValidUrl('MAIN_URL');
     this.checkIsValidUrl('FRONTEND_URL');
+    this.checkFrontendUrlHttps();
     this.checkIsValidUrl('NEXT_PUBLIC_BACKEND_URL');
     this.checkIsValidUrl('BACKEND_INTERNAL_URL');
     this.checkInngest();
@@ -191,6 +192,27 @@ export class ConfigurationChecker {
       }
     } catch (error) {
       this.issues.push('REDIS_URL is not a valid URL');
+    }
+  }
+
+  checkFrontendUrlHttps() {
+    if (this.get('NODE_ENV') !== 'production') {
+      return;
+    }
+
+    const value = this.get('FRONTEND_URL');
+    if (!value) {
+      return;
+    }
+
+    try {
+      if (new URL(value).protocol !== 'https:') {
+        this.issues.push(
+          'FRONTEND_URL is not https in production — auth origin checks compare the browser Origin against FRONTEND_URL, so users may be unable to sign in. Set FRONTEND_URL to the public https origin users open.'
+        );
+      }
+    } catch {
+      // An invalid URL is already reported by checkIsValidUrl.
     }
   }
 

@@ -8,6 +8,7 @@ import {
   NotificationPreferenceService,
 } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import {
   DigestFrequency,
   NotificationCategory,
@@ -114,6 +115,24 @@ export class DigestActivity {
         throw new Error('Claimed digest batch is missing its claim token');
       }
 
+      // Placeholder login addresses (wallet/Farcaster ids without `@` and
+      // synthetic `*.login.postmill.local` addresses) can never be mailed. A
+      // pre-upgrade replica may still have queued rows for them during a rolling
+      // deploy, so treat the batch as permanently undeliverable and delete it
+      // instead of letting it block later rows.
+      if (isPlaceholderLoginEmail(email)) {
+        this._logger.warn(
+          `Digest recipient is a placeholder login address (${frequency}); ${pending.length} queued item(s) deleted`
+        );
+        try {
+          await this._digestService.deleteByDeliveryId(deliveryId, batchClaimToken);
+        } catch (err) {
+          await this._releaseClaimQuietly(deliveryId, batchClaimToken);
+          throw err;
+        }
+        return { sent };
+      }
+
       // Per-category toggles are re-checked after the claim too. Withheld items
       // are deleted with the claimed batch so they cannot resurface if the
       // toggle is re-enabled later.
@@ -121,11 +140,13 @@ export class DigestActivity {
         this._categoryEmailEnabled(preferences, item.category)
       );
 
-      // Delivery is synchronous inside this Inngest step. A provider error or a
-      // skipped send releases the claim while keeping the batch rows, so a retry
-      // or the next sweep can take over the same delivery id; a retry after a
-      // successful send only finishes cleanup. The delivery key is also the
-      // provider idempotency key.
+      // Delivery is synchronous inside this Inngest step. A thrown provider
+      // error or a skipped send releases the claim while keeping the batch rows,
+      // so a retry or the next sweep can take over the same delivery id; a retry
+      // after a successful send only finishes cleanup. An undefined send result
+      // is permanent (unmailable recipient / missing sender identity) and the
+      // batch is deleted instead. The delivery key is also the provider
+      // idempotency key.
       const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
       let enqueued = false;
 
@@ -157,6 +178,22 @@ export class DigestActivity {
           throw err;
         }
         if (result?.status !== 'sent') {
+          if (result === undefined) {
+            // sendEmailSync returns undefined only for a permanently unmailable
+            // recipient (e.g. a placeholder login address) or missing sender
+            // identity. Retaining the batch would keep it at the head of the
+            // queue forever and block later rows, so delete it.
+            this._logger.warn(
+              `Digest delivery is permanently undeliverable (${frequency}); ${deliverable.length} queued item(s) deleted`
+            );
+            try {
+              await this._digestService.deleteByDeliveryId(deliveryId, batchClaimToken);
+            } catch (err) {
+              await this._releaseClaimQuietly(deliveryId, batchClaimToken);
+              throw err;
+            }
+            return { sent };
+          }
           this._logger.warn(
             `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
           );

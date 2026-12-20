@@ -23,10 +23,13 @@ import {
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
 import {
   redactError,
+  redactErrorFields,
   redactSecrets,
-  redactSecretsDeep,
 } from '@postmill-ai/provider-kernel';
-import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
@@ -37,6 +40,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 
 export interface NotifyOptions {
   orgId: string;
@@ -287,6 +291,16 @@ export class NotificationService {
     const email = await this._preferenceService.getUserEmail(userId);
     if (!email) return;
 
+    // Placeholder login addresses can never be mailed. Delete any claimed
+    // batch (including rows written by an older replica during a rolling
+    // deploy) rather than passing it to the provider and retaining it forever.
+    const unmailableRecipient = isPlaceholderLoginEmail(email);
+    if (unmailableRecipient) {
+      new Logger(NotificationService.name).warn(
+        'Discarding pending digest batches: recipient address is a placeholder login address'
+      );
+    }
+
     const subject = `[Postmill] ${
       cadence === 'weekly' ? 'Weekly' : 'Daily'
     } digest`;
@@ -310,6 +324,16 @@ export class NotificationService {
         }
         if (!claimToken) {
           throw new Error('Claimed digest batch is missing its claim token');
+        }
+
+        if (unmailableRecipient) {
+          try {
+            await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+          } catch (err) {
+            await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+            throw err;
+          }
+          continue;
         }
 
         if (!pending[0].deliveryEnqueuedAt) {
@@ -344,10 +368,24 @@ export class NotificationService {
               await this._releaseDigestClaimQuietly(deliveryId, claimToken);
               throw err;
             }
-            // A skipped send releases the claim while keeping the batch rows
-            // for the retry or the next sweep; stop instead of re-claiming the
-            // same batch forever.
             if (result?.status !== 'sent') {
+              if (result === undefined) {
+                // sendEmailSync returns undefined only for a permanently
+                // unmailable recipient (e.g. a placeholder login address) or
+                // missing sender identity. Retaining the batch would keep it
+                // at the head of the queue forever and block later rows, so
+                // delete it and continue draining the remaining batches.
+                try {
+                  await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+                } catch (err) {
+                  await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+                  throw err;
+                }
+                continue;
+              }
+              // A skipped send releases the claim while keeping the batch rows
+              // for the retry or the next sweep; stop instead of re-claiming the
+              // same batch forever.
               await this._releaseDigestClaimQuietly(deliveryId, claimToken);
               break;
             }
@@ -412,14 +450,16 @@ export class NotificationService {
       html: rawHtml,
     } = options;
 
-    // Defense in depth: notification contents can embed provider error details
-    // and metadata is persisted/pushed/emailed. Never let credential literals
-    // escape through any delivery channel.
-    const title = redactSecrets(rawTitle);
-    const message = redactSecrets(rawMessage);
-    const link = rawLink ? redactSecrets(rawLink) : rawLink;
-    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
-    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
+    // Defense in depth for provider error fields only: explicit error metadata
+    // fields are still redacted. Title/message carry user-authored content
+    // (channel names, announcements, comment/digest text, post titles) that
+    // must pass through verbatim; failure senders redact provider error detail
+    // before composing their message.
+    const title = rawTitle;
+    const message = rawMessage;
+    const link = rawLink;
+    const metadata = rawMetadata ? redactErrorFields(rawMetadata) : rawMetadata;
+    const html = rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -448,7 +488,11 @@ export class NotificationService {
       if (allowedUserIds && !allowedUserIds.has(user.id)) continue;
       const prefs = prefsMap[user.id];
 
-      if (channels.email && this._channelEnabled(prefs, category, 'email', override)) {
+      if (
+        channels.email &&
+        this._channelEnabled(prefs, category, 'email', override) &&
+        !isPlaceholderLoginEmail(user.email)
+      ) {
         emailRecipients.push({ userId: user.id, email: user.email });
       }
 
@@ -579,6 +623,19 @@ export class NotificationService {
     recipients: { userId: string; email: string }[],
     html?: string
   ): Promise<void> {
+    // Without a configured email provider there is no way to deliver a digest
+    // (or an instant email). Queuing rows would only strand them at the head of
+    // the user's digest queue, blocking later rows if mail is configured later.
+    if (!this.hasEmailProvider()) return;
+
+    // Placeholder login addresses (wallet/Farcaster ids with no `@`, and the
+    // synthetic `@<provider>.login.postmill.local` addresses) can never be
+    // mailed. Never enqueue or attempt an immediate send for them.
+    const mailableRecipients = recipients.filter(
+      (recipient) => !isPlaceholderLoginEmail(recipient.email)
+    );
+    if (mailableRecipients.length === 0) return;
+
     const instantRecipients: string[] = [];
 
     // Read the frequency and enqueue under the same per-user advisory lock as
@@ -588,18 +645,18 @@ export class NotificationService {
     // → never discards it). Instant sends happen after the lock so the
     // transaction never wraps provider I/O.
     await this._preferenceService.withUserLocks(
-      recipients.map((r) => r.userId),
+      mailableRecipients.map((r) => r.userId),
       async (client) => {
         // Both the frequency read and the queue insert run on the transaction
         // client that holds the lock, so a routing pass never borrows a second
         // pooled connection while it waits.
         const frequencies = await this._preferenceService.getDigestFrequencies(
-          recipients.map((r) => r.userId),
+          mailableRecipients.map((r) => r.userId),
           client
         );
         const queuedRecipients: string[] = [];
 
-        for (const recipient of recipients) {
+        for (const recipient of mailableRecipients) {
           const frequency = frequencies[recipient.userId] ?? 'instant';
           if (frequency === 'never') continue;
           if (frequency === 'instant') {
@@ -748,20 +805,41 @@ export class NotificationService {
     orgId: string,
     integrationName: string,
     postId: string,
-    errMessage?: string
+    errMessage?: string,
+    releaseURL?: string
   ) {
     const safeErrMessage = errMessage
       ? redactError(errMessage, 500)
       : errMessage;
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const resolvedSummary = formatReleaseUrlsWithDestinations(releaseURL);
+    const resolvedAlreadyMentioned =
+      releaseUrls.length > 0 &&
+      releaseUrls.every((url) => (safeErrMessage || '').includes(url));
+    const resolvedSentence =
+      resolvedSummary && !resolvedAlreadyMentioned
+        ? ` Already published: ${resolvedSummary}.`
+        : '';
     const detail = safeErrMessage ? ` ${safeErrMessage}` : '';
+    const baseMessage = releaseUrls.length
+      ? `The publish outcome for your post on ${integrationName} is unknown for at least one destination.${resolvedSentence} ` +
+        `Verify the channel to confirm whether the remaining destination was published before you retry or reschedule it.`
+      : `The publish outcome for your post on ${integrationName} is unknown. ` +
+        `Verify the channel to confirm whether it was published before you retry or reschedule it.`;
     await this.notify({
       orgId,
       category: 'post_failed',
       title: 'Post publish status needs verification',
-      message:
-        `The publish outcome for your post on ${integrationName} is unknown. ` +
-        `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
-      metadata: { postId, integrationName, errMessage: safeErrMessage },
+      message: `${baseMessage}${detail}`,
+      ...(releaseUrls[0] ? { link: releaseUrls[0] } : {}),
+      metadata: {
+        postId,
+        integrationName,
+        errMessage: safeErrMessage,
+        ...(releaseUrls.length
+          ? { releaseURL, releaseURLs: releaseUrls }
+          : {}),
+      },
       channels: { email: true, push: true, inApp: true },
     });
   }
@@ -1220,7 +1298,9 @@ export class NotificationService {
       return;
     }
 
-    const detail = (params.detail || 'the save request was refused').slice(0, 300);
+    const detail = redactSecrets(
+      params.detail || 'the save request was refused'
+    ).slice(0, 300);
     const otherRemaining = remainingPaths.filter((value) => value !== path);
     // If cleanup of the reported path itself is also listed as remaining, the
     // notice must not claim it was removed.
@@ -1338,7 +1418,7 @@ export class NotificationService {
         ? `${visible}; +${refused.length - 3} more`
         : visible;
     };
-    const detail = (params.detail || '').trim().slice(0, 300);
+    const detail = redactSecrets((params.detail || '').trim()).slice(0, 300);
     const reason = detail ? ` (${escape(detail)})` : '';
     const savedClause =
       saved.length > 0 ? `Saved to Files: ${formatNames(saved)}.` : '';

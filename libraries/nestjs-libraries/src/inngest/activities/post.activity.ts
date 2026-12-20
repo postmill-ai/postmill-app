@@ -22,6 +22,7 @@ import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/w
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import {
   inngest,
   isInngestEnabled,
@@ -43,7 +44,13 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import dayjs from 'dayjs';
 import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 
+/** Error text recorded on a post whose workspace has no live billing plan (KAN-2707). */
+export const NO_ACTIVE_PLAN_MESSAGE =
+  'This workspace has no active plan. Choose a plan in Settings > Subscription, then retry the post.';
+
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
+// `parentPostId` is retained so the publish handler can recognise a thread
+// child from the slimmed payload (KAN-2774).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
 // `customInstanceDetails`) from the side-loaded `integration` so plaintext
 // secrets never land in Inngest run state. The publish/refresh steps re-read the
@@ -56,7 +63,6 @@ function slimPost(post: any) {
     tags,
     description,
     title,
-    parentPostId,
     deletedAt,
     updatedAt,
     comments,
@@ -115,6 +121,13 @@ export class PostActivity {
   // written separately, immediately before the provider call.
   async claimForPublish(id: string, orgId: string, runId?: string) {
     return this._postsRepository.claimForPublish(id, orgId, runId);
+  }
+
+  // KAN-2817: follow-up thread children use this claim when the run has just
+  // published or seeded their parent. It accepts QUEUE, DRAFT and ERROR, and
+  // leaves PUBLISHING/PUBLISHED rows to their owner / repost rule.
+  async claimChildForPublish(id: string, orgId: string, runId?: string) {
+    return this._postsRepository.claimChildForPublish(id, orgId, runId);
   }
 
   async markPublishAttempt(id: string, orgId: string) {
@@ -388,15 +401,22 @@ export class PostActivity {
     return responses as PostResponse[];
   }
 
-  async getPost(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return false;
-      }
+  /**
+   * Shared publish-time entitlement check. Uses the same liveness rule as the
+   * other billing gates (`isSubscriptionLive`): a soft-deleted row, a lapsed
+   * dunning grace window, or a row past its cancelAt slack does not entitle the
+   * workspace to publish. The caller decides how to surface a missing plan
+   * (KAN-2707); the fetch helpers below stay post-only.
+   */
+  async hasActivePublishingPlan(orgId: string): Promise<boolean> {
+    if (!billingEnabled()) {
+      return true;
     }
+    const subscription = await this._subscriptionService.getSubscription(orgId);
+    return isSubscriptionLive(subscription);
+  }
+
+  async getPost(orgId: string, postId: string) {
     const post = await this._postService.getPostById(postId, orgId);
     // 4.4b: getPostById can return null for a missing/foreign id — guard before
     // reading .deletedAt so a deleted/absent post returns false instead of
@@ -409,15 +429,6 @@ export class PostActivity {
   }
 
   async getPostsList(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return [];
-      }
-    }
-
     let getPosts = await this._postService.getPostsRecursively(
       postId,
       true,
@@ -707,14 +718,8 @@ export class PostActivity {
       return [];
     }
 
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        integration.organizationId
-      );
-
-      if (!subscription) {
-        throw new Error('No active subscription found for this organization.');
-      }
+    if (!(await this.hasActivePublishingPlan(integration.organizationId))) {
+      throw new Error(NO_ACTIVE_PLAN_MESSAGE);
     }
 
     // 2.5: re-read the decrypted token (slimmed out of step state).
@@ -830,14 +835,22 @@ export class PostActivity {
     );
 
     // KAN-912: the provider has already accepted the post, so nothing here may
-    // fail the step — a retry would publish it again. The streak event is
+    // fail the step — a retry would publish it again. The streak events are
     // best-effort; a failed send must not surface as a publish failure.
+    // KAN-2759: start a new tracker on every publish with an event-unique id
+    // (the old constant `streak_<org>` id was deduped inside Inngest's 24h
+    // window, dropping the second day's event while the first run still
+    // reminded/ended the streak). The tracker's org-scoped singleton
+    // (mode: 'cancel') supersedes any prior run, so no separate cancel event
+    // is needed and event ordering cannot cancel the newly started tracker.
     if (isInngestEnabled()) {
+      const streakPostId = newPosts?.[0]?.id ?? posts?.[0]?.id ?? 'unknown';
+      const streakEventKey = `${integration.organizationId}_${streakPostId}_${uuidv4()}`;
       try {
         await inngest.send({
           name: 'streak/start',
           data: { organizationId: integration.organizationId },
-          id: `streak_${integration.organizationId}`,
+          id: `streak_${streakEventKey}`,
         });
       } catch (err) {
         this.logger.warn(
@@ -893,11 +906,22 @@ export class PostActivity {
     orgId: string,
     integrationName: string,
     postId: string,
-    errMessage?: string
+    errMessage?: string,
+    releaseURL?: string
   ) {
     const safeErrMessage = errMessage
       ? redactError(errMessage, 500)
       : errMessage;
+    if (releaseURL) {
+      await this._notificationService.notifyPostPublishOutcomeUnknown(
+        orgId,
+        integrationName,
+        postId,
+        safeErrMessage,
+        releaseURL
+      );
+      return;
+    }
     await this._notificationService.notifyPostPublishOutcomeUnknown(
       orgId,
       integrationName,

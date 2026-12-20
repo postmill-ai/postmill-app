@@ -103,7 +103,8 @@ catalog on first use (`Postmill PRO MONTHLY`, `… TRIAL`, …), so nothing need
 Setup: [developer.paypal.com](https://developer.paypal.com) → **Apps & Credentials** → create a
 REST app (a sandbox app for testing, a live app for production) → copy the client id and secret →
 **Webhooks** → add `https://<your-domain>/payments/webhooks/paypal` subscribed to
-`BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED` → copy the **Webhook ID**. For sandbox
+`BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`
+and `CUSTOMER.DISPUTE.CREATED` → copy the **Webhook ID**. For sandbox
 testing create a business and a personal sandbox account under **Sandbox → Accounts** and set
 `PAYPAL_ENV=sandbox`.
 
@@ -272,6 +273,24 @@ merge. The endpoint requires super-admin authentication: the admin app sends the
 user's JWT in the custom `auth` header (`auth: <jwt>`) — CSRF is skipped for header auth, and
 there is no API-key path.
 
+### Releasing a stuck deletion claim
+
+When an organization or account erasure cancels the payment-vendor subscription and then fails
+locally, the durable `OrganizationDeletionIntent` keeps `vendorCanceledAt` set so a retry can
+finish erasing the organization. While that claim exists, new invites and member adds are refused
+with "Organization is being deleted". The intent records the cancelled subscription binding; the
+claim is released automatically only once the organization has a live subscription with a new
+binding (for example the owner resubscribes or an operator grants a plan), not while the
+just-cancelled local row is still present for teardown. An operator can also release it without a
+new subscription:
+
+```
+DELETE /admin/orgs/:orgId/deletion-claim
+```
+
+This uses the same super-admin authentication as the limit-override endpoint and returns
+`{ "id": "<orgId>", "released": true|false }`.
+
 ## Self-hosted default
 
 If no payment provider is configured (no `STRIPE_PUBLISHABLE_KEY`, `PAYPAL_CLIENT_ID`, `APPLE_IAP_BUNDLE_ID` or `GOOGLE_PLAY_PACKAGE_NAME`):
@@ -305,11 +324,31 @@ Subscribe to these events:
 - `invoice.upcoming`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
+- `charge.refunded`
+- `charge.dispute.created`
 
 Copy the webhook signing secret into `STRIPE_SIGNING_KEY`. The controller rejects events whose
-`metadata.service !== 'postmill'` (except for the invoice events, which are inspected per
-subscription). Events are recorded in the payment-event ledger (the `StripeEvent` table, shared by
-every provider) for idempotency; redeliveries of the same `event.id` are ignored.
+`metadata.service !== 'postmill'` (except for the invoice and charge-refund/dispute events, which
+are inspected through their subscription or payment intent). Events are recorded in the
+payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
+redeliveries of the same `event.id` are ignored.
+
+A full `charge.refunded` or an opened `charge.dispute.created` immediately cancels the
+organization's subscription and falls back to the Starter limits only when that charge paid for the
+live base subscription. A charge for an add-on, a cancelled duplicate or previous subscription, or
+one whose subscription cannot be resolved leaves the live plan untouched and raises an operator
+alert instead; a partial `charge.refunded` also leaves the subscription active for an operator to
+judge. When the refund came
+from `POST /billing/refund-charges`, the endpoint records that choice before calling Stripe, so the
+resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
+in flight: `false` keeps the subscription active, while the default `true` path recognizes that the
+operator request already cancelled it instead of reporting it as left active. A delayed webhook for
+an already-cancelled operator refund never tears down a later resubscription (the recorded row id,
+vendor ref and purchase identifier must still match, including legacy rows with a null vendor ref),
+and a failed or partial retry preserves any decision already recorded for a charge — finalized or
+pending for an earlier attempt — without overwriting it. Every refund/dispute webhook raises an
+operator alert (logged warning, audit row when the organization resolves, and an email to
+`ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 
@@ -398,8 +437,15 @@ This path is intended for special deals, migration credits, or operator-granted 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
-  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/refund-charges` refunds specific charge IDs and, by default, immediately cancels
+  the vendor subscription so a refunded customer cannot keep renewing. Body
+  `{ "chargeIds": ["ch_…"], "cancelSubscription": true }`; pass `"cancelSubscription": false` to
+  keep the subscription active for a goodwill or partial refund (the later `charge.refunded`
+  webhook honors that choice and only alerts/audits). The response is
+  `{ refunded, failed, cancelled }`. **Operator-only:** the caller must be a super-admin
+  (`User.isSuperAdmin`); a tenant org owner gets 403. If the refund succeeds but vendor
+  cancellation fails, the request answers 400 with the refunded charge IDs and the operator can
+  retry cancellation with `POST /billing/cancel-subscription`.
 - `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
   (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined

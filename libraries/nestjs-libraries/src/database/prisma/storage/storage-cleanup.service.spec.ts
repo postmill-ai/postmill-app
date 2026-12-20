@@ -223,6 +223,46 @@ describe('StorageCleanupService', () => {
     );
   });
 
+  it('queues the retained original TIFF on a converted legacy TIFF row', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: 's3/org-1/scan.png',
+          thumbnail: null,
+          metadata: {
+            mimeType: 'image/png',
+            originalTiffPath: 's3/org-1/scan.tif',
+          },
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage();
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 2 });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: 's3/org-1/scan.png',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: 's3/org-1/scan.tif',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+      ],
+      expect.anything(),
+    );
+  });
+
   it('queues moved thumbnails and posters on the provider that holds them', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
@@ -997,6 +1037,9 @@ describe('StorageCleanupService', () => {
         'unresolved',
       ]),
       rawPaths: expect.arrayContaining(['/uploads/org-b/shared.png']),
+      organizationId: 'org-1',
+      storageProviderId: null,
+      storageConfig: null,
     });
     const calledKeys =
       fileRepository.findStorageReference.mock.calls[0][0].identityKeys;

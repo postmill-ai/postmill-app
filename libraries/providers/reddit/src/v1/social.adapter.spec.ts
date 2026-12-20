@@ -26,6 +26,7 @@ const { FakeWebSocket, sockets } = vi.hoisted(() => {
 vi.mock('ws', () => ({ default: FakeWebSocket }));
 
 import {
+  SocialCommentAmbiguousError,
   SocialCommentPartialError,
   SocialPostPartialError,
   SocialRateLimitError,
@@ -46,6 +47,18 @@ class NonRetriableBadBodyError extends Error {
   }
 }
 
+class NonRetriableRefreshTokenError extends Error {
+  override name = 'RefreshTokenError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = ''
+  ) {
+    super(message);
+  }
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return {
     status,
@@ -61,7 +74,7 @@ function setupPorts(undiciFetch: (url: string) => Promise<Response>) {
     ssrfSafeDispatcher: undefined,
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: undiciFetch as any,
-    RefreshTokenError: class extends Error {},
+    RefreshTokenError: NonRetriableRefreshTokenError,
     BadBodyError: NonRetriableBadBodyError,
     timer: vi.fn(async () => {}),
     sharp: undefined as any,
@@ -685,6 +698,26 @@ describe('RedditProvider.post — submit websocket', () => {
     vi.useRealTimers();
   });
 
+  const mockSubmitWithSubmittedLookup = (
+    submittedChildren: any[],
+    urls: string[] = []
+  ) =>
+    setupPorts(async (url) => {
+      urls.push(url);
+      if (url.includes('/api/submit')) {
+        return jsonResponse({
+          json: { data: { websocket_url: 'wss://reddit.test/submit' } },
+        });
+      }
+      if (url.includes('/api/v1/me')) {
+        return jsonResponse({ name: 'alice' });
+      }
+      if (url.includes('/user/alice/submitted')) {
+        return jsonResponse({ data: { children: submittedChildren } });
+      }
+      return jsonResponse({});
+    });
+
   it('resolves with the fallback when the socket never sends a message', async () => {
     mockWebsocketSubmit();
     vi.useFakeTimers();
@@ -698,10 +731,154 @@ describe('RedditProvider.post — submit websocket', () => {
       expect(sockets[0].url).toBe('wss://reddit.test/submit');
       expect(response.postId).toBe('');
       expect(response.releaseURL).toBe('');
+      expect(response.status).toBe('outcome_unknown');
       expect(sockets[0].close).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('recovers the published id from the submitted listing when the socket stays silent', async () => {
+    const urls: string[] = [];
+    const submitTime = 1_766_150_400;
+    mockSubmitWithSubmittedLookup(
+      [
+        child({
+          id: 'older',
+          title: 'one',
+          subreddit: 'one',
+          created_utc: submitTime - 3600,
+          permalink: '/r/one/comments/older/a_title/',
+        }),
+        child({
+          id: 'abc123',
+          title: 'one',
+          subreddit: 'one',
+          created_utc: submitTime + 2,
+          permalink: '/r/one/comments/abc123/a_title/',
+        }),
+        child({
+          id: 'wrong-title',
+          title: 'two',
+          subreddit: 'one',
+          created_utc: submitTime + 3,
+          permalink: '/r/one/comments/wrong-title/a_title/',
+        }),
+        child({
+          id: 'wrong-subreddit',
+          title: 'one',
+          subreddit: 'two',
+          created_utc: submitTime + 4,
+          permalink: '/r/two/comments/wrong-subreddit/a_title/',
+        }),
+      ],
+      urls
+    );
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(submitTime * 1000);
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(urls.some((url) => url.includes('/user/alice/submitted'))).toBe(true);
+      expect(response.postId).toBe('abc123');
+      expect(response.releaseURL).toBe(
+        'https://www.reddit.com/r/one/comments/abc123/a_title/'
+      );
+      expect(response.status).toBe('published');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an older same-title same-subreddit post and reports outcome_unknown', async () => {
+    const submitTime = 1_766_150_400;
+    mockSubmitWithSubmittedLookup([
+      child({
+        id: 'previous-post',
+        title: 'one',
+        subreddit: 'one',
+        created_utc: submitTime - 3600,
+        permalink: '/r/one/comments/previous-post/a_title/',
+      }),
+    ]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(submitTime * 1000);
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(response.status).toBe('outcome_unknown');
+      expect(response.postId).toBe('');
+      expect(response.releaseURL).toBe('');
+      expect(response.error).toContain('Publish outcome unknown');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports outcome_unknown when the submitted-listing lookup finds no match', async () => {
+    const submitTime = 1_766_150_400;
+    mockSubmitWithSubmittedLookup([
+      child({
+        id: 'other',
+        title: 'unrelated title',
+        subreddit: 'one',
+        created_utc: submitTime + 2,
+        permalink: '/r/one/comments/other/a_title/',
+      }),
+      child({
+        id: 'wrong-subreddit',
+        title: 'one',
+        subreddit: 'two',
+        created_utc: submitTime + 3,
+        permalink: '/r/two/comments/wrong-subreddit/a_title/',
+      }),
+    ]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(submitTime * 1000);
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(response.status).toBe('outcome_unknown');
+      expect(response.postId).toBe('');
+      expect(response.releaseURL).toBe('');
+      expect(response.error).toContain('Publish outcome unknown');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports outcome_unknown without throwing when the submitted lookup fails', async () => {
+    const provider = new RedditProvider();
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => {});
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        return jsonResponse({
+          json: { data: { websocket_url: 'wss://reddit.test/submit' } },
+        });
+      }
+      if (url.includes('/api/v1/me')) {
+        throw new Error('lookup unavailable https://oauth.reddit.com/?token=secret');
+      }
+      return jsonResponse({});
+    });
+
+    const promise = provider.post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].emit('close');
+    const [response] = await promise;
+
+    expect(response.status).toBe('outcome_unknown');
+    expect(response.postId).toBe('');
+    expect(response.releaseURL).toBe('');
   });
 
   it('resolves with the fallback without throwing when the socket errors', async () => {
@@ -1330,5 +1507,177 @@ describe('RedditProvider.createComment', () => {
     expect(error).toBeInstanceOf(SocialCommentPartialError);
     expect(error.comments.map((c: any) => c.platformCommentId)).toEqual(['c1']);
     expect(error.message).toContain('did not return the created comment id');
+  });
+});
+
+describe('RedditProvider.replyToComment outcomes', () => {
+  const reply = (provider: RedditProvider) =>
+    provider.replyToComment(
+      'id',
+      'token',
+      'post-1',
+      'parent-1',
+      'hello',
+      {} as any
+    );
+
+  const providerWithJson = (body: unknown) => {
+    const provider = new RedditProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => body,
+    }));
+    (provider as any).fetch = fetchMock;
+    return { provider, fetchMock };
+  };
+
+  beforeEach(() => {
+    setupPorts(async () => jsonResponse({}));
+  });
+
+  it('replies to the comment id and returns the created reply', async () => {
+    const { provider, fetchMock } = providerWithJson({
+      json: {
+        data: {
+          things: [
+            {
+              data: {
+                id: 'c1',
+                author: 'alice',
+                author_fullname: 't2_alice',
+                created_utc: 1000,
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reply(provider);
+
+    const body = fetchMock.mock.calls[0][1].body as URLSearchParams;
+    expect(body.get('thing_id')).toBe('t1_parent-1');
+    expect(body.get('text')).toBe('hello');
+    expect(result).toMatchObject({
+      platformCommentId: 'c1',
+      parentPlatformCommentId: 'parent-1',
+      author: { id: 't2_alice', name: 'alice', username: 'alice' },
+      content: 'hello',
+      createdAt: new Date(1000_000).toISOString(),
+    });
+  });
+
+  it('maps a RATELIMIT body to a retriable rate-limit error, not an empty-id DTO', async () => {
+    const { provider } = providerWithJson({
+      json: {
+        errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+      },
+    });
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+  });
+
+  it('maps a permanent body rejection to a definite BadBody error, not an ambiguous outcome', async () => {
+    const { provider } = providerWithJson({
+      json: {
+        errors: [['THREAD_LOCKED', 'The thread is locked', 'thread']],
+      },
+    });
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(400);
+    expect(error.message).toContain('The thread is locked');
+  });
+
+  it('rethrows a RefreshToken error unchanged', async () => {
+    const provider = new RedditProvider();
+    const refreshError = new NonRetriableRefreshTokenError(
+      'reddit',
+      '{}',
+      '{}',
+      'refresh required'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(reply(provider)).rejects.toBe(refreshError);
+  });
+
+  it('rethrows a definite 4xx BadBody error unchanged', async () => {
+    const provider = new RedditProvider();
+    const rejection = new NonRetriableBadBodyError(
+      'reddit',
+      '{}',
+      '{}',
+      'Reddit rejected the reply',
+      403
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rejection;
+    });
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('treats a 5xx BadBody error as ambiguous and preserves the status', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new NonRetriableBadBodyError(
+        'reddit',
+        '{}',
+        '{}',
+        'Unknown Error',
+        502
+      );
+    });
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(502);
+    expect(error.message).toContain('did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on Reddit before trying again');
+  });
+
+  it('treats a lost response as ambiguous', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on Reddit before trying again');
+  });
+
+  it('treats a malformed response body as ambiguous', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+  });
+
+  it('treats a success body without a comment id as ambiguous', async () => {
+    const { provider } = providerWithJson({
+      json: { data: { things: [{ data: { id: '' } }] } },
+    });
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on Reddit before trying again');
   });
 });

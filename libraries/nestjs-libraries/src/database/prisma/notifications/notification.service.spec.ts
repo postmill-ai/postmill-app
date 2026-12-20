@@ -600,6 +600,96 @@ describe('NotificationService', () => {
     );
   });
 
+  it('KAN-2791: does not enqueue digest rows for placeholder login addresses', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'wallet_abc' } },
+        { user: { id: 'user-3', email: 'farcaster_1' } },
+        { user: { id: 'user-4', email: 'fb_1@facebook.login.postmill.local' } },
+      ],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({
+      'user-1': 'daily',
+      'user-2': 'daily',
+      'user-3': 'daily',
+      'user-4': 'daily',
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).toHaveBeenCalledWith(
+      ['user-1'],
+      expect.any(Function)
+    );
+    expect(mockGetDigestFrequencies).toHaveBeenCalledWith(
+      ['user-1'],
+      mockTransactionClient
+    );
+    expect(mockEnqueueMany).toHaveBeenCalledWith(
+      ['user-1'],
+      'org-1',
+      expect.any(Object),
+      mockTransactionClient
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2791: skips email for placeholder login addresses but keeps in-app delivery', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'wallet_abc' } },
+      ],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      channels: { email: true, push: false, inApp: true, comms: false },
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      'Message',
+      'top',
+      undefined
+    );
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ['user-1', 'user-2'] })
+    );
+  });
+
+  it('KAN-2791: does not enqueue or send digest emails without an email provider', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    vi.mocked(emailService.hasProvider).mockReturnValue(false);
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).not.toHaveBeenCalled();
+    expect(mockGetDigestFrequencies).not.toHaveBeenCalled();
+    expect(mockEnqueueMany).not.toHaveBeenCalled();
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('reads digest frequencies and enqueues inside the per-user lock', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
@@ -1156,6 +1246,58 @@ describe('NotificationService', () => {
       expect(options.message).toContain('Verify the channel');
       expect(options.title).not.toMatch(/failure|could not be published/i);
       expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBeUndefined();
+      expect(options.metadata.releaseURLs).toBeUndefined();
+    });
+
+    it('names each already-resolved destination and links its release URL on a partial outcome_unknown', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/,https://www.reddit.com/r/two/comments/def456/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        'Publish outcome unknown: verify the channel.',
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'r/one (https://www.reddit.com/r/one/comments/abc123/a_title/)'
+      );
+      expect(options.message).toContain(
+        'r/two (https://www.reddit.com/r/two/comments/def456/a_title/)'
+      );
+      expect(options.message).toContain('Verify the channel');
+      expect(options.title).not.toMatch(/failure|could not be published/i);
+      expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBe(
+        'https://www.reddit.com/r/one/comments/abc123/a_title/'
+      );
+      expect(options.metadata.releaseURL).toBe(releaseURL);
+      expect(options.metadata.releaseURLs).toEqual([
+        'https://www.reddit.com/r/one/comments/abc123/a_title/',
+        'https://www.reddit.com/r/two/comments/def456/a_title/',
+      ]);
+    });
+
+    it('does not repeat resolved URLs already named in the review message', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message.split(releaseURL)).toHaveLength(2);
     });
   });
 
@@ -2077,28 +2219,70 @@ describe('NotificationService', () => {
         },
       });
 
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Signature: Bob',
+        'post-1',
+        undefined,
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123'
+      );
+
+      const expectedMessage =
+        'Your post on Signature: Bob could not be published. timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]';
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Post publish failure',
+        expectedMessage,
+        'top',
+        undefined
+      );
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('Post publish failure');
+      expect(created.content).toBe(expectedMessage);
+      expect(created.metadata.integrationName).toBe('Signature: Bob');
+      expect(JSON.stringify(created)).not.toContain('SECRET');
+      expect(JSON.stringify(created)).toContain('[REDACTED]');
+    });
+
+    it('preserves user-authored post_failed text while redacting error metadata', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+
       await service.notify({
         orgId: 'org-1',
         category: 'post_failed',
-        title: 'Post failed',
-        message: 'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        title: 'Post failed on Signature: Bob',
+        message:
+          'Your post on Signature: Bob could not be published. password: y ?code=X',
         metadata: {
           postId: 'post-1',
-          errMessage: '{"access_token":"SECRET456"}',
+          integrationName: 'Signature: Bob',
+          errorMessage: 'request https://api.example/?access_token=SECRET456 failed',
+          error_message: 'client_secret=SECRET789',
+          content: 'password: y ?code=X',
         },
         channels: { email: true, push: true, inApp: true, comms: false },
       });
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Post failed',
-        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]',
+        'Post failed on Signature: Bob',
+        'Your post on Signature: Bob could not be published. password: y ?code=X',
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
-      expect(JSON.stringify(created)).not.toContain('SECRET');
-      expect(JSON.stringify(created)).toContain('[REDACTED]');
+      expect(created.content).toBe(
+        'Your post on Signature: Bob could not be published. password: y ?code=X'
+      );
+      expect(created.metadata).toEqual({
+        postId: 'post-1',
+        integrationName: 'Signature: Bob',
+        errorMessage: 'request https://api.example/?access_token=[REDACTED] failed',
+        error_message: 'client_secret=[REDACTED]',
+        content: 'password: y ?code=X',
+      });
     });
 
     it('keeps layered post-publish redaction idempotent through actual notify delivery', async () => {
@@ -2138,27 +2322,35 @@ describe('NotificationService', () => {
       );
     });
 
-    it('preserves ordinary prose and post content while redacting credential-named metadata', async () => {
+    it('preserves user-authored notification text and metadata while redacting error fields', async () => {
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
       });
       const prose =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=X password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notify({
         orgId: 'org-1',
-        category: 'announcements',
-        title: 'Basic information',
+        category: 'comments',
+        title: 'New reply from Signature: Bob',
         message: prose,
         metadata: {
           postId: 'post-1',
           code: 'E123',
           key: 'not-secret',
-          access_token: 'SECRET123',
+          content: prose,
+          replyMessage: 'password: y',
+          authorName: 'Signature: Bob',
+          token: 'user-value',
+          secret: 'user-value',
+          signature: 'Bob',
+          cookie: 'user-value',
+          password: 'y',
+          error:
+            'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
           nested: {
-            client_secret: 'SECRET456',
-            refreshToken: ['SECRET789'],
-            label: 'Release notes',
+            errMessage: 'client_secret=SECRET456',
+            content: prose,
           },
         },
         channels: { email: true, push: true, inApp: true, comms: false },
@@ -2166,22 +2358,31 @@ describe('NotificationService', () => {
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Basic information',
+        'New reply from Signature: Bob',
         prose,
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('New reply from Signature: Bob');
       expect(created.content).toBe(prose);
       expect(created.metadata).toEqual({
         postId: 'post-1',
         code: 'E123',
         key: 'not-secret',
-        access_token: '[REDACTED]',
+        content: prose,
+        replyMessage: 'password: y',
+        authorName: 'Signature: Bob',
+        token: 'user-value',
+        secret: 'user-value',
+        signature: 'Bob',
+        cookie: 'user-value',
+        password: 'y',
+        error:
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
         nested: {
-          client_secret: '[REDACTED]',
-          refreshToken: '[REDACTED]',
-          label: 'Release notes',
+          errMessage: 'client_secret=[REDACTED]',
+          content: prose,
         },
       });
     });
@@ -2192,7 +2393,7 @@ describe('NotificationService', () => {
       });
       mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
       const content =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=SAVE20 password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notifyCommentDigest('org-1', 8, [
         {
@@ -2438,10 +2639,69 @@ describe('NotificationService', () => {
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
     });
 
+    it('KAN-2791: deletes an undefined-send batch and continues to later batches', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-2', deliveryId: 'd-2', title: 'T2', message: 'M2' }),
+        ])
+        .mockResolvedValueOnce([]);
+      vi.mocked(emailService.sendEmailSync)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ status: 'sent', logId: 'log-2' });
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockClaimPendingForUser).toHaveBeenCalledTimes(3);
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(2);
+      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-2', 'c-1']]);
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('KAN-2791: deletes a flush batch for a synthetic placeholder recipient without calling the provider', async () => {
+      mockGetUserEmail.mockResolvedValue('fb_1@facebook.login.postmill.local');
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-2', deliveryId: 'd-2', title: 'T2', message: 'M2' }),
+        ])
+        .mockResolvedValueOnce([]);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(
+        new Error('provider rejected undeliverable domain')
+      );
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
     it('keeps the claimed batch and stops when the flush send is skipped', async () => {
       mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
       mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
-      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce(undefined);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce({
+        status: 'skipped',
+        logId: 'log-skip',
+      });
 
       const result = await service.updatePreferences('user-1', {
         digestFrequency: 'instant',

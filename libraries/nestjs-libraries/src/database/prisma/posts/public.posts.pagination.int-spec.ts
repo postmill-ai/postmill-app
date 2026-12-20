@@ -83,7 +83,7 @@ describe('public posts pagination SQL (integration)', () => {
 
       const repository = makeRepository(prisma);
       const seen: string[] = [];
-      let cursor: string | undefined;
+      let nextCursor: string | undefined;
 
       for (let pages = 0; pages < 20; pages += 1) {
         const result = await repository.getPosts(
@@ -92,7 +92,7 @@ describe('public posts pagination SQL (integration)', () => {
             startDate: '2026-06-01T00:00:00.000Z',
             endDate: '2026-06-03T23:59:59.999Z',
             limit: 1,
-            ...(cursor ? { cursor } : {}),
+            ...(nextCursor ? { nextCursor } : {}),
           } as any,
           undefined,
           { complete: true }
@@ -104,7 +104,7 @@ describe('public posts pagination SQL (integration)', () => {
           )
         );
         if (result.length <= 1) break;
-        cursor = encodePublicPostsCursor(page[page.length - 1]);
+        nextCursor = encodePublicPostsCursor(page[page.length - 1]);
       }
 
       expect(seen).toEqual([

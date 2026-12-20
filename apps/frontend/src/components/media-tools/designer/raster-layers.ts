@@ -346,6 +346,28 @@ export const commitBuffer = async (
   return canvas ? commitCanvas(canvas, id, fetchFn) : null;
 };
 
+/**
+ * Delete an uploaded commit the document never adopted.
+ *
+ * Async paint and rebake writes can be refused after the upload has already
+ * stored an internal design-asset File row. Leaving it behind strands storage
+ * with no reference from the document; callers reconcile their buffers and
+ * discard the upload, and disclose its retention if this cleanup fails.
+ */
+export const discardCommit = async (
+  result: CommitResult | null,
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>
+): Promise<boolean> => {
+  if (!result) return true;
+  if (!result.fileId) return false;
+  try {
+    const res = await fetchFn(`/files/${result.fileId}`, { method: 'DELETE' });
+    return !!res?.ok;
+  } catch {
+    return false;
+  }
+};
+
 /** A blank raster element sized to the current output. */
 export const buildRasterElement = (
   width: number,

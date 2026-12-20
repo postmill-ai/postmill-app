@@ -47,13 +47,16 @@ const HANDSHAKE_BODY_ROUTES = [
   /^\/settings\/comms\/oauth\/[^/]+\/callback\/?$/,
   /^\/settings\/shortlinks\/config\/[^/]+\/oauth\/callback\/?$/,
   /^\/auth\/activate\/?$/,
+  /^\/auth\/verify-email\/?$/,
 ];
 
-// Activation emails link to `/auth/activate/<jwt>` and reset emails to
-// `/auth/forgot/<token>`; the pages POST to the body routes above. A same-origin
-// page sends its own URL as `Referer`, so the token can reach request URLs,
-// referers and navigation breadcrumbs even when the body field is redacted.
-const TOKEN_PATH = /(\/auth\/(?:activate|forgot)\/)[^/?#]+/g;
+// Activation emails link to `/auth/activate/<jwt>`, reset emails to
+// `/auth/forgot/<token>`, and email-verification emails to
+// `/auth/verify-email/<jwt>`; the pages POST to the body routes above. A
+// same-origin page sends its own URL as `Referer`, so the token can reach
+// request URLs, referers and navigation breadcrumbs even when the body field is
+// redacted.
+const TOKEN_PATH = /(\/auth\/(?:activate|forgot|verify-email)\/)[^/?#]+/g;
 
 const SENSITIVE_LOG_ATTRIBUTES = new Set([
   'user.email', 'user.name', 'user.username',

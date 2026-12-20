@@ -43,17 +43,22 @@ const DETAIL_MAX = 300;
 
 // A caller-closed request (chat Stop, a cancelled HTTP request, or an abort
 // signalled through AbortSignal) is not a provider failure. The AI SDK rejects
-// an aborted `doGenerate`/`doStream` with an `AbortError`, and `safeFetch`
-// rethrows a caller-owned abort as a plain Error, so recognize both shapes.
-// Callers must keep this out of provider health and circuit-breaker accounting:
-// five user cancellations must not pause the org's provider.
+// an aborted `doGenerate`/`doStream` with an `AbortError`; LangChain surfaces
+// caller aborts as `ModelAbortError` (@langchain/core) or, in
+// @langchain/openai's streaming code, a plain `Error('AbortError')`; and
+// `safeFetch` rethrows a caller-owned abort as a plain Error, so recognize all
+// these shapes. Callers must keep this out of provider health and
+// circuit-breaker accounting: five user cancellations must not pause the org's
+// provider.
 export function isCallerCancellation(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; code?: string; message?: string };
   return (
     e.name === 'AbortError' ||
+    e.name === 'ModelAbortError' ||
     e.code === 'ABORT_ERR' ||
-    (typeof e.message === 'string' && /aborted by the caller/i.test(e.message))
+    (typeof e.message === 'string' &&
+      (/aborted by the caller/i.test(e.message) || e.message.trim() === 'AbortError'))
   );
 }
 
