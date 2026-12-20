@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "Teks promosi",
   "designer_copy_type": "Jenis teks",
   "designer_couldnt_read_layer": "Tidak dapat membaca piksel lapisan tersebut",
+  "designer_layer_save_failed": "Tidak dapat menyimpan lapisan itu. Lapisan mungkin hilang, terkunci, atau dibekukan.",
   "designer_create_clipping_mask": "Buat masker kliping",
   "designer_creating_drafts_ellipsis": "Membuat draf...",
   "designer_curves_editor": "Editor kurva",

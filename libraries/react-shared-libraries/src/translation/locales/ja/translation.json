@@ -7663,6 +7663,7 @@
   "designer_copy_promotion": "プロモーションコピー",
   "designer_copy_type": "コピーの種類",
   "designer_couldnt_read_layer": "そのレイヤーのピクセルを読み取れませんでした",
+  "designer_layer_save_failed": "そのレイヤーを保存できませんでした。削除されたか、ロックまたは固定されている可能性があります。",
   "designer_create_clipping_mask": "クリッピングマスクを作成",
   "designer_creating_drafts_ellipsis": "下書きを作成中...",
   "designer_curves_editor": "曲線エディター",

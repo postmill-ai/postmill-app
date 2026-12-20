@@ -7670,6 +7670,7 @@
   "designer_copy_promotion": "Testo promozionale",
   "designer_copy_type": "Tipo di testo",
   "designer_couldnt_read_layer": "Impossibile leggere i pixel di quel livello",
+  "designer_layer_save_failed": "Impossibile salvare quel livello. Potrebbe mancare, essere bloccato o congelato.",
   "designer_create_clipping_mask": "Crea maschera di ritaglio",
   "designer_creating_drafts_ellipsis": "Creazione bozze...",
   "designer_curves_editor": "Editor delle curve",
