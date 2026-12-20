@@ -375,6 +375,34 @@ super-admin branch to the billing path.
   mint. The minted `v2:` code is redeemed by the org at `POST /billing/lifetime`
   (`billing:manage`); only minting is operator-only. Must stay in `authenticatedController`.
 
+## First-purchase paywall (workspace gate)
+
+With billing on, a user can register, join, and log in, but a workspace with no
+live plan is gated behind `FirstBillingComponent` (the plan picker) until it has
+one. No app route or setup is usable before that. The rule lives in:
+
+- `GET /user/self` returns **`hasLivePlan`**: `true` whenever billing is off,
+  and otherwise whether the org has a live `Subscription` row
+  (`isSubscriptionLive` — active, in dunning grace, or within the `cancelAt`
+  slack). Do not key the paywall on `tier`: the server still returns `STARTER`
+  as the tier fallback for an org without a plan so the existing quota gates and
+  the publish-time plan check keep working. Those server-side fallbacks are
+  intentionally unchanged.
+- `LayoutComponent` (and `SetupShell`, so onboarding cannot bypass it) renders
+  the gate when `billingEnabled && isGeneral && !user.hasLivePlan`. It runs
+  before the incomplete-setup redirect so a newly registered owner lands on the
+  plan picker, not `/setup`.
+- The gate must not block logout, the organization switcher, accepting an invite
+  into another organization (the proxy's `?org=` join runs before the shell),
+  leaving the organization, account deletion, email verification, or the
+  billing/checkout routes themselves. `/billing`, `/settings/subscription`, and
+  the self-scoped `/user/me` account area are exempt from the shell gate; logout,
+  the org switcher, and leave-organization are controls inside the gate.
+- Only a member with `billing:manage` gets the plan picker/checkout. A member
+  without it sees the ask-an-owner notice instead. The gate reads and clears the
+  `signup_plan` localStorage handoff written by `/auth?plan=…` so the signup
+  plan is preselected.
+
 ## Frontend surfaces
 
 - Pages: `apps/frontend/src/app/(app)/(site)/billing/` (checkout flow),
