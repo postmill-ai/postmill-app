@@ -5827,6 +5827,78 @@ describe('PostsService.getMissingContent VPN egress', () => {
   });
 });
 
+describe('PostsService.checkPostAnalytics — refresh retry bound', () => {
+  it('refreshes once and returns empty when post analytics keeps throwing RefreshTokenError', async () => {
+    vi.mocked(ioRedis.get).mockReset().mockResolvedValue(null as any);
+    vi.mocked(ioRedis.set).mockReset().mockResolvedValue('OK' as any);
+
+    const post = {
+      id: 'post-1',
+      releaseId: 'release-1',
+      integrationId: 'int-1',
+      integration: {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'instagram',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'ig-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+    const postAnalytics = vi
+      .fn()
+      .mockRejectedValue(new RefreshTokenError('instagram', '{}', ''));
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+        postAnalytics,
+        refreshWait: false,
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      mergeExternalInstanceDetails: vi.fn((_integration: any, details: any) => details),
+    };
+    const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' });
+    const service = new PostsService(
+      { getPostById: vi.fn().mockResolvedValue(post) } as any,
+      {} as any,
+      integrationManager as any,
+      { disconnectChannel: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { refresh } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.checkPostAnalytics('org-1', 'post-1', 30)
+    ).resolves.toEqual([]);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(postAnalytics).toHaveBeenCalledTimes(2);
+    // No analytics cache entry is written; the KAN-2784 failure marker is.
+    expect(ioRedis.set).not.toHaveBeenCalledWith(
+      'integration:org-1:post-1:30',
+      expect.anything(),
+      'EX',
+      expect.anything()
+    );
+    expect(ioRedis.set).toHaveBeenCalledWith(
+      'integration-failed:org-1:post-1:30',
+      '1',
+      'EX',
+      expect.any(Number)
+    );
+  });
+});
+
 describe('PostsService.checkPostAnalytics — thread children', () => {
   const buildService = (post: Record<string, any>) => {
     const postRepository = {

@@ -496,7 +496,7 @@ export class PostsService {
     } catch (e) {
       Logger.warn(`checkPostAnalytics error: ${(e as Error)?.message}`);
       await markFailed();
-      if (e instanceof RefreshTokenError) {
+      if (e instanceof RefreshTokenError && !forceRefresh) {
         return this.checkPostAnalytics(orgId, postId, date, true);
       }
     }

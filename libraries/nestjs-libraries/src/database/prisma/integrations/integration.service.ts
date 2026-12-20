@@ -813,7 +813,7 @@ export class IntegrationService {
         await ioRedis.del(failureKey).catch(() => undefined);
         return loadAnalytics;
       } catch (e) {
-        if (e instanceof RefreshToken) {
+        if (e instanceof RefreshToken && !forceRefresh) {
           return this.checkAnalytics(
             org,
             integration,
