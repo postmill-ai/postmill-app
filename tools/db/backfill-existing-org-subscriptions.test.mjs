@@ -61,6 +61,9 @@ function makePrismaFake({
     if (!where) {
       return true;
     }
+    if (where.id !== undefined && org.id !== where.id) {
+      return false;
+    }
     if (where.subscription?.is === null && subs.has(org.id)) {
       return false;
     }
@@ -122,6 +125,19 @@ function makePrismaFake({
         }
         store.set(args.where.id, { ...current, ...args.data });
         return store.get(args.where.id);
+      },
+      async updateMany(args) {
+        const matched = [...store.values()].filter((org) =>
+          matchesOrganization(org, args.where)
+        );
+        if (matched.length === 0) {
+          return { count: 0 };
+        }
+        orgUpdates.push(args);
+        for (const org of matched) {
+          store.set(org.id, { ...org, ...args.data });
+        }
+        return { count: matched.length };
       },
     },
     integration: {
@@ -199,6 +215,16 @@ function makePrismaFake({
             pendingOrgUpdates.push(args);
             return args.data;
           },
+          async updateMany(args) {
+            const matched = [...store.values()].filter((org) =>
+              matchesOrganization(org, args.where)
+            );
+            if (matched.length === 0) {
+              return { count: 0 };
+            }
+            pendingOrgUpdates.push(args);
+            return { count: matched.length };
+          },
         },
       };
       try {
@@ -209,9 +235,17 @@ function makePrismaFake({
         }
         for (const args of pendingOrgUpdates) {
           orgUpdates.push(args);
-          const current = store.get(args.where.id);
-          if (current) {
-            store.set(args.where.id, { ...current, ...args.data });
+          const ids =
+            args.where?.id !== undefined
+              ? [args.where.id]
+              : [...store.values()]
+                  .filter((org) => matchesOrganization(org, args.where))
+                  .map((org) => org.id);
+          for (const id of ids) {
+            const current = store.get(id);
+            if (current) {
+              store.set(id, { ...current, ...args.data });
+            }
           }
         }
         return result;
@@ -697,6 +731,46 @@ test('a concurrent subscription created after the snapshot is skipped without ov
   assert.deepEqual(report.failed, []);
   assert.deepEqual(subs.get('org-race'), existing);
   assert.equal(orgUpdates.length, 0, 'a skipped org must not be rebound to manual');
+});
+
+test('a paymentId bound after the selection snapshot is skipped and the grant is rolled back', async () => {
+  let fake;
+  fake = makePrismaFake({
+    organizations: [{ id: 'org-race', name: 'Race' }],
+    onCreate: async () => {
+      // Simulate a checkout binding the vendor customer after the selection
+      // snapshot and before this organization's transaction writes.
+      const current = fake.store.get('org-race');
+      fake.store.set('org-race', {
+        ...current,
+        paymentId: 'cus_open',
+        paymentProvider: 'stripe',
+      });
+    },
+  });
+
+  const report = await runBackfill({
+    prisma: fake.prisma,
+    tier: 'PRO',
+    createdBefore: CUTOFF,
+    apply: true,
+  });
+
+  assert.equal(report.planned, 1);
+  assert.deepEqual(report.granted, []);
+  assert.deepEqual(report.skipped, [
+    {
+      id: 'org-race',
+      name: 'Race',
+      reason: 'paymentId changed after selection',
+    },
+  ]);
+  assert.deepEqual(report.failed, []);
+  assert.equal(fake.subs.has('org-race'), false, 'subscription must roll back');
+  assert.equal(fake.writes.length, 0, 'no subscription may be committed');
+  assert.equal(fake.orgUpdates.length, 0, 'no org binding may be written');
+  assert.equal(fake.store.get('org-race').paymentId, 'cus_open');
+  assert.equal(fake.store.get('org-race').paymentProvider, 'stripe');
 });
 
 test('apply continues after a failure and reports the failed organization', async () => {

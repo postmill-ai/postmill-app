@@ -62,7 +62,9 @@ created strictly before the cutoff. Organizations with a `paymentId` (cancelled 
 checkouts, prior billing identities — KAN-2798) and organizations created at or after the cutoff are
 skipped and listed in the report, never granted a free plan or rebound; the report lists them in
 both dry-run and apply modes. An insert that loses a race to a concurrent subscription is reported
-skipped without touching the org binding. The dry run also lists organizations whose enabled
+skipped without touching the org binding, and an organization whose `paymentId` is bound after the
+selection snapshot fails a conditional (`paymentId: null`) update inside the transaction, rolling
+back the subscription insert and keeping the vendor customer binding. The dry run also lists organizations whose enabled
 channels or enabled members exceed the granted tier limits (their first billing event will prune
 them). `--json` prints the machine-readable report. Do not set a payment-provider key until the
 dry-run planned count is zero (only skipped organizations may remain). Run the tool once with a

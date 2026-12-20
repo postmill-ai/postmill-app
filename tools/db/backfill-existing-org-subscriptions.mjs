@@ -19,7 +19,9 @@
  * org payment ref `manual:<orgId>`, MONTHLY period, the tier's channel cap)
  * and only inserts where no Subscription row exists, so it never overwrites a
  * paid, lifetime or soft-deleted row. A concurrent insert loses with P2002 and
- * is reported as skipped.
+ * is reported as skipped; a billing identity (`paymentId`) bound after the
+ * selection snapshot fails the conditional organization update, rolls back the
+ * subscription insert, and is reported as skipped too.
  *
  * Re-runs: run this tool exactly once with a cutoff before billing is enabled.
  * With the same cutoff, a second run skips already-granted organizations (they
@@ -123,6 +125,23 @@ export function buildManualGrant(
 
 function isUniqueViolation(error) {
   return error?.code === 'P2002';
+}
+
+const PAYMENT_IDENTITY_CHANGED_CODE = 'PAYMENT_IDENTITY_CHANGED';
+
+class PaymentIdentityChangedError extends Error {
+  constructor() {
+    super('organization payment identity changed after selection');
+    this.name = 'PaymentIdentityChangedError';
+    this.code = PAYMENT_IDENTITY_CHANGED_CODE;
+  }
+}
+
+function isPaymentIdentityChanged(error) {
+  return (
+    error instanceof PaymentIdentityChangedError ||
+    error?.code === PAYMENT_IDENTITY_CHANGED_CODE
+  );
 }
 
 function normalizeCreatedBefore(value) {
@@ -304,10 +323,15 @@ export async function runBackfill({
     try {
       await prisma.$transaction(async (tx) => {
         await tx.subscription.create({ data: grant.subscription });
-        await tx.organization.update({
-          where: { id: org.id },
+        // Re-check the billing identity atomically: a checkout or payment
+        // provider binding may have set paymentId after the selection snapshot.
+        const { count } = await tx.organization.updateMany({
+          where: { id: org.id, paymentId: null },
           data: grant.organization,
         });
+        if (count !== 1) {
+          throw new PaymentIdentityChangedError();
+        }
       });
       report.granted.push(org.id);
     } catch (error) {
@@ -318,6 +342,16 @@ export async function runBackfill({
           id: org.id,
           name: org.name ?? null,
           reason: 'subscription already exists',
+        });
+        continue;
+      }
+      if (isPaymentIdentityChanged(error)) {
+        // A payment identity was bound after the snapshot. The transaction
+        // rolled back the subscription insert and kept the vendor binding.
+        report.skipped.push({
+          id: org.id,
+          name: org.name ?? null,
+          reason: 'paymentId changed after selection',
         });
         continue;
       }
