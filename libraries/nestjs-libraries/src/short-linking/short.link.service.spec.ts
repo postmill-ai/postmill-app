@@ -427,6 +427,13 @@ describe('ShortLinkService', () => {
       ['a CJK slug', 'https://zh.wikipedia.org/wiki/中文'],
       ['a hiragana slug', 'https://ja.wikipedia.org/wiki/お知らせ'],
       ['a hiragana query value', 'https://example.com/search?q=こんにちは'],
+      ['a Katakana slug', 'https://ja.wikipedia.org/wiki/ラーメン'],
+      ['a Katakana query value', 'https://example.com/search?q=ラーメン'],
+      [
+        'a mixed Han/Katakana slug',
+        'https://ja.wikipedia.org/wiki/東京タワー',
+      ],
+      ['a halfwidth Katakana slug', 'https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ'],
       ['a Cyrillic hostname and path', 'https://пример.рф/путь'],
       ['a mixed Latin/Cyrillic hostname', 'https://example.рф/path'],
       ['a CJK hostname', 'https://例え.jp/path'],

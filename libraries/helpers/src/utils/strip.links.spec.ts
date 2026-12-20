@@ -158,9 +158,27 @@ describe('stripLinks', () => {
     );
   });
 
+  it('removes URLs with Katakana prolonged sound marks', () => {
+    expect(stripLinks('Read https://ja.wikipedia.org/wiki/ラーメン now')).toBe(
+      'Read now'
+    );
+    expect(
+      stripLinks('Read https://example.com/search?q=ラーメン now')
+    ).toBe('Read now');
+    expect(
+      stripLinks('Read https://ja.wikipedia.org/wiki/東京タワー now')
+    ).toBe('Read now');
+    expect(stripLinks('Read https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ now')).toBe(
+      'Read now'
+    );
+  });
+
   it('keeps glued CJK prose after a CJK slug', () => {
     expect(
       stripLinks('詳細はhttps://example.com/wiki/中文をご覧ください')
+    ).toBe('詳細はをご覧ください');
+    expect(
+      stripLinks('詳細はhttps://example.com/wiki/ラーメンをご覧ください')
     ).toBe('詳細はをご覧ください');
   });
 
@@ -286,6 +304,24 @@ describe('extractLinks', () => {
     ).toEqual(['https://example.com/search?q=こんにちは']);
   });
 
+  it('keeps Katakana slugs and query values with prolonged sound marks whole', () => {
+    expect(
+      extractLinks('See https://ja.wikipedia.org/wiki/ラーメン now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/ラーメン']);
+    expect(
+      extractLinks('See https://example.com/search?q=ラーメン now')
+    ).toEqual(['https://example.com/search?q=ラーメン']);
+    expect(
+      extractLinks('See https://ja.wikipedia.org/wiki/東京タワー now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/東京タワー']);
+    expect(
+      extractLinks('See https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ']);
+    expect(
+      extractLinks('詳細はhttps://example.com/wiki/ラーメンをご覧ください')
+    ).toEqual(['https://example.com/wiki/ラーメン']);
+  });
+
   it('keeps glued non-Latin prose outside URLs', () => {
     expect(extractLinks('https://example.com/pageподробнее')).toEqual([
       'https://example.com/page',
@@ -320,6 +356,10 @@ describe('linkRegex', () => {
     'https://ja.wikipedia.org/wiki/東京_(city)',
     'https://ja.wikipedia.org/wiki/お知らせ',
     'https://example.com/search?q=こんにちは',
+    'https://ja.wikipedia.org/wiki/ラーメン',
+    'https://example.com/search?q=ラーメン',
+    'https://ja.wikipedia.org/wiki/東京タワー',
+    'https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ',
     'https://пример.рф/путь',
     'https://example.рф/path',
     'https://例え.jp/path',
@@ -475,6 +515,30 @@ describe('permissive links', () => {
     expect(
       extractPermissiveLinks('See https://example.com/search?q=こんにちは now')
     ).toEqual(['https://example.com/search?q=こんにちは']);
+  });
+
+  it('keeps Katakana slugs and query values with prolonged sound marks whole', () => {
+    expect(
+      extractPermissiveLinks('See https://ja.wikipedia.org/wiki/ラーメン now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/ラーメン']);
+    expect(
+      extractPermissiveLinks(
+        'See https://example.com/search?q=ラーメン now'
+      )
+    ).toEqual(['https://example.com/search?q=ラーメン']);
+    expect(
+      extractPermissiveLinks(
+        'See https://ja.wikipedia.org/wiki/東京タワー now'
+      )
+    ).toEqual(['https://ja.wikipedia.org/wiki/東京タワー']);
+    expect(
+      extractPermissiveLinks('See https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ now')
+    ).toEqual(['https://ja.wikipedia.org/wiki/ﾗｰﾒﾝ']);
+    expect(
+      extractPermissiveLinks(
+        '詳細はhttps://example.com/wiki/ラーメンをご覧ください'
+      )
+    ).toEqual(['https://example.com/wiki/ラーメン']);
   });
 
   it('keeps glued non-Latin prose outside URLs', () => {

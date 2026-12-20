@@ -71,6 +71,7 @@ type ScriptFamily =
   | 'Latin'
   | 'Hiragana'
   | 'Katakana'
+  | 'SharedKana'
   | 'Han'
   | 'Hangul'
   | 'Cyrillic'
@@ -82,8 +83,14 @@ type ScriptFamily =
 
 const scriptFamily = (char: string, codePoint: number): ScriptFamily => {
   if (LATIN_CHAR.test(char)) return 'Latin';
-  if (HIRAGANA_CHAR.test(char)) return 'Hiragana';
-  if (KATAKANA_CHAR.test(char)) return 'Katakana';
+  const hiragana = HIRAGANA_CHAR.test(char);
+  const katakana = KATAKANA_CHAR.test(char);
+  // Shared Kana marks such as U+30FC (ー) and U+FF70 (ｰ) belong to both
+  // Hiragana and Katakana. Keep them as continuations instead of treating
+  // them as new Hiragana prose.
+  if (hiragana && katakana) return 'SharedKana';
+  if (hiragana) return 'Hiragana';
+  if (katakana) return 'Katakana';
   if (HAN_CHAR.test(char)) return 'Han';
   if (HANGUL_CHAR.test(char)) return 'Hangul';
   if (codePoint >= 0x0400 && codePoint <= 0x052f) return 'Cyrillic';
@@ -111,6 +118,17 @@ const canContinueRun = (
     // Hostname labels are unambiguous URL text and can mix Han, hiragana and
     // katakana (for example `例え.jp`).
     return true;
+  }
+  if (family === 'SharedKana') {
+    return (
+      run.family === 'Hiragana' ||
+      run.family === 'Katakana' ||
+      run.family === 'Han' ||
+      run.family === 'SharedKana'
+    );
+  }
+  if (run.family === 'SharedKana') {
+    return family === 'Hiragana' || family === 'Katakana' || family === 'Han';
   }
   if (run.startedWithHiragana) {
     return family === 'Han' || family === 'Katakana';
