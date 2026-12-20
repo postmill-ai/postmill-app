@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Gió",
   "designer_filter_zigzag": "Zích zắc",
   "designer_filter_failed": "Không thể áp dụng bộ lọc đó",
+  "designer_layer_cleanup_failed": "Không thể lưu lớp đó và không thể xóa bản sao đã tải lên. Bản sao vẫn được lưu trữ.",
   "designer_fit_to_canvas": "Khớp với khung vẽ",
   "designer_fit_to_frame": "Khớp với khung",
   "designer_fitted_to": "đã khớp với {{size}}px",

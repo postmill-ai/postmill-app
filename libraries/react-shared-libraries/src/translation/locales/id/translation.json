@@ -7735,6 +7735,7 @@
   "designer_filter_wind": "Angin",
   "designer_filter_zigzag": "ZigZag",
   "designer_filter_failed": "Tidak dapat menerapkan filter tersebut",
+  "designer_layer_cleanup_failed": "Tidak dapat menyimpan lapisan tersebut, dan salinan yang diunggah tidak dapat dihapus. Salinan itu tetap tersimpan.",
   "designer_fit_to_canvas": "Sesuaikan ke kanvas",
   "designer_fit_to_frame": "Sesuaikan ke bingkai",
   "designer_fitted_to": "disesuaikan ke {{size}}px",
