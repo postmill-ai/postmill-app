@@ -59,7 +59,8 @@ Fan-out mechanics (`notify`, :105-194):
    `recipientScoped = true` (:160-171; see "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
    fan-out filters, `Notifications.targetUserId` is also stored so the row is
    addressed only to that member; it is never stored for a filtered-out target.
-   Email: immediate or digest-routed. Push: per-user FCM send.
+   Email: immediate or digest-routed; delivery failures are logged and swallowed so a
+   retried caller never duplicates the committed in-app row. Push: per-user FCM send.
 5. **Comms (4th bucket)**: when `channels.comms`, the active-member ids are handed to
    `CommsDeliveryService.sendToUsers` (`libraries/nestjs-libraries/src/comms/`), which DMs
    linked chat apps (Slack/Telegram/Discord/Matrix/LINE). Gating is **only** each

@@ -480,13 +480,24 @@ export class NotificationService {
     }
 
     // Email channel: respect per-user digest frequency for digest-eligible items.
+    // The in-app row above is already committed; a throwing email step (lock
+    // timeout, transient event/email API error) must not fail notify(), or an
+    // Inngest step retry would insert another in-app row for every member.
+    // Push and comms already swallow delivery failures the same way.
     if (emailRecipients.length > 0) {
-      if (digest) {
-        await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
-      } else {
-        for (const recipient of emailRecipients) {
-          await this._sendNotificationEmail(recipient.email, title, message, html);
+      try {
+        if (digest) {
+          await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
+        } else {
+          for (const recipient of emailRecipients) {
+            await this._sendNotificationEmail(recipient.email, title, message, html);
+          }
         }
+      } catch (error) {
+        new Logger(NotificationService.name).error(
+          `Failed to deliver notification email for org ${orgId} (${category})`,
+          error as Error
+        );
       }
     }
 

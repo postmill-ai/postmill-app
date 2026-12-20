@@ -639,6 +639,84 @@ describe('NotificationService', () => {
     ).toBeLessThan(mockEnqueueMany.mock.invocationCallOrder[0]);
   });
 
+  it('KAN-2792: a throwing digest email route leaves exactly one in-app row and notify resolves', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'daily' });
+    mockWithUserLocks.mockRejectedValueOnce(
+      new Error('advisory lock transaction timeout')
+    );
+
+    const result = await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(result).toEqual({ inApp: true });
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2792: the Inngest step succeeds after a digest email failure so it cannot retry notify', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'daily' });
+    mockWithUserLocks.mockRejectedValueOnce(
+      new Error('advisory lock transaction timeout')
+    );
+
+    let stepAttempts = 0;
+    let notifyCalls = 0;
+    const stepRun = async <T,>(
+      _name: string,
+      fn: () => Promise<T>
+    ): Promise<T> => {
+      stepAttempts++;
+      return fn();
+    };
+
+    await expect(
+      stepRun('notify-published', () => {
+        notifyCalls++;
+        return service.notify({
+          orgId: 'org-1',
+          category: 'announcements',
+          title: 'Subject',
+          message: 'Message',
+          digest: true,
+        });
+      })
+    ).resolves.toEqual({ inApp: true });
+
+    expect(stepAttempts).toBe(1);
+    expect(notifyCalls).toBe(1);
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2792: a throwing immediate email send leaves the in-app row and notify resolves', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    vi.mocked(emailService.sendEmail).mockRejectedValueOnce(
+      new Error('email provider unavailable')
+    );
+
+    await expect(
+      service.notify({
+        orgId: 'org-1',
+        category: 'announcements',
+        title: 'Subject',
+        message: 'Message',
+      })
+    ).resolves.toEqual({ inApp: true });
+
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+  });
+
   it('skips digest emails when frequency is never', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
