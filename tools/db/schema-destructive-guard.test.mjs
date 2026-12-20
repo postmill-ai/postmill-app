@@ -3780,14 +3780,8 @@ test('optional COLUMN support does not change results for committed migrations',
     '20261208222653_inbox_phase1',
     '20261210195000_video_render_idempotency',
     '20261211120000_used_codes_unique_code',
-    '20261212000004_user_provider_identity_unique',
-    '20261212000005_add_file_storage_provider',
     '20261212091500_instance_identity_singleton',
     '20261212120000_analytics_org_cascade',
-    '20261213120000_campaign_copy_idempotency',
-    '20261215000000_media_job_credit_metering',
-    '20261218150000_email_log_delivery_identity_unique_idx',
-    '20261219000000_file_save_attempt_key_concurrent_idx',
   ]);
 });
 

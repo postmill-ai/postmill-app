@@ -1,23 +1,26 @@
--- KAN-2740: keep blank provider subjects out of the provider-identity key.
+-- KAN-2740: one Postmill user per real external provider subject.
 --
--- 20261212000004_user_provider_identity_unique normalised existing blank
--- providerId values once and then created a plain unique (providerName,
--- providerId) index. Pre-v2 binaries keep writing providerId = '' for LOCAL
--- accounts while a rolling deploy serves them, so the first such registration
--- after the migration inserted (LOCAL, '') and every later one failed with
--- P2002. Replace the index with a partial one that ignores blank subjects,
--- and repair any blank rows the old binaries wrote after the earlier migration.
+-- Accounts without a provider subject (LOCAL signups, team members) used to
+-- store providerId = ''. Postgres unique indexes treat NULLs as distinct, so
+-- normalise those rows to NULL to keep them out of the provider-identity key.
+-- Pre-v2 binaries keep writing providerId = '' for LOCAL accounts while a
+-- rolling deploy serves them, so the unique index is partial and ignores blank
+-- subjects; this migration also repairs any blanks written before it.
 --
--- Lock out writers while the cleanup and index swap run so an old replica
+-- A pre-constraint duplicate identity keeps its oldest account linked to the
+-- provider; the newer duplicates are unlinked rather than deleted so their
+-- users, organizations and data remain intact. Subsequent SSO logins converge
+-- deterministically on the oldest row.
+--
+-- Lock out writers while the cleanup and index build run so an old replica
 -- cannot insert between them. The repeatable boot reconciliation in
 -- BackfillService also nulls blanks left by old replicas after this migration.
 LOCK TABLE "User" IN SHARE ROW EXCLUSIVE MODE;
 
 UPDATE "User" SET "providerId" = NULL WHERE "providerId" = '';
 
--- Keep the dedup rule from 20261212000004_user_provider_identity_unique: the
--- oldest row keeps a duplicate provider identity, and newer duplicates are
--- unlinked rather than deleted so their users, organizations and data remain.
+-- Keep oldest provider identity linked and unlink newer duplicates instead of
+-- deleting their users, organizations and data.
 WITH ranked AS (
   SELECT
     "id",
@@ -33,7 +36,10 @@ SET "providerId" = NULL
 FROM ranked
 WHERE u."id" = ranked."id" AND ranked.rn > 1;
 
-DROP INDEX "User_providerName_providerId_key";
+-- IF EXISTS keeps fresh upgrades safe now that the earlier pre-v2
+-- provider-identity migration was folded into this one (KAN-2775); databases
+-- that already applied the old migration still drop its plain index.
+DROP INDEX IF EXISTS "User_providerName_providerId_key";
 
 CREATE UNIQUE INDEX "User_providerName_providerId_key"
 ON "User"("providerName", "providerId")

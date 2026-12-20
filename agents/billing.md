@@ -404,12 +404,12 @@ super-admin branch to the billing path.
   `{ success: false }`. Keep the reservation insert inside that transaction — a pre-check alone
   is a TOCTOU race.
 - **A redeemed lifetime code is a permanent tombstone.** `RedeemedLifetimeCode` has no
-  organization link (migration `20261211170000_redeemed_lifetime_code`), so it outlives the
+  organization link (migration `20261220000004_redeemed_lifetime_code`), so it outlives the
   redeeming org; `SubscriptionRepository.getCode` reads it after `UsedCodes`. Every redemption
   writes its tombstone in the same transaction as the grant. Do not delete these rows or make
   them org-scoped — a missing tombstone is what lets a deleted org's code be redeemed again.
 - **`UsedCodes` is the legacy-visible receipt.** v1.7.0 replicas check only `UsedCodes`, so
-  migration `20261218130000_lifetime_code_legacy_receipt` makes `UsedCodes.orgId` nullable,
+  migration `20261220000026_lifetime_code_legacy_receipt` makes `UsedCodes.orgId` nullable,
   backfills `RedeemedLifetimeCode` from existing receipts, and installs triggers that turn a direct
   or cascaded delete of an attached receipt into a detach (`orgId` -> NULL) and mirror every
   `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`). Organization/account
@@ -609,7 +609,7 @@ super-admin branch to the billing path.
 - **Manual grants address the org by id, never by a shared customer ref.** An operator can
   grant several orgs, so `addSubscription` binds `manual:<orgId>` and
   `createOrUpdateSubscription` hands the known `org` id to `modifySubscription`; pruning
-  then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
+  then targets that id. The `20261220000022_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.

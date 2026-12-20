@@ -282,15 +282,15 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
-receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
-(`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
-(`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
-(`20261212120002_add_ai_budget_reservations`), `NotificationDelivery`
+`RedeemedLifetimeCode` (`20261220000004_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
+receipt change (`20261220000026_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
+(`20261220000005_ai_rag_source_version`), `StorageCleanupTask`
+(`20261220000007_storage_cleanup_tasks`), `AIBudgetReservation`
+(`20261220000017_add_ai_budget_reservations`), `NotificationDelivery`
 (`20261217130000_notification_deliveries`), `SubscriptionGrantIntent`
 (`20261218170000_subscription_grant_intent`), `PaymentEventEffect`
 (`20261218230000_add_payment_event_effect`) and `OrganizationDeletionIntent`
-(`20261219120000_organization_deletion_intent`). The others add nullable or defaulted columns
+(`20261219130000_organization_deletion_intent`). The others add nullable or defaulted columns
 (`Subscription` schedule/expiry stamps, `File` usage, storage provenance
 (`storageProviderId`, `storageIdentityKeys`), save-media reconciliation (`saveAttemptKey`) and purge
 claim (`purgeClaimedAt`), `Design.folderId` / `isUserNamed`, `Post`
@@ -308,11 +308,12 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `Credits.jobId` / `AIMediaJob.creditDueAt`, `AIMediaJob.postCompletionState` and `AIMediaJob`
 timeline/extra-artifact fields). The `EmailLog` delivery-identity data migration
 `20261218140000_email_log_delivery_identity` deduplicates rows before
-`20261218150000_email_log_delivery_identity_unique_idx` builds the concurrent unique
-`(provider, providerMessageId, toAddress)` index, and
+`20261218150000_email_log_delivery_identity_unique_idx` attaches the unique
+`(provider, providerMessageId, toAddress)` table constraint, and
 `20261218234000_email_log_provider_message_idx_drop` drops the superseded lookup index;
-`20261219000000_file_save_attempt_key_concurrent_idx` builds the unique
-`File (organizationId, saveAttemptKey)` index concurrently,
+`20261220000027_file_save_attempt_key_unique_constraint` attaches the unique
+`File (organizationId, saveAttemptKey)` table constraint (both block writes to their table while
+the index builds),
 `20261219100000_file_ready_notice_pending_idx` adds the concurrent partial ready-notice sweep index
 on `File`, and `20261218234500_drop_unused_file_storage_identity_keys_empty_idx` retires the
 superseded empty-array storage-identity index.
@@ -322,7 +323,7 @@ superseded empty-array storage-identity index.
 `20261207210000_add_imported_posts` adds the
 `IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops
 `NOT NULL` from `Post.publishDate` and `Post.integrationId`;
-`20261212120001_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
+`20261220000016_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
 stays `NOT NULL` with its default), with per-recipient delivery staged in `NotificationDelivery` and
 materialized for legacy notifications by `BackfillService` on boot;
 `20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable;

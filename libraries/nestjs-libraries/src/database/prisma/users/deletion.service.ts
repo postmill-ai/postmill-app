@@ -900,7 +900,7 @@ export class DeletionService {
     // rolling upgrade. Detach them (`orgId` -> NULL) before the organization
     // delete cascades, while `RedeemedLifetimeCode` (no org link) stays the
     // permanent tombstone for new replicas. The trigger added in
-    // 20261218130000_lifetime_code_legacy_receipt does the same for older
+    // 20261220000026_lifetime_code_legacy_receipt does the same for older
     // replicas that delete UsedCodes explicitly.
     await tx.usedCodes.updateMany({
       where: { orgId },
