@@ -425,7 +425,10 @@ inside either critical section.
   claim while keeping the batch rows for the retry or the next sweep on the same delivery
   id. An `undefined` send result is permanent (unmailable recipient or missing sender
   identity): the batch is deleted so it cannot sit at the head of the queue forever and
-  block later rows. A cleanup failure releases the claim and rethrows.
+  block later rows. Both drain paths also discard placeholder login recipients before
+  calling the provider, and `EmailService.sendEmailSync` returns `undefined` for them
+  (covering `*.login.postmill.local` rows left by a pre-upgrade replica). A cleanup
+  failure releases the claim and rethrows.
   While a provider send is in flight the owner heartbeats the token-scoped lease (every
   third of the 10-minute lease), so a slow SMTP/SendGrid call cannot outlive its claim
   and be taken over mid-send; a crashed owner stops heartbeating and its lease expires

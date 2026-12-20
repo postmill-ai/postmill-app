@@ -28,7 +28,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
-  user: { updateMany: ReturnType<typeof vi.fn> };
+  user: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   userOrganization: {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -111,14 +114,16 @@ type Tx = {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
-  user: { findMany: ReturnType<typeof vi.fn> };
   notificationDigestQueue: { deleteMany: ReturnType<typeof vi.fn> };
   notificationDigestDelivery: { deleteMany: ReturnType<typeof vi.fn> };
 };
 
 const makeTx = (): Tx => ({
   appRole: { findMany: vi.fn().mockResolvedValue([]) },
-  user: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+  user: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
   userOrganization: {
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
@@ -194,7 +199,6 @@ const makeTx = (): Tx => ({
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
-  user: { findMany: vi.fn().mockResolvedValue([]) },
   notificationDigestQueue: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   notificationDigestDelivery: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
 });

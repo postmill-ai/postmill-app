@@ -8,6 +8,7 @@ import {
   NotificationPreferenceService,
 } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
+import { isPlaceholderLoginEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import {
   DigestFrequency,
   NotificationCategory,
@@ -95,6 +96,24 @@ export class DigestActivity {
     }
     if (!claimToken) {
       throw new Error('Claimed digest batch is missing its claim token');
+    }
+
+    // Placeholder login addresses (wallet/Farcaster ids without `@` and
+    // synthetic `*.login.postmill.local` addresses) can never be mailed. A
+    // pre-upgrade replica may still have queued rows for them during a rolling
+    // deploy, so treat the batch as permanently undeliverable and delete it
+    // instead of letting it block later rows.
+    if (isPlaceholderLoginEmail(email)) {
+      this._logger.warn(
+        `Digest recipient is a placeholder login address (${frequency}); ${pending.length} queued item(s) deleted`
+      );
+      try {
+        await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+      } catch (err) {
+        await this._releaseClaimQuietly(deliveryId, claimToken);
+        throw err;
+      }
+      return { sent: false };
     }
 
     // Per-category toggles are re-checked after the claim too. Withheld items

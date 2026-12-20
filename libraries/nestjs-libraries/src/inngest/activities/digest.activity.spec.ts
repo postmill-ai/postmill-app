@@ -392,7 +392,7 @@ describe('DigestActivity', () => {
 
       const target = {
         userId: 'user-1',
-        email: 'wallet_abc',
+        email: 'a@b.com',
         organizationId: 'org-1',
         frequency: 'daily' as const,
       };
@@ -410,6 +410,55 @@ describe('DigestActivity', () => {
       expect(emailService.sendEmailSync).toHaveBeenCalledTimes(2);
       expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-2', 'claim-1');
       expect(digestService.deleteByDeliveryId).toHaveBeenLastCalledWith('delivery-2', 'claim-1');
+    });
+
+    it('KAN-2791: deletes a synthetic placeholder-recipient batch without calling the provider', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-synthetic', title: 'T-synthetic', message: 'M-synthetic' }),
+      ] as any);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(
+        new Error('provider rejected undeliverable domain')
+      );
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'fb_1@facebook.login.postmill.local',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith(
+        'delivery-1',
+        'claim-1'
+      );
+      expect(digestService.releaseDeliveryClaim).not.toHaveBeenCalled();
+    });
+
+    it('KAN-2791: releases the claim when deleting a synthetic placeholder batch fails', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-synthetic-fail' }),
+      ] as any);
+      vi.mocked(digestService.deleteByDeliveryId).mockRejectedValue(
+        new Error('delete failed')
+      );
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'fb_1@facebook.login.postmill.local',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('delete failed');
+
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith(
+        'delivery-1',
+        'claim-1'
+      );
     });
 
     it('keeps the claimed batch when delivery is skipped', async () => {

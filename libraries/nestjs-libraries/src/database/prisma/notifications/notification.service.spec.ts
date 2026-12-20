@@ -2667,6 +2667,34 @@ describe('NotificationService', () => {
       expect(mockUpdatePreferences).toHaveBeenCalled();
     });
 
+    it('KAN-2791: deletes a flush batch for a synthetic placeholder recipient without calling the provider', async () => {
+      mockGetUserEmail.mockResolvedValue('fb_1@facebook.login.postmill.local');
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-2', deliveryId: 'd-2', title: 'T2', message: 'M2' }),
+        ])
+        .mockResolvedValueOnce([]);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(
+        new Error('provider rejected undeliverable domain')
+      );
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
     it('keeps the claimed batch and stops when the flush send is skipped', async () => {
       mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
       mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);

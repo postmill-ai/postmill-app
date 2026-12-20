@@ -291,6 +291,16 @@ export class NotificationService {
     const email = await this._preferenceService.getUserEmail(userId);
     if (!email) return;
 
+    // Placeholder login addresses can never be mailed. Delete any claimed
+    // batch (including rows written by an older replica during a rolling
+    // deploy) rather than passing it to the provider and retaining it forever.
+    const unmailableRecipient = isPlaceholderLoginEmail(email);
+    if (unmailableRecipient) {
+      new Logger(NotificationService.name).warn(
+        'Discarding pending digest batches: recipient address is a placeholder login address'
+      );
+    }
+
     const subject = `[Postmill] ${
       cadence === 'weekly' ? 'Weekly' : 'Daily'
     } digest`;
@@ -314,6 +324,16 @@ export class NotificationService {
         }
         if (!claimToken) {
           throw new Error('Claimed digest batch is missing its claim token');
+        }
+
+        if (unmailableRecipient) {
+          try {
+            await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+          } catch (err) {
+            await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+            throw err;
+          }
+          continue;
         }
 
         if (!pending[0].deliveryEnqueuedAt) {
