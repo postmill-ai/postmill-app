@@ -52,9 +52,13 @@ describe('PostsController', () => {
   };
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
+  let permissionsService: { check: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
       changeGroupDate: vi.fn(),
@@ -77,6 +81,7 @@ describe('PostsController', () => {
       {} as AgentGraphService,
       shortLinkService,
       postDeletionService,
+      permissionsService as any,
     );
   });
 
@@ -316,7 +321,8 @@ describe('PostsController', () => {
         postPauseService,
         {} as AgentGraphService,
         shortLinkService,
-        actualDeletionService
+        actualDeletionService,
+        permissionsService as any
       );
 
       const capabilities = await actualController.getDeletionCapabilities(
@@ -391,7 +397,7 @@ describe('PostsController', () => {
       expect(result).toEqual({ id: 'post-1', state: 'QUEUE' });
     });
 
-    it('keeps the route on RBAC and the monthly post quota, not the API plan', () => {
+    it('keeps the route on RBAC and the non-blocking monthly post action, not the API plan', () => {
       expect(
         Reflect.getMetadata(
           REQUIRE_PERMISSION_KEY,
@@ -403,7 +409,27 @@ describe('PostsController', () => {
           CHECK_POLICIES_KEY,
           PostsController.prototype.changePostStatus
         )
-      ).toEqual([[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]);
+      ).toEqual([[AuthorizationActions.Update, Sections.POSTS_PER_MONTH]]);
+    });
+
+    it('does not re-check schedule capacity when moving a post to draft', async () => {
+      postsService.changePostStatus.mockResolvedValue({
+        id: 'post-1',
+        state: 'DRAFT',
+      });
+
+      await controller.changePostStatus(
+        { id: 'org-1', createdAt: new Date() } as any,
+        'post-1',
+        { status: 'draft' }
+      );
+
+      expect(permissionsService.check).not.toHaveBeenCalled();
+      expect(postsService.changePostStatus).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        'draft'
+      );
     });
   });
 
@@ -426,7 +452,8 @@ describe('PostsController', () => {
         postPauseService,
         agentGraphService as unknown as AgentGraphService,
         shortLinkService,
-        postDeletionService
+        postDeletionService,
+        permissionsService as any
       );
       const writes: string[] = [];
       const req = { on: vi.fn() } as any;
