@@ -851,6 +851,48 @@ describe('FileManager ?highlight= deep link', () => {
     expect(lastFilesQuery()).not.toContain('highlight=');
   });
 
+  it('keeps the pinned file when the already-active page number is clicked', async () => {
+    await revealPinnedFile(2);
+    mockFetch.mockClear();
+
+    // Page 1 is the current page and remains a clickable button.
+    fireEvent.click(screen.getByRole('button', { name: '1' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const listingCalls = mockFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/files?')
+    );
+    expect(
+      listingCalls.every(([url]) => String(url).includes('highlight=f9'))
+    ).toBe(true);
+    expect(
+      document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
+  it('keeps the pinned file when the already-active type tab is clicked', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    // "All" is already active but OverflowTabs still renders it as a button.
+    fireEvent.click(screen.getAllByRole('button', { name: 'All' })[0]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const listingCalls = mockFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/files?')
+    );
+    expect(
+      listingCalls.every(([url]) => String(url).includes('highlight=f9'))
+    ).toBe(true);
+    expect(
+      document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
   it('stops sending the highlight param when the folder changes after the reveal', async () => {
     const { rerender } = await revealPinnedFile();
     mockFetch.mockClear();

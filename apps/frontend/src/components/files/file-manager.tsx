@@ -294,10 +294,13 @@ export const FileManager: FC<{
   }, []);
 
   const setFilterTypeAndReset = useCallback((value: string) => {
+    // Clicking the already-active type tab is a no-op: keep the view (and the
+    // highlighted file's pin) exactly as it was.
+    if (value === filterType) return;
     setFilterType(value);
     setPage(0);
     setPinnedHighlightId(null);
-  }, []);
+  }, [filterType]);
 
   // Reordering the whole result set invalidates the page you were on — page 3
   // of "newest first" holds nothing in common with page 3 of "name A–Z".
@@ -309,9 +312,11 @@ export const FileManager: FC<{
   }, []);
 
   const goToPage = useCallback((nextPage: number) => {
+    // Clicking the active page number must not drop the highlighted file's pin.
+    if (nextPage === page) return;
     setPage(nextPage);
     setPinnedHighlightId(null);
-  }, []);
+  }, [page]);
 
   const { data: foldersData, mutate: mutateFolders } = useSWR(
     'files-folders',
