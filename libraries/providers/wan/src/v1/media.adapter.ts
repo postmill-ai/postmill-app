@@ -155,11 +155,30 @@ export class WanAdapter implements MediaProviderAdapter {
     const source = resolveSourceUrl(options, ['img_url']);
     const model = options?.model || (source ? 'wan2.2-i2v-plus' : 'wan2.2-t2v-plus');
     const input: Record<string, MediaInputValue> = source ? { ...options?.input, img_url: source } : { ...(options?.input || {}) };
-    // DashScope takes explicit `size` dimensions; the caller's orientation wins
-    // over a stored default. Image-to-video must keep the source frame.
-    if (!isImageToVideoModel(model, input, options?.sourceUrl)) {
-      if (options?.aspectRatio === '9:16') input.size = '720*1280';
-      else if (options?.aspectRatio === '16:9') input.size = '1280*720';
+    // DashScope takes explicit `size` dimensions. Keep a non-square stored size
+    // that already matches the caller's orientation, swap width/height otherwise;
+    // a missing, invalid, or square stored size falls back to the fixed oriented
+    // frame. Image-to-video must keep the source frame.
+    if (
+      !isImageToVideoModel(model, input, options?.sourceUrl) &&
+      (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9')
+    ) {
+      const vertical = options.aspectRatio === '9:16';
+      const stored =
+        typeof input.size === 'string'
+          ? input.size.match(/^(\d+)\s*([*x])\s*(\d+)$/i)
+          : null;
+      const width = stored ? Number(stored[1]) : 0;
+      const height = stored ? Number(stored[3]) : 0;
+      if (width > 0 && height > 0 && width !== height) {
+        const matches = vertical ? height > width : width > height;
+        const separator = stored?.[2] || '*';
+        input.size = matches
+          ? `${width}${separator}${height}`
+          : `${height}${separator}${width}`;
+      } else {
+        input.size = vertical ? '720*1280' : '1280*720';
+      }
     }
     const res = await this._fetch(`${BASE}/services/aigc/video-generation/video-synthesis`, {
       method: 'POST',
