@@ -155,10 +155,10 @@ export class WanAdapter implements MediaProviderAdapter {
     const source = resolveSourceUrl(options, ['img_url']);
     const model = options?.model || (source ? 'wan2.2-i2v-plus' : 'wan2.2-t2v-plus');
     const input: Record<string, MediaInputValue> = source ? { ...options?.input, img_url: source } : { ...(options?.input || {}) };
-    // DashScope takes explicit `size` dimensions. Preserve a stored size that
-    // already matches the caller's orientation, swapping width/height otherwise;
-    // use the fixed size only when nothing valid is stored. Image-to-video must
-    // keep the source frame.
+    // DashScope takes explicit `size` dimensions. Keep a non-square stored size
+    // that already matches the caller's orientation, swap width/height otherwise;
+    // a missing, invalid, or square stored size falls back to the fixed oriented
+    // frame. Image-to-video must keep the source frame.
     if (
       !isImageToVideoModel(model, input, options?.sourceUrl) &&
       (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9')
@@ -170,7 +170,7 @@ export class WanAdapter implements MediaProviderAdapter {
           : null;
       const width = stored ? Number(stored[1]) : 0;
       const height = stored ? Number(stored[3]) : 0;
-      if (width > 0 && height > 0) {
+      if (width > 0 && height > 0 && width !== height) {
         const matches = vertical ? height > width : width > height;
         const separator = stored?.[2] || '*';
         input.size = matches

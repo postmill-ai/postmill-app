@@ -183,6 +183,19 @@ describe('wan video orientation', () => {
     expect(JSON.parse(recs[1].body).parameters.size).toBe('832*1088');
   });
 
+  it('keeps a stored portrait size for vertical and swaps it for horizontal', async () => {
+    const { recs, ctx } = makeCtx(() => res({ output: { task_id: 'task-1' } }));
+    const adapter: any = wanMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'wan-key', model: 'wan2.2-t2v-plus', aspectRatio: '9:16', input: { size: '832*1088' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'wan-key', model: 'wan2.2-t2v-plus', aspectRatio: '16:9', input: { size: '832*1088' },
+    });
+    expect(JSON.parse(recs[0].body).parameters.size).toBe('832*1088');
+    expect(JSON.parse(recs[1].body).parameters.size).toBe('1088*832');
+  });
+
   it('uses the fixed size when no stored size is present', async () => {
     const { recs, ctx } = makeCtx(() => res({ output: { task_id: 'task-1' } }));
     const adapter: any = wanMediaModule.create(ctx as any);
@@ -191,6 +204,19 @@ describe('wan video orientation', () => {
     });
     await adapter.generateVideo('p', {
       apiKey: 'wan-key', model: 'wan2.2-t2v-plus', aspectRatio: '9:16',
+    });
+    expect(JSON.parse(recs[0].body).parameters.size).toBe('1280*720');
+    expect(JSON.parse(recs[1].body).parameters.size).toBe('720*1280');
+  });
+
+  it('falls back to the fixed size when the stored size is square', async () => {
+    const { recs, ctx } = makeCtx(() => res({ output: { task_id: 'task-1' } }));
+    const adapter: any = wanMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'wan-key', model: 'wan2.2-t2v-plus', aspectRatio: '16:9', input: { size: '960*960' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'wan-key', model: 'wan2.2-t2v-plus', aspectRatio: '9:16', input: { size: '960*960' },
     });
     expect(JSON.parse(recs[0].body).parameters.size).toBe('1280*720');
     expect(JSON.parse(recs[1].body).parameters.size).toBe('720*1280');
