@@ -95,6 +95,14 @@ vi.mock('mime', () => ({ default: { getType: vi.fn(() => 'image/jpeg') } }));
 
 process.env.FRONTEND_URL = 'http://localhost:5000';
 
+import {
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
+import {
+  BadBodyError,
+  RefreshTokenError,
+} from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { BlueskyProvider } from './bluesky.provider';
 
 const mockIntegration = {
@@ -155,11 +163,52 @@ describe('Bluesky - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('handles API error gracefully', async () => {
+    it('reports a lost response as an ambiguous reply outcome', async () => {
       mockAgent.post.mockRejectedValueOnce(new Error('API error'));
-      const result = await provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
+    });
+
+    it('rejects a definite 4xx error with its typed error', async () => {
+      const rejection = new BadBodyError('bluesky', '{}', '{}', 'Bluesky rejected the reply', 403);
+      mockAgent.post.mockRejectedValueOnce(rejection);
+      await expect(
+        provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('rejects a rate-limit error with its typed error', async () => {
+      const rejection = new SocialRateLimitError('bluesky', 429, 'Bluesky is rate-limiting requests');
+      mockAgent.post.mockRejectedValueOnce(rejection);
+      await expect(
+        provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('rejects a refresh-token error with its typed error', async () => {
+      const rejection = new RefreshTokenError('bluesky', '{}', '{}', 'refresh required');
+      mockAgent.post.mockRejectedValueOnce(rejection);
+      await expect(
+        provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+      ).rejects.toBe(rejection);
+    });
+
+    it('treats a 5xx server error as ambiguous', async () => {
+      const rejection = new BadBodyError('bluesky', '{}', '{}', 'Unknown Error', 502);
+      mockAgent.post.mockRejectedValueOnce(rejection);
+      const error = await provider
+        .replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+        .catch((err) => err);
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error.status).toBe(502);
+    });
+
+    it('treats a missing reply id as ambiguous', async () => {
+      mockAgent.post.mockResolvedValueOnce({ cid: 'cid-only' });
+      await expect(
+        provider.replyToComment('did:plc:123', 'tok', 'at://post/1', 'at://parent/1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
     });
   });
 
