@@ -888,6 +888,8 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
           {
             type: 'payment.refunded',
             customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
             ...(saleId ? { providerChargeRef: saleId } : {}),
             ...(amountCents !== undefined ? { amountCents } : {}),
             currency: this._currencyCode(resource.amount ?? sale?.amount) || 'usd',
@@ -913,6 +915,8 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
           {
             type: 'payment.refunded',
             customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
             ...(saleId ? { providerChargeRef: saleId } : {}),
             ...(amountCents !== undefined ? { amountCents } : {}),
             currency: this._currencyCode(amount) || 'usd',
@@ -941,6 +945,8 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
           events.push({
             type: 'payment.disputed',
             customerRef: subId,
+            providerSubscriptionRef: subId,
+            isAddon: false,
             ...(saleId ? { providerChargeRef: saleId } : {}),
             ...(resource.dispute_id ? { providerDisputeRef: resource.dispute_id } : {}),
             ...(amountCents !== undefined ? { amountCents } : {}),

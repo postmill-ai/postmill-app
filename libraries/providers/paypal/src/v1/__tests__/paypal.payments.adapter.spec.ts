@@ -416,6 +416,8 @@ describe('webhooks', () => {
       {
         type: 'payment.refunded',
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-1',
         amountCents: 2900,
         currency: 'usd',
@@ -445,6 +447,8 @@ describe('webhooks', () => {
       {
         type: 'payment.refunded',
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-1',
         amountCents: 1000,
         currency: 'usd',
@@ -469,6 +473,8 @@ describe('webhooks', () => {
       {
         type: 'payment.refunded',
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-2',
         amountCents: 2900,
         currency: 'usd',
@@ -489,6 +495,8 @@ describe('webhooks', () => {
       {
         type: 'payment.refunded',
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-3',
         amountCents: 2900,
         currency: 'usd',
@@ -516,6 +524,8 @@ describe('webhooks', () => {
       {
         type: 'payment.disputed',
         customerRef: 'I-ABC',
+        providerSubscriptionRef: 'I-ABC',
+        isAddon: false,
         providerChargeRef: 'SALE-4',
         providerDisputeRef: 'PP-D-1',
         amountCents: 2900,
