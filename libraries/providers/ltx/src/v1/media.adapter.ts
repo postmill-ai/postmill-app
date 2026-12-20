@@ -88,17 +88,30 @@ export class LtxAdapter extends BearerTokenMediaAdapter {
     else if (cleaned.image_uri) op = 'image-to-video';
     else op = 'text-to-video';
 
-    const orientationResolution =
-      options?.aspectRatio === '9:16'
-        ? '1080x1920'
-        : options?.aspectRatio === '16:9'
-          ? '1920x1080'
-          : undefined;
+    let orientationResolution: string | undefined;
+    if (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9') {
+      const vertical = options.aspectRatio === '9:16';
+      const stored =
+        typeof cleaned.resolution === 'string'
+          ? cleaned.resolution.match(/^(\d+)\s*x\s*(\d+)$/i)
+          : null;
+      const width = stored ? Number(stored[1]) : 0;
+      const height = stored ? Number(stored[2]) : 0;
+      if (width > 0 && height > 0) {
+        // Keep the stored resolution tier, reorienting only when it does not
+        // already match the caller's requested orientation.
+        const matches = vertical ? height > width : width > height;
+        orientationResolution = matches ? `${width}x${height}` : `${height}x${width}`;
+      } else {
+        // Nothing stored — fall back to the fixed frame for the requested orientation.
+        orientationResolution = vertical ? '1080x1920' : '1920x1080';
+      }
+    }
     const body: Record<string, unknown> = {
       model,
       ...cleaned,
-      // LTX takes explicit frame dimensions; the caller's orientation wins over
-      // a stored resolution default.
+      // LTX takes explicit frame dimensions; a stored size that already matches
+      // the caller's orientation is preserved and otherwise width/height swap.
       ...(orientationResolution ? { resolution: orientationResolution } : {}),
     };
     if (prompt) body.prompt = prompt;
