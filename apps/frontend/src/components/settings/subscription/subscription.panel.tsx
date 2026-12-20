@@ -26,6 +26,8 @@ import { BillingContact } from '@postmill-ai/frontend/components/billing/billing
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
+  SUBSCRIPTION_KEY,
+  SUBSCRIPTION_WEBHOOK_SETTLE_MS,
   refreshSubscriptionData,
   useSubscription,
   useSubscriptionUsage,
@@ -33,6 +35,7 @@ import {
   type UsageData,
   type UsageLimits,
 } from '@postmill-ai/frontend/components/settings/subscription/use-subscription';
+import type { Subscription } from '@prisma/client';
 
 // Browser-safe mirrors of the server-side ADDON_* env vars. Every var must be
 // its own static `process.env.NEXT_PUBLIC_...` reference so Next can inline it —
@@ -299,6 +302,14 @@ export const SubscriptionPanel: React.FC = () => {
   const router = useRouter();
   const { mutate } = useSWRConfig();
   const feedbackDeepLinkHandled = useRef(false);
+  const subscriptionRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (subscriptionRefreshTimer.current) {
+      clearTimeout(subscriptionRefreshTimer.current);
+      subscriptionRefreshTimer.current = null;
+    }
+  }, []);
 
   const { data: subscription, isLoading: subLoading, error: subError } = useSubscription();
   const { data: usage, isLoading: usageLoading, error: usageError } = useSubscriptionUsage();
@@ -371,8 +382,20 @@ export const SubscriptionPanel: React.FC = () => {
       }
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
-      refreshSubscriptionData();
+      await mutate(
+        SUBSCRIPTION_KEY,
+        (previous: Subscription | undefined) =>
+          previous ? { ...previous, subscriptionTier: selectedTier } : previous,
+        { revalidate: false }
+      );
       void updateUserSelfTier(mutate, selectedTier).catch(() => undefined);
+      if (subscriptionRefreshTimer.current) {
+        clearTimeout(subscriptionRefreshTimer.current);
+      }
+      subscriptionRefreshTimer.current = setTimeout(() => {
+        subscriptionRefreshTimer.current = null;
+        void refreshSubscriptionData(mutate);
+      }, SUBSCRIPTION_WEBHOOK_SETTLE_MS);
     } catch (err) {
       toaster.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
     } finally {

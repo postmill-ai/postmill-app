@@ -2,7 +2,7 @@
 
 import { useCallback } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import useSWR, { mutate as globalMutate } from 'swr';
+import useSWR, { mutate as globalMutate, type ScopedMutator } from 'swr';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import type { Subscription } from '@prisma/client';
 
@@ -40,6 +40,9 @@ export interface UsageResponse {
 
 export const SUBSCRIPTION_KEY = 'subscription-row';
 export const USAGE_KEY = '/dashboard/usage';
+// The local Subscription row is written by the provider webhook, so wait for
+// it to land before replacing the optimistic tier with a server re-read.
+export const SUBSCRIPTION_WEBHOOK_SETTLE_MS = 1000;
 
 export const useSubscription = () => {
   const fetch = useFetch();
@@ -79,5 +82,5 @@ export const useSubscriptionUsage = () => {
   });
 };
 
-export const refreshSubscriptionData = () =>
-  Promise.all([globalMutate(SUBSCRIPTION_KEY), globalMutate(USAGE_KEY)]);
+export const refreshSubscriptionData = (mutate: ScopedMutator = globalMutate) =>
+  Promise.all([mutate(SUBSCRIPTION_KEY), mutate(USAGE_KEY)]);

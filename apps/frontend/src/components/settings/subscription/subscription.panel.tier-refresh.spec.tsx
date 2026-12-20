@@ -1,0 +1,165 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { SWRConfig } from 'swr';
+import { SubscriptionPanel } from './subscription.panel';
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  toast: vi.fn(),
+  decisionOpen: vi.fn(),
+  openFeedback: vi.fn(),
+  searchGet: vi.fn(),
+  replace: vi.fn(),
+  hasPermission: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mocks.fetch,
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback: string) => fallback ?? key,
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mocks.toast }),
+}));
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => ({ billingContactEmail: '' }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
+  useUser: () => ({ id: 'user-1', isTrailing: false }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mocks.hasPermission }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useDecisionModal: () => ({ open: mocks.decisionOpen }),
+}));
+vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => ({
+  useCancellationFeedbackModal: () => mocks.openFeedback,
+}));
+vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
+  useBillingConfig: () => ({
+    data: {
+      org: {
+        checkoutMode: 'embedded',
+        manageUrl: null,
+        capabilities: {
+          periodEndCancel: true,
+          planChange: true,
+          proration: true,
+          addons: false,
+        },
+      },
+    },
+  }),
+}));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: mocks.replace }),
+  useSearchParams: () => ({ get: mocks.searchGet }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: () => ({ format: () => 'Jan 1, 2031' }),
+}));
+
+let subscriptionTier = 'TEAM';
+
+const currentSubscription = () => ({
+  id: 'sub-1',
+  organizationId: 'org-1',
+  subscriptionTier,
+  period: 'MONTHLY',
+  totalChannels: 10,
+  isLifetime: false,
+  cancelAt: null,
+  provider: 'stripe',
+  pendingTier: null,
+});
+
+const renderSubscriptionPanel = () =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <SubscriptionPanel />
+    </SWRConfig>
+  );
+
+const callsTo = (url: string) =>
+  mocks.fetch.mock.calls.filter(([calledUrl]) => calledUrl === url).length;
+
+const cardFor = (tier: string) =>
+  screen.getByRole('button', { name: new RegExp(`^${tier}\\b`) }) as HTMLButtonElement;
+
+const expectCurrentPlan = (tier: string) => {
+  const card = cardFor(tier);
+  expect(card.disabled).toBe(true);
+  expect(within(card).getByText('Current')).toBeTruthy();
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  subscriptionTier = 'TEAM';
+  mocks.decisionOpen.mockResolvedValue(true);
+  mocks.openFeedback.mockResolvedValue({});
+  mocks.searchGet.mockReturnValue(null);
+  mocks.hasPermission.mockReturnValue(true);
+  mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === '/user/self') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'user-1', tier: 'TEAM' }),
+      };
+    }
+    if (url === '/billing/') {
+      return { ok: true, json: async () => currentSubscription() };
+    }
+    if (url === '/dashboard/usage') {
+      return { ok: true, json: async () => ({ billingEnabled: true }) };
+    }
+    if (url === '/billing/change-plan') {
+      return { ok: true, json: async () => ({ ok: true, body: init?.body }) };
+    }
+    return { ok: true, json: async () => ({}) };
+  });
+});
+
+describe('SubscriptionPanel subscription-row cache', () => {
+  it('shows the requested plan immediately while /billing/ still returns the old tier', async () => {
+    renderSubscriptionPanel();
+
+    await waitFor(() => expectCurrentPlan('TEAM'));
+
+    fireEvent.click(cardFor('AGENCY'));
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith(
+        '/billing/change-plan',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ tier: 'AGENCY' }),
+        })
+      )
+    );
+    await waitFor(() => expectCurrentPlan('AGENCY'));
+    expect(subscriptionTier).toBe('TEAM');
+    expect(mocks.toast).toHaveBeenCalledWith('Plan updated', 'success');
+  });
+
+  it('replaces the optimistic plan and limits when the later re-read returns the server state', async () => {
+    renderSubscriptionPanel();
+
+    await waitFor(() => expectCurrentPlan('TEAM'));
+    const billingReadsBefore = callsTo('/billing/');
+    const usageReadsBefore = callsTo('/dashboard/usage');
+
+    fireEvent.click(cardFor('AGENCY'));
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
+
+    await waitFor(() => expectCurrentPlan('AGENCY'));
+
+    subscriptionTier = 'PRO';
+    await waitFor(() => expectCurrentPlan('PRO'), { timeout: 2500 });
+
+    expect(callsTo('/billing/')).toBeGreaterThan(billingReadsBefore);
+    expect(callsTo('/dashboard/usage')).toBeGreaterThan(usageReadsBefore);
+  });
+});
