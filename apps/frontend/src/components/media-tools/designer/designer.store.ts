@@ -371,13 +371,14 @@ export interface DesignerActions {
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
   // (slider/drag), which push a single history entry on release instead.
-  // `target` writes to that exact output/page instead of the active one and
-  // skips linked propagation; late async metadata uses it to land where an
-  // element was inserted even after the user switched formats.
+  // `target` writes to that exact output/page instead of the active one. Late
+  // async metadata uses it to land where an element was inserted even after
+  // the user switched formats, and skips linked propagation unless
+  // `propagateLinked` is set for a page-1 pixel commit.
   updateElementsSilent: (
     ids: string[],
     updates: Partial<DesignerElement>,
-    target?: { outputIndex: number; pageIndex: number }
+    target?: { outputIndex: number; pageIndex: number; propagateLinked?: boolean }
   ) => boolean;
   previewElements: (patches: Record<string, Partial<DesignerElement>>) => void;
   clearElementPreview: () => void;
@@ -1110,6 +1111,28 @@ export const createDesignerStore = (
           const lockedIds = effectivelyLockedIds(children);
           const idSet = new Set(ids.filter((id) => !lockedIds.has(id)));
           if (!idSet.size) return false;
+          if (target.propagateLinked && target.pageIndex === 0) {
+            const presentIds = new Set(
+              children.filter((el) => idSet.has(el.id)).map((el) => el.id)
+            );
+            if (!presentIds.size) return false;
+            state.clearElementPreview();
+            const { outputs, affected } = applyLinked(
+              state.doc,
+              target.outputIndex,
+              presentIds,
+              mediaUpdates,
+              state.editFormatOnly
+            );
+            const now = Date.now();
+            const linkedUpdateFlash = { ...state.linkedUpdateFlash };
+            affected.forEach((index) => (linkedUpdateFlash[index] = now));
+            return mutate({
+              doc: { ...state.doc, outputs },
+              isDirty: true,
+              linkedUpdateFlash,
+            });
+          }
           let changed = false;
           const nextChildren = children.map((el) => {
             if (!idSet.has(el.id)) return el;

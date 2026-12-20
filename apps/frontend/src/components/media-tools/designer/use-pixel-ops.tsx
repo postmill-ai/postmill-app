@@ -322,7 +322,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
             src: result.src,
             fileId: result.fileId,
           },
-          scope
+          { ...scope, propagateLinked: true }
         );
         if (accepted) {
           state.pushHistory();
