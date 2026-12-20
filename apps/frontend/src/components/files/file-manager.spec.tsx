@@ -136,12 +136,14 @@ const respondWith = ({ files = FILES, folders = FOLDERS }: { files?: unknown[]; 
   });
 };
 
+const managerTree = (props: Record<string, unknown> = {}) => (
+  <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+    <FileManager standalone {...props} />
+  </SWRConfig>
+);
+
 const renderManager = (props: Record<string, unknown> = {}) =>
-  render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <FileManager standalone {...props} />
-    </SWRConfig>
-  );
+  render(managerTree(props));
 
 beforeEach(() => {
   localStorage.clear();
@@ -686,7 +688,10 @@ describe('FileManager ?highlight= deep link', () => {
     folderId: 'd1',
   };
 
-  const respondForHighlight = (matches: unknown[]) => {
+  const respondForHighlight = (
+    matches: Array<{ id: string; folderId?: string | null }>,
+    pages = 1
+  ) => {
     mockFetch.mockImplementation((url: string) => {
       if (url.startsWith('/files/by-ids')) {
         return Promise.resolve({ ok: true, json: async () => ({ results: matches }) });
@@ -694,14 +699,36 @@ describe('FileManager ?highlight= deep link', () => {
       if (url.startsWith('/files/folders')) {
         return Promise.resolve({ ok: true, json: async () => FOLDERS });
       }
+      const highlight = new URLSearchParams(url.split('?')[1] ?? '').get('highlight');
+      const pinned = highlight
+        ? matches.find((file) => file?.id === highlight)
+        : undefined;
+      // A file that sorts onto a later page is only returned when the server
+      // pin is requested; without `highlight=` the first page lacks it.
       if (url.includes('folderId=d1')) {
+        const results =
+          pinned && pinned.folderId === 'd1' ? [pinned] : [];
         return Promise.resolve({
           ok: true,
-          json: async () => ({ results: [FOLDER_FILE], pages: 1 }),
+          json: async () => ({ results, pages }),
         });
       }
-      return Promise.resolve({ ok: true, json: async () => ({ results: [FILES[0]], pages: 1 }) });
+      const results =
+        pinned && (pinned.folderId ?? null) === null ? [pinned] : [FILES[0]];
+      return Promise.resolve({ ok: true, json: async () => ({ results, pages }) });
     });
+  };
+
+  const revealPinnedFile = async (pages = 1) => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE], pages);
+    const rendered = renderManager({ urlSync: true });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+    return rendered;
   };
 
   it('opens the file’s folder and marks the file selected', async () => {
@@ -735,7 +762,32 @@ describe('FileManager ?highlight= deep link', () => {
     );
   });
 
-  it('stops sending the highlight param after the reveal, including when the sort changes', async () => {
+  it('keeps the pinned file in the grid after the reveal and a revalidation', async () => {
+    await revealPinnedFile();
+
+    // A revalidation while the user stays on this view still carries the pin,
+    // so the file that sorts onto a later page stays on screen.
+    mockFetch.mockClear();
+    act(() => uploaderPropsRef.current.onUploadComplete([]));
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) =>
+            typeof url === 'string' &&
+            url.startsWith('/files?') &&
+            url.includes('folderId=d1') &&
+            url.includes('highlight=f9')
+        )
+      ).toBe(true)
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+  });
+
+  it('stops sending the highlight param when the sort changes after the reveal', async () => {
     navigation.search = '?highlight=f1';
     respondForHighlight([FILES[0]]);
     renderManager({ urlSync: true });
@@ -765,6 +817,52 @@ describe('FileManager ?highlight= deep link', () => {
     expect(
       document.querySelector('[data-file-id="f1"]')?.getAttribute('aria-pressed')
     ).toBe('true');
+  });
+
+  it('stops sending the highlight param when the type filter changes after the reveal', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Photos' })[0]);
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=image'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('stops sending the highlight param when the search changes after the reveal', async () => {
+    await revealPinnedFile();
+    mockFetch.mockClear();
+
+    fireEvent.change(screen.getByPlaceholderText('Search files by name, tags...'), {
+      target: { value: 'agent' },
+    });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('search=agent'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('stops sending the highlight param when the page changes after the reveal', async () => {
+    await revealPinnedFile(2);
+    mockFetch.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('page=2'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+  });
+
+  it('stops sending the highlight param when the folder changes after the reveal', async () => {
+    const { rerender } = await revealPinnedFile();
+    mockFetch.mockClear();
+
+    const trail = await screen.findByLabelText('Folder path');
+    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    // The real router re-renders on the pushed pathname; mirror that after the
+    // mock pushState above updated `navigation.pathname`.
+    rerender(managerTree({ urlSync: true }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
   });
 
   it('ignores an unknown or foreign id and stays at the root', async () => {
