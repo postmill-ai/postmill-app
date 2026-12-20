@@ -741,9 +741,19 @@ describe('webhooks', () => {
     vi.setSystemTime(new Date('2030-01-15T12:00:00Z'));
     f.routes.set('GET /v1/billing/plans/P-TM', () => ({ body: { id: 'P-TM', product_id: 'PROD-TEAM', name: 'Postmill TEAM MONTHLY 99.00 USD' } }));
     f.routes.set('GET /v1/billing/plans/P-TY', () => ({ body: { id: 'P-TY', product_id: 'PROD-TEAM', name: 'Postmill TEAM YEARLY 990.00 USD' } }));
+    f.routes.set('GET /v1/catalogs/products', () => ({
+      body: {
+        products: [
+          { id: 'PROD-PRO', name: 'Postmill PRO' },
+          { id: 'PROD-TEAM', name: 'Postmill TEAM' },
+        ],
+      },
+    }));
     f.routes.set('GET /v1/billing/plans', () => ({
       body: {
         plans: [
+          { id: 'P-M', name: 'Postmill PRO MONTHLY 29.00 USD' },
+          { id: 'P-Y', name: 'Postmill PRO YEARLY 290.00 USD' },
           { id: 'P-TM', name: 'Postmill TEAM MONTHLY 99.00 USD' },
           { id: 'P-TY', name: 'Postmill TEAM YEARLY 990.00 USD' },
         ],
@@ -797,6 +807,108 @@ describe('webhooks', () => {
       resource: { id: 'I-ABC', status: 'CANCELLED', plan_id: 'P-TY' },
     });
     expect(yearly.events[0]).toMatchObject({
+      type: 'subscription.updated',
+      state: { status: 'active', cancelAt: new Date('2031-01-01T10:00:00Z') },
+    });
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toEqual({
+      cancelAt: new Date('2031-01-01T10:00:00Z'),
+      cancelAtPeriodEnd: false,
+      canceledNow: false,
+    });
+  });
+
+  it('a cross-tier MONTHLY->YEARLY revision cancelled before renewal keeps the old monthly paid period', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-15T12:00:00Z'));
+    f.routes.set('GET /v1/billing/plans/P-TY', () => ({ body: { id: 'P-TY', product_id: 'PROD-TEAM', name: 'Postmill TEAM YEARLY 990.00 USD' } }));
+    f.routes.set('GET /v1/catalogs/products', () => ({
+      body: {
+        products: [
+          { id: 'PROD-PRO', name: 'Postmill PRO' },
+          { id: 'PROD-TEAM', name: 'Postmill TEAM' },
+        ],
+      },
+    }));
+    f.routes.set('GET /v1/billing/plans', () => ({
+      body: {
+        plans: [
+          { id: 'P-M', name: 'Postmill PRO MONTHLY 29.00 USD' },
+          { id: 'P-Y', name: 'Postmill PRO YEARLY 290.00 USD' },
+          { id: 'P-TM', name: 'Postmill TEAM MONTHLY 99.00 USD' },
+          { id: 'P-TY', name: 'Postmill TEAM YEARLY 990.00 USD' },
+        ],
+      },
+    }));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    // PRO MONTHLY $29 -> TEAM YEARLY $990 approved revision, cancelled before
+    // renewal: the Jan 1 monthly charge covers through Feb 1, not Jan 1 2031.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        status: 'CANCELLED',
+        plan_id: 'P-TY',
+        billing_info: {
+          last_payment: { amount: { currency_code: 'USD', value: '29.00' }, time: '2030-01-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    const receipt = await deliver({
+      id: 'WH-CANCEL-CROSS-MONTHLY-YEARLY',
+      event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+      resource: { id: 'I-ABC', status: 'CANCELLED', plan_id: 'P-TY' },
+    });
+    expect(receipt.events[0]).toMatchObject({
+      type: 'subscription.updated',
+      state: { status: 'active', cancelAt: new Date('2030-02-01T10:00:00Z') },
+    });
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toEqual({
+      cancelAt: new Date('2030-02-01T10:00:00Z'),
+      cancelAtPeriodEnd: false,
+      canceledNow: false,
+    });
+  });
+
+  it('a cross-tier YEARLY->MONTHLY revision cancelled before renewal keeps the old yearly paid period', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-03-15T12:00:00Z'));
+    f.routes.set('GET /v1/billing/plans/P-TM', () => ({ body: { id: 'P-TM', product_id: 'PROD-TEAM', name: 'Postmill TEAM MONTHLY 99.00 USD' } }));
+    f.routes.set('GET /v1/catalogs/products', () => ({
+      body: {
+        products: [
+          { id: 'PROD-PRO', name: 'Postmill PRO' },
+          { id: 'PROD-TEAM', name: 'Postmill TEAM' },
+        ],
+      },
+    }));
+    f.routes.set('GET /v1/billing/plans', () => ({
+      body: {
+        plans: [
+          { id: 'P-M', name: 'Postmill PRO MONTHLY 29.00 USD' },
+          { id: 'P-Y', name: 'Postmill PRO YEARLY 290.00 USD' },
+          { id: 'P-TM', name: 'Postmill TEAM MONTHLY 99.00 USD' },
+          { id: 'P-TY', name: 'Postmill TEAM YEARLY 990.00 USD' },
+        ],
+      },
+    }));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    // PRO YEARLY $290 -> TEAM MONTHLY $99 approved revision, cancelled on
+    // 2030-03-15: the Jan 1 yearly charge still covers through 2031-01-01.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        status: 'CANCELLED',
+        plan_id: 'P-TM',
+        billing_info: {
+          last_payment: { amount: { currency_code: 'USD', value: '290.00' }, time: '2030-01-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    const receipt = await deliver({
+      id: 'WH-CANCEL-CROSS-YEARLY-MONTHLY',
+      event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+      resource: { id: 'I-ABC', status: 'CANCELLED', plan_id: 'P-TM' },
+    });
+    expect(receipt.events[0]).toMatchObject({
       type: 'subscription.updated',
       state: { status: 'active', cancelAt: new Date('2031-01-01T10:00:00Z') },
     });

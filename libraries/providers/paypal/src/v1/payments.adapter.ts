@@ -109,6 +109,12 @@ interface PaypalPlanInfo {
   productId?: string;
 }
 
+interface PaypalPlanPriceEntry {
+  period: PaymentsPeriod;
+  amountCents: number;
+  currency: string;
+}
+
 /** The sale/capture fields needed to reach the payment that owns its refunds. */
 interface PaypalPaymentResource {
   parent_payment?: string;
@@ -181,10 +187,9 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
   private readonly _planPricing = new Map<string, { amountCents: number; currency: string }>();
   private readonly _planProductIds = new Map<string, string>();
   /** Priced Postmill plans per product, used to verify which period a charge covered. */
-  private readonly _productPlanPrices = new Map<
-    string,
-    Array<{ period: PaymentsPeriod; amountCents: number; currency: string }>
-  >();
+  private readonly _productPlanPrices = new Map<string, PaypalPlanPriceEntry[]>();
+  /** All Postmill catalog product ids, discovered once for cross-tier plan lookups. */
+  private _postmillProductIds: string[] | null = null;
   private readonly _productIds = new Map<string, string>();
 
   constructor(private readonly _fetch: SafeFetchPort) {}
@@ -801,71 +806,145 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return latest;
   }
 
-  /**
-   * Prices of the given tier's plans for both billing periods, from PayPal's
-   * plan catalog. Used only when a cancelled subscription has no reported
-   * cycle to disambiguate a plan/period revision from a tier-only revision.
-   * A 404 on the plan-list lookup leaves only the live plan's known price, so
-   * an unverifiable period change keeps the live period rather than guessing.
-   */
-  private async _tierPlanPrices(
-    plan: PaypalPlanInfo,
-  ): Promise<Array<{ period: PaymentsPeriod; amountCents: number; currency: string }>> {
-    const observed: Array<{ period: PaymentsPeriod; amountCents: number; currency: string }> = [];
-    const observedCents = plan.amountCents ?? plan.listedAmountCents;
-    const observedCurrency = plan.currency ?? plan.listedCurrency;
-    if (observedCents && observedCurrency) {
-      observed.push({ period: plan.period, amountCents: observedCents, currency: observedCurrency });
+  private _observedPlanPrice(plan: PaypalPlanInfo): PaypalPlanPriceEntry[] {
+    const amountCents = plan.amountCents ?? plan.listedAmountCents;
+    const currency = plan.currency ?? plan.listedCurrency;
+    return amountCents && currency ? [{ period: plan.period, amountCents, currency }] : [];
+  }
+
+  private _mergePlanPrices(
+    base: PaypalPlanPriceEntry[],
+    extra: PaypalPlanPriceEntry[],
+  ): PaypalPlanPriceEntry[] {
+    const merged = [...base];
+    for (const entry of extra) {
+      if (
+        !merged.some(
+          (p) =>
+            p.period === entry.period &&
+            p.amountCents === entry.amountCents &&
+            p.currency === entry.currency,
+        )
+      ) {
+        merged.push(entry);
+      }
     }
-    if (!plan.productId) {
-      return observed;
+    return merged;
+  }
+
+  /** All Postmill catalog product ids, discovered once; a 404 leaves only the live plan's product. */
+  private async _allPostmillProductIds(): Promise<string[]> {
+    if (this._postmillProductIds) {
+      return this._postmillProductIds;
     }
-    const cached = this._productPlanPrices.get(plan.productId);
+    let products: Array<{ id?: string; name?: string }>;
+    try {
+      products = await this._listAll<{ id?: string; name?: string }>('/v1/catalogs/products', 'products');
+    } catch (err) {
+      if (err instanceof PaypalApiError && err.status === 404) {
+        return [];
+      }
+      throw err;
+    }
+    const ids: string[] = [];
+    for (const product of products) {
+      if (!product.id || !product.name) continue;
+      const m = /^Postmill (\w+)$/.exec(product.name);
+      if (!m || !TIERS.includes(m[1] as PaymentsTier)) continue;
+      ids.push(product.id);
+      this._productIds.set(product.name, product.id);
+    }
+    this._postmillProductIds = ids;
+    return ids;
+  }
+
+  /** Priced Postmill plans for one catalog product, cached; a 404 keeps the observed live price. */
+  private async _productPlans(
+    productId: string,
+    observed: PaypalPlanPriceEntry[],
+  ): Promise<PaypalPlanPriceEntry[]> {
+    const cached = this._productPlanPrices.get(productId);
     if (cached) {
-      return cached;
+      return this._mergePlanPrices(cached, observed);
     }
     let plans: Array<{ name?: string }>;
     try {
       plans = await this._listAll<{ name?: string }>(
-        `/v1/billing/plans?product_id=${encodeURIComponent(plan.productId)}`,
+        `/v1/billing/plans?product_id=${encodeURIComponent(productId)}`,
         'plans',
       );
     } catch (err) {
       if (err instanceof PaypalApiError && err.status === 404) {
-        this._productPlanPrices.set(plan.productId, observed);
+        this._productPlanPrices.set(productId, observed);
         return observed;
       }
       throw err;
     }
-    const prices: Array<{ period: PaymentsPeriod; amountCents: number; currency: string }> = [];
+    const prices: PaypalPlanPriceEntry[] = [];
     for (const entry of plans) {
       if (!entry.name) continue;
       const m = /^Postmill (\w+) (MONTHLY|YEARLY) (\d+(?:\.\d+)?) ([A-Z]{3})/.exec(entry.name);
-      if (!m || m[1] !== plan.tier) continue;
+      if (!m || !TIERS.includes(m[1] as PaymentsTier)) continue;
       const amountCents = Math.round(Number(m[3]) * 100);
       if (!Number.isFinite(amountCents) || amountCents <= 0) continue;
       const period = m[2] as PaymentsPeriod;
       const currency = m[4].toLowerCase();
-      if (!prices.some((p) => p.period === period && p.amountCents === amountCents && p.currency === currency)) {
+      if (
+        !prices.some(
+          (p) =>
+            p.period === period &&
+            p.amountCents === amountCents &&
+            p.currency === currency,
+        )
+      ) {
         prices.push({ period, amountCents, currency });
       }
     }
-    for (const entry of observed) {
-      if (!prices.some((p) => p.period === entry.period && p.amountCents === entry.amountCents && p.currency === entry.currency)) {
-        prices.push(entry);
-      }
+    const merged = this._mergePlanPrices(prices, observed);
+    this._productPlanPrices.set(productId, merged);
+    return merged;
+  }
+
+  /**
+   * Priced Postmill plans across every catalog product, including tiers an
+   * older subscription may have been on before an approved revision changed
+   * the live plan. Used only when a cancelled subscription has no reported
+   * cycle to disambiguate a plan/period revision from a tier-only revision.
+   * A 404 leaves only the live plan's observed price, so an unverifiable
+   * period change keeps the live period rather than guessing.
+   */
+  private async _catalogPlanPrices(plan: PaypalPlanInfo): Promise<PaypalPlanPriceEntry[]> {
+    const observed = this._observedPlanPrice(plan);
+    const productIds = new Set<string>();
+    if (plan.productId) {
+      productIds.add(plan.productId);
     }
-    this._productPlanPrices.set(plan.productId, prices);
-    return prices;
+    for (const id of await this._allPostmillProductIds()) {
+      productIds.add(id);
+    }
+    for (const id of this._productIds.values()) {
+      productIds.add(id);
+    }
+    const lists = await Promise.all(
+      [...productIds].map((productId) =>
+        this._productPlans(productId, productId === plan.productId ? observed : []),
+      ),
+    );
+    let prices: PaypalPlanPriceEntry[] = [];
+    for (const list of lists) {
+      prices = this._mergePlanPrices(prices, list);
+    }
+    return this._mergePlanPrices(prices, observed);
   }
 
   /**
    * Period covered by the last successful payment when PayPal omits both
    * `next_billing_time` and `cycle_executions`. A charge matching the live
    * plan's price paid for the live period. Otherwise the charge only flips to
-   * the opposite period when it matches that opposite period's price for the
-   * same tier; a charge matching neither is a same-period tier revision (old
-   * tier price), so the live period stays.
+   * the opposite period when it matches an opposite-period plan price anywhere
+   * in the Postmill plan catalog (the old tier may differ after an approved
+   * revision) and does not match any live-period price. A charge matching
+   * neither — or both, ambiguous — keeps the live period.
    */
   private async _paidPeriodForFallback(
     sub: PaypalSubscription,
@@ -887,8 +966,8 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     ) {
       return plan.period;
     }
-    const prices = await this._tierPlanPrices(plan);
-    const matches = (entry: { period: PaymentsPeriod; amountCents: number; currency: string }) =>
+    const prices = await this._catalogPlanPrices(plan);
+    const matches = (entry: PaypalPlanPriceEntry) =>
       (!paidCurrency || entry.currency === paidCurrency) && amountMatches(paidCents, entry.amountCents);
     const matchesLive = prices.some((entry) => entry.period === plan.period && matches(entry));
     const opposite: PaymentsPeriod = plan.period === 'YEARLY' ? 'MONTHLY' : 'YEARLY';

@@ -124,13 +124,14 @@ live subscription on `BILLING.SUBSCRIPTION.CANCELLED` and derives the paid-throu
 `billing_info.cycle_executions[].current_cycle.period.end_time` first — the period actually paid for,
 which stays correct after an approved plan/period revision — and falls back to
 `billing_info.last_payment.time` plus the period that charge actually covered: the live plan period
-when the amount matches the live plan price, or the opposite period only when the charge matches the
-opposite-period plan price for the same tier. A charge matching neither (a same-period tier revision
-carrying the old tier's price) keeps the live period rather than guessing. That keeps a mid-period
-cancel as `subscription.updated` with `cancelAt` (for both the in-app cancel and a cancel made at
-paypal.com). Only when the derived paid-through date is absent or already elapsed does it emit
-`subscription.canceled` (marked `preservePaidTime`) for immediate teardown, or deferral when the live
-row already holds a future `cancelAt`.
+when the amount matches the live plan price; otherwise it compares the charge against the priced
+plans across every Postmill catalog product (the old tier may differ after an approved revision) and
+uses the opposite period only when the charge matches an opposite-period plan and no live-period
+plan. A charge matching neither (or matching both periods, ambiguous) keeps the live period rather
+than guessing. That keeps a mid-period cancel as `subscription.updated` with `cancelAt` (for both the
+in-app cancel and a cancel made at paypal.com). Only when the derived paid-through date is absent or
+already elapsed does it emit `subscription.canceled` (marked `preservePaidTime`) for immediate
+teardown, or deferral when the live row already holds a future `cancelAt`.
 
 PayPal's `BILLING.SUBSCRIPTION.RE-ACTIVATED` (a suspended subscription restored) normalizes to
 `subscription.updated`, **not** `subscription.activated`: it is dunning recovery for the org's
