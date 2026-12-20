@@ -486,6 +486,38 @@ describe('OrganizationRepository', () => {
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
+    it('keeps blocking a legacy vendor-cancelled claim when the same row only backfills its subscription ref', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-cancelled',
+        vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+        canceledSubscriptionId: 'sub-row-1',
+        canceledSubscriptionProvider: 'stripe',
+        canceledSubscriptionRef: null,
+        canceledSubscriptionIdentifier: 'purchase-old',
+        organization: {
+          subscription: {
+            id: 'sub-row-1',
+            provider: 'stripe',
+            providerSubscriptionRef: 'sub_backfilled',
+            identifier: 'purchase-old',
+            deletedAt: null,
+            gracePeriodEnd: null,
+            cancelAt: null,
+          },
+        },
+      });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(
+        mockDeletionIntent.organizationDeletionIntent.deleteMany
+      ).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
     it('keeps blocking a legacy vendor-cancelled claim without a subscription snapshot', async () => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
       mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
@@ -835,6 +867,36 @@ describe('OrganizationRepository', () => {
           canceledSubscriptionId: 'sub-row-1',
           canceledSubscriptionProvider: 'stripe',
           canceledSubscriptionRef: 'sub_old',
+          canceledSubscriptionIdentifier: 'purchase-old',
+        },
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBe('invitation_join_failed');
+    });
+
+    it('still reports a legacy vendor-cancelled deletion claim when the same row only backfills its subscription ref', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: {
+          subscriptionTier: 'TEAM',
+          id: 'sub-row-1',
+          provider: 'stripe',
+          providerSubscriptionRef: 'sub_backfilled',
+          identifier: 'purchase-old',
+          deletedAt: null,
+          gracePeriodEnd: null,
+          cancelAt: null,
+        },
+        organizationDeletionIntent: {
+          id: 'claim-cancelled',
+          vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+          canceledSubscriptionId: 'sub-row-1',
+          canceledSubscriptionProvider: 'stripe',
+          canceledSubscriptionRef: null,
           canceledSubscriptionIdentifier: 'purchase-old',
         },
       });

@@ -46,8 +46,12 @@ function hasCanceledSubscriptionSnapshot(
  * True only when the live subscription row is a different binding than the one
  * recorded as cancelled at the vendor. The just-cancelled local row is left in
  * place for the teardown transaction, so liveness alone is not proof of
- * resubscription. Claims written before the snapshot existed cannot prove a
- * replacement and stay blocking until operator release or erasure.
+ * resubscription. Only recorded (non-null) snapshot fields can prove a
+ * replacement: a legacy snapshot that did not know a field (for example a
+ * providerSubscriptionRef backfilled later on the same row) must not treat
+ * null-to-value as a new binding. Claims written before the snapshot existed
+ * cannot prove a replacement and stay blocking until operator release or
+ * erasure.
  */
 export function isSubscriptionBindingReplaced(
   claim: OrganizationDeletionClaimRow,
@@ -56,15 +60,32 @@ export function isSubscriptionBindingReplaced(
   if (!subscription || !hasCanceledSubscriptionSnapshot(claim)) {
     return false;
   }
-  return (
-    (claim.canceledSubscriptionId ?? null) !== (subscription.id ?? null) ||
-    (claim.canceledSubscriptionProvider ?? null) !==
-      (subscription.provider ?? null) ||
-    (claim.canceledSubscriptionRef ?? null) !==
-      (subscription.providerSubscriptionRef ?? null) ||
-    (claim.canceledSubscriptionIdentifier ?? null) !==
-      (subscription.identifier ?? null)
-  );
+  if (
+    claim.canceledSubscriptionId != null &&
+    claim.canceledSubscriptionId !== (subscription.id ?? null)
+  ) {
+    return true;
+  }
+  if (
+    claim.canceledSubscriptionProvider != null &&
+    claim.canceledSubscriptionProvider !== (subscription.provider ?? null)
+  ) {
+    return true;
+  }
+  if (
+    claim.canceledSubscriptionRef != null &&
+    claim.canceledSubscriptionRef !==
+      (subscription.providerSubscriptionRef ?? null)
+  ) {
+    return true;
+  }
+  if (
+    claim.canceledSubscriptionIdentifier != null &&
+    claim.canceledSubscriptionIdentifier !== (subscription.identifier ?? null)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isOrganizationDeletionClaimActive(
