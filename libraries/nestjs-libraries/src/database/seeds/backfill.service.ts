@@ -2697,15 +2697,16 @@ export class BackfillService {
   }
 
   /**
-   * Load the non-LOCAL storage configs that can own BYO provenance and build
-   * the path resolver for them. Returns null when no organization owns a
-   * non-LOCAL config, so platform-only deployments skip the File scan entirely.
+   * Load storage configs and build the path resolver. Only organizations that
+   * own at least one non-LOCAL config can carry BYO provenance, so platform-only
+   * deployments skip the File scan entirely. LOCAL configs of those organizations
+   * are still passed through: under an S3 platform base they identify the
+   * distinct local-disk backend that matchesProvider() must recognize.
    */
   private async _fileStorageProvenanceContext(
     db: Pick<PrismaService, 'storageProviderConfig'>,
   ) {
     const configs = await db.storageProviderConfig.findMany({
-      where: { type: { not: StorageProviderType.LOCAL } },
       select: {
         id: true,
         organizationId: true,
@@ -2716,7 +2717,6 @@ export class BackfillService {
         endpoint: true,
       },
     });
-    // Filter here too: test doubles and older mocks may ignore the where clause.
     const byoConfigs = configs.filter(
       (config) => config.type !== StorageProviderType.LOCAL,
     );
@@ -2724,8 +2724,9 @@ export class BackfillService {
     const organizationIds = [
       ...new Set(byoConfigs.map((config) => config.organizationId)),
     ];
+    const organizationIdSet = new Set(organizationIds);
     const resolve = createStorageProvenanceResolver(
-      byoConfigs,
+      configs.filter((config) => organizationIdSet.has(config.organizationId)),
       getPlatformStorageConfig(),
       process.env.FRONTEND_URL || '',
     );

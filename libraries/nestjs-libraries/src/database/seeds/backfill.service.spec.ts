@@ -3313,10 +3313,24 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
 
 describe('BackfillService — file storage provenance reconciliation (KAN-1171/KAN-2743)', () => {
   const originalFrontend = process.env.FRONTEND_URL;
+  const originalStorageProvider = process.env.STORAGE_PROVIDER;
+  const originalS3Env = {
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+    S3_BUCKET: process.env.S3_BUCKET,
+    S3_REGION: process.env.S3_REGION,
+    S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+  };
 
   afterEach(() => {
     if (originalFrontend === undefined) delete process.env.FRONTEND_URL;
     else process.env.FRONTEND_URL = originalFrontend;
+    if (originalStorageProvider === undefined) delete process.env.STORAGE_PROVIDER;
+    else process.env.STORAGE_PROVIDER = originalStorageProvider;
+    for (const [key, value] of Object.entries(originalS3Env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   it('reconciles NULL rows from the stored path and leaves populated rows untouched', async () => {
@@ -3370,7 +3384,7 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
 
     expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { type: { not: 'LOCAL' } },
+        select: expect.objectContaining({ endpoint: true }),
       }),
     );
     expect(tx.file.findMany).toHaveBeenCalledWith(
@@ -3425,7 +3439,6 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
     expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith({
-      where: { type: { not: 'LOCAL' } },
       select: expect.objectContaining({ endpoint: true }),
     });
     expect(tx.file.updateMany).toHaveBeenCalledWith({
@@ -3720,6 +3733,70 @@ describe('BackfillService — file storage provenance reconciliation (KAN-1171/K
     );
     expect(tx.file.updateMany).toHaveBeenCalledWith({
       where: { id: 'wrong', storageProviderId: 'r2-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves LOCAL-config provenance untouched under an S3 platform base while repairing a wrong BYO row', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'platform-bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://platform-bucket.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'local-1',
+        organizationId: 'org-1',
+        type: 'LOCAL',
+        publicUrl: null,
+        bucket: null,
+        region: null,
+        endpoint: null,
+      },
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+        endpoint: null,
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // LOCAL provenance on a LOCAL /uploads path is a distinct backend when
+        // the platform base is S3: keep the LOCAL id.
+        {
+          id: 'local-row',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/local.png',
+          storageProviderId: 'local-1',
+        },
+        {
+          id: 'local-bare-row',
+          organizationId: 'org-1',
+          path: '/uploads/org-1/local.png',
+          storageProviderId: 'local-1',
+        },
+        // Folder-derived BYO id whose bytes live on platform storage: repair it.
+        {
+          id: 'wrong-byo',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: 'r2-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).repairFileStorageProvenance(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'wrong-byo', storageProviderId: 'r2-1' },
       data: { storageProviderId: null },
     });
     expect(tx.file.updateMany).toHaveBeenCalledTimes(1);

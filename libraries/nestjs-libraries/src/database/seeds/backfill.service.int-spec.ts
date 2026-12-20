@@ -315,4 +315,102 @@ describe('BackfillService — file storage provenance full repair (KAN-2823)', (
       await prisma.$disconnect();
     }
   });
+
+  it('leaves LOCAL-provenance rows untouched under an S3 platform base while repairing wrong BYO rows', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const ledger = new MigrationLedgerRepository(
+      new PrismaRepository<'migrationLedger'>(prisma as unknown as PrismaService),
+    );
+    const service = new BackfillService(
+      prisma as unknown as PrismaService,
+      ledger,
+    );
+    const envKeys = [
+      'FRONTEND_URL',
+      'STORAGE_PROVIDER',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'S3_BUCKET',
+      'S3_REGION',
+      'S3_PUBLIC_URL',
+    ] as const;
+    const originalEnv = Object.fromEntries(
+      envKeys.map((key) => [key, process.env[key]]),
+    );
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'platform-bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://platform-bucket.example.com';
+
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [PROVENANCE_REPAIR_KEY, PROVENANCE_OLD_KEY] } },
+    });
+    const org = await prisma.organization.create({
+      data: { name: 'KAN-2823 LOCAL provenance repair' },
+    });
+    try {
+      const local = await prisma.storageProviderConfig.create({
+        data: {
+          organizationId: org.id,
+          type: StorageProviderType.LOCAL,
+          name: 'LOCAL',
+        },
+      });
+      const byo = await prisma.storageProviderConfig.create({
+        data: {
+          organizationId: org.id,
+          type: StorageProviderType.CLOUDFLARE_R2,
+          name: 'BYO',
+          publicUrl: 'https://cdn.r2.example.com',
+          bucket: 'byo-bucket',
+          region: 'auto',
+        },
+      });
+      const localRow = await prisma.file.create({
+        data: {
+          organizationId: org.id,
+          name: 'local.png',
+          path: 'https://app.example.com/uploads/org-1/local.png',
+          storageProviderId: local.id,
+          type: 'image',
+        },
+      });
+      const wrongByo = await prisma.file.create({
+        data: {
+          organizationId: org.id,
+          name: 'video.mp4',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          storageProviderId: byo.id,
+          type: 'video',
+        },
+      });
+
+      await service.backfill();
+
+      expect(
+        (
+          await prisma.file.findUniqueOrThrow({ where: { id: localRow.id } })
+        ).storageProviderId,
+      ).toBe(local.id);
+      expect(
+        (
+          await prisma.file.findUniqueOrThrow({ where: { id: wrongByo.id } })
+        ).storageProviderId,
+      ).toBeNull();
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org.id } });
+      await prisma.migrationLedger.deleteMany({
+        where: { key: { in: [PROVENANCE_REPAIR_KEY, PROVENANCE_OLD_KEY] } },
+      });
+      for (const key of envKeys) {
+        const value = originalEnv[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await prisma.$disconnect();
+    }
+  });
 });
