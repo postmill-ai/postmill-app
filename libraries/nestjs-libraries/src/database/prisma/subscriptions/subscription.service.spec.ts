@@ -784,13 +784,67 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('provider-scoped cancellation', () => {
+    it('leaves a manual row and the org limits untouched when stripe cancels', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService({
+          subscriptionRepository: {
+            getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: orgId }),
+            getSubscriptionByCustomerId: vi.fn().mockResolvedValue({
+              isLifetime: false,
+              provider: 'manual',
+            }),
+          },
+        });
+
+      await service.deleteSubscription('cus_1', 'stripe');
+
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+      expect(subscriptionRepository.deleteSubscriptionByCustomerId).toHaveBeenCalledWith(
+        'cus_1',
+        'stripe'
+      );
+    });
+
+    it('skips pruning but still activates a paid checkout over a manual row', async () => {
+      const { service, integrationService, subscriptionRepository } = buildService({
+        subscriptionRepository: {
+          getSubscription: vi.fn().mockResolvedValue({
+            isLifetime: false,
+            provider: 'manual',
+          }),
+        },
+      });
+
+      await service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        orgId,
+        'stripe'
+      );
+
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalled();
+    });
+  });
+
   describe('terminal cancellation pruning', () => {
     it('ignores soon-deleted add-ons and overrides when pruning to Starter', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =
         buildService({
           subscriptionRepository: {
             getOrganizationByCustomerId: vi.fn().mockResolvedValue({ id: orgId }),
-            getSubscriptionByCustomerId: vi.fn().mockResolvedValue({ isLifetime: false }),
+            getSubscriptionByCustomerId: vi
+              .fn()
+              .mockResolvedValue({ isLifetime: false, provider: 'stripe' }),
             getSubscription: vi.fn().mockResolvedValue({
               totalChannels: 30,
               extraStorageGb: 0,
