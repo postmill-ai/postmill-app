@@ -136,4 +136,19 @@ describe('togetherai video orientation', () => {
     expect([horizontal.width, horizontal.height]).toEqual([1280, 720]);
     expect([vertical.width, vertical.height]).toEqual([720, 1280]);
   });
+
+  it('falls back to the fixed dimensions when the stored size is square', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'vid-1' }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '16:9', input: { width: 960, height: 960 },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'together-key', model: 'minimax/video-01', aspectRatio: '9:16', input: { width: 960, height: 960 },
+    });
+    const horizontal = JSON.parse(recs[0].body);
+    const vertical = JSON.parse(recs[1].body);
+    expect([horizontal.width, horizontal.height]).toEqual([1280, 720]);
+    expect([vertical.width, vertical.height]).toEqual([720, 1280]);
+  });
 });

@@ -46,14 +46,14 @@ Key option/result types: `MediaGenerateOptions extends MediaCredentialOptions` (
 | Google AI / Vertex | `parameters.aspectRatio` |
 | Hedra | `aspect_ratio` |
 | Kling text-to-video | `settings.aspect_ratio` |
-| LTX | `resolution` (keeps a stored `WxH` that already matches the requested orientation, otherwise swaps width/height; fixed `1920x1080` / `1080x1920` when none stored) |
+| LTX | `resolution` (keeps a stored `WxH` that already matches the requested orientation, otherwise swaps width/height; fixed `1920x1080` / `1080x1920` when none is stored or the stored frame is square) |
 | Luma | `aspect_ratio` |
-| Qwen text-to-video | `parameters.size` (keeps a stored `W*H` that already matches the requested orientation, otherwise swaps width/height; fixed `1280*720` / `720*1280` when none stored) |
+| Qwen text-to-video | `parameters.size` (keeps a stored `W*H` that already matches the requested orientation, otherwise swaps width/height; fixed `1280*720` / `720*1280` when none is stored or the stored frame is square) |
 | Wan text-to-video | `parameters.size` (`1280*720` / `720*1280`) |
 | Replicate (operation's declared schema has an honoured `aspect_ratio`) | `input.aspect_ratio` |
 | Runway image-to-video | `ratio` (`1280:720` / `720:1280`; `gen3a_turbo` `1280:768` / `768:1280`) |
 | SiliconFlow | `image_size` (`1280x720` / `720x1280`) |
-| Together AI | `width`/`height` (keeps stored dimensions that already match the requested orientation, otherwise swaps width/height; fixed `1280x720` / `720x1280` when none stored) |
+| Together AI | `width`/`height` (keeps stored dimensions that already match the requested orientation, otherwise swaps width/height; fixed `1280x720` / `720x1280` when none is stored or the stored frame is square) |
 
 Some adapters cannot change the frame because it is fixed by the source/avatar or the API has no aspect control. Set `capabilities.videoOrientation = false` on those adapters; `AiMediaService` then sends no aspect settings and the public response reports `outputOrientationApplied: false` instead of silently implying the request changed the output. Current fixed providers: **D-ID**, **Tavus**, **Higgsfield**, **Stability AI image-to-video** (follow their source frame), **Reel.Farm** (slideshow geometry is a local conversion setting), and **MiniMax** (no aspect/size parameter). Never add a public 400 for these — existing callers already send `output`.
 

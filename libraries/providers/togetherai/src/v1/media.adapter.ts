@@ -79,14 +79,15 @@ export class TogetherAiMediaAdapter extends OpenAiCompatibleMediaAdapter {
       prompt,
       ...this._videoBody(input),
     };
-    // Together takes explicit frame dimensions. Keep stored width/height when
-    // they already match the caller's orientation, swap them otherwise, and use
-    // the fixed size only when nothing valid is stored.
+    // Together takes explicit frame dimensions. Keep non-square stored
+    // width/height when they already match the caller's orientation, swap them
+    // otherwise, and use the fixed size when nothing valid (or only a square
+    // frame) is stored.
     if (options?.aspectRatio === '9:16' || options?.aspectRatio === '16:9') {
       const vertical = options.aspectRatio === '9:16';
       const storedWidth = parseDimension(body.width);
       const storedHeight = parseDimension(body.height);
-      if (storedWidth && storedHeight) {
+      if (storedWidth && storedHeight && storedWidth !== storedHeight) {
         const matches = vertical ? storedHeight > storedWidth : storedWidth > storedHeight;
         body.width = matches ? storedWidth : storedHeight;
         body.height = matches ? storedHeight : storedWidth;

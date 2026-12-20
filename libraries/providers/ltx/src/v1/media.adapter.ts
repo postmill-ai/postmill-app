@@ -97,13 +97,14 @@ export class LtxAdapter extends BearerTokenMediaAdapter {
           : null;
       const width = stored ? Number(stored[1]) : 0;
       const height = stored ? Number(stored[2]) : 0;
-      if (width > 0 && height > 0) {
+      if (width > 0 && height > 0 && width !== height) {
         // Keep the stored resolution tier, reorienting only when it does not
         // already match the caller's requested orientation.
         const matches = vertical ? height > width : width > height;
         orientationResolution = matches ? `${width}x${height}` : `${height}x${width}`;
       } else {
-        // Nothing stored — fall back to the fixed frame for the requested orientation.
+        // Nothing usable stored (including a square frame, which cannot be
+        // reoriented by swapping) — fall back to the fixed oriented frame.
         orientationResolution = vertical ? '1080x1920' : '1920x1080';
       }
     }
