@@ -1,14 +1,17 @@
 // Shared by the composer's link detection, the short-linking service, and the
 // post-publish text sanitizers so they all recognize the same destinations.
 //
-// URLs may contain non-ASCII letters (for example `München` or a CJK slug), but
-// cannot contain unescaped emoji or CJK punctuation. Non-Latin letters only
-// join the URL after a delimiter that introduces a path segment or query value,
-// or as a continuation of the same run; Latin extended letters are allowed
-// anywhere. This keeps `.../wiki/中文`, `.../wiki/お知らせ` and `?q=こんにちは`
-// whole while stopping glued prose (`.../pageをご覧ください`). A non-ASCII run
-// immediately after the authority slash or after `?` is treated as prose, which
-// keeps `https://example.com/查看详情` from shortening the wrong destination.
+// URLs may contain non-ASCII letters (for example `München`, a Unicode hostname
+// or a CJK slug), but cannot contain unescaped emoji or CJK punctuation.
+// Non-Latin letters join the URL in hostname labels (after `://`, `.` or `-`),
+// after a delimiter that introduces a path segment, query value, fragment,
+// namespace segment or handle, or as a continuation of the same run; Latin
+// extended letters are allowed anywhere. This keeps `.../wiki/中文`,
+// `.../wiki/お知らせ`, `?q=こんにちは`, `https://пример.рф/путь` and
+// `.../Москва#История` whole while stopping glued prose
+// (`.../pageをご覧ください`). A non-ASCII run immediately after an ASCII host's
+// authority slash or after a root `?` is treated as prose, which keeps
+// `https://example.com/查看详情` from shortening the wrong destination.
 // The default pattern also stops at whitespace, quotes and the punctuation that
 // separates adjacent text (`,` `;` `!`), then trims the punctuation that
 // belongs to the surrounding sentence. That keeps balanced parentheses inside a
@@ -98,8 +101,17 @@ type NonLatinRun = {
   startedWithHiragana: boolean;
 };
 
-const canContinueRun = (run: NonLatinRun, family: ScriptFamily): boolean => {
+const canContinueRun = (
+  run: NonLatinRun,
+  family: ScriptFamily,
+  inAuthority: boolean
+): boolean => {
   if (run.family === family) return true;
+  if (inAuthority) {
+    // Hostname labels are unambiguous URL text and can mix Han, hiragana and
+    // katakana (for example `例え.jp`).
+    return true;
+  }
   if (run.startedWithHiragana) {
     return family === 'Han' || family === 'Katakana';
   }
@@ -117,7 +129,9 @@ const canStartNonLatinRun = (
   previousPreviousChar: string,
   lastPathSlashAllowed: boolean,
   pathSegmentHasContent: boolean,
-  queryHasContent: boolean
+  pathHasContent: boolean,
+  queryHasContent: boolean,
+  authorityHasNonLatin: boolean
 ): boolean => {
   if (previousChar === '=') {
     if (
@@ -130,10 +144,29 @@ const canStartNonLatinRun = (
     return false;
   }
   if (previousChar === '/') {
-    return phase === 'path' && lastPathSlashAllowed;
+    if (phase !== 'path') return false;
+    // A non-Latin hostname can be followed by a non-Latin path after the
+    // authority slash (`https://пример.рф/путь`); for ASCII hosts that slash
+    // is still a prose boundary (`https://example.com/查看详情`).
+    return lastPathSlashAllowed || authorityHasNonLatin;
   }
   if (previousChar === '&') {
     return phase === 'query' && queryHasContent;
+  }
+  if (previousChar === '?') {
+    // A bare non-ASCII query value (for example `/search?запрос`) is only
+    // accepted after a non-empty path; a root `/?` stays a prose boundary.
+    return phase === 'query' && pathHasContent;
+  }
+  if (previousChar === '#') {
+    return phase === 'fragment';
+  }
+  if (previousChar === ':' || previousChar === '@') {
+    return (
+      (phase === 'path' && pathSegmentHasContent) ||
+      (phase === 'query' && queryHasContent) ||
+      phase === 'fragment'
+    );
   }
   if (
     previousChar === '-' ||
@@ -158,8 +191,10 @@ const trimGluedNonLatinProse = (url: string): string => {
 
   let phase: UrlPhase = 'authority';
   let pathSegmentHasContent = false;
+  let pathHasContent = false;
   let lastPathSlashAllowed = false;
   let queryHasContent = false;
+  let authorityHasNonLatin = false;
   let run: NonLatinRun | null = null;
   let previousChar = '';
   let previousPreviousChar = '';
@@ -197,6 +232,7 @@ const trimGluedNonLatinProse = (url: string): string => {
           lastPathSlashAllowed = false;
         } else {
           pathSegmentHasContent = true;
+          pathHasContent = true;
           lastPathSlashAllowed = false;
         }
       } else if (phase === 'query') {
@@ -221,10 +257,13 @@ const trimGluedNonLatinProse = (url: string): string => {
       return url.slice(0, index);
     }
     const family = scriptFamily(char, codePoint);
+    const isAuthority = phase === 'authority';
+    if (isAuthority) authorityHasNonLatin = true;
     if (family === 'Latin' || isMark) {
       if (!isMark) run = null;
       if (phase === 'path') {
         pathSegmentHasContent = true;
+        pathHasContent = true;
         lastPathSlashAllowed = false;
       } else if (phase === 'query') {
         queryHasContent = true;
@@ -236,9 +275,10 @@ const trimGluedNonLatinProse = (url: string): string => {
       continue;
     }
 
-    if (run && canContinueRun(run, family)) {
+    if (run && canContinueRun(run, family, isAuthority)) {
       if (phase === 'path') {
         pathSegmentHasContent = true;
+        pathHasContent = true;
         lastPathSlashAllowed = false;
       } else if (phase === 'query') {
         queryHasContent = true;
@@ -250,25 +290,41 @@ const trimGluedNonLatinProse = (url: string): string => {
       continue;
     }
 
-    if (
+    if (isAuthority) {
+      // Non-Latin hostname labels may start after `://`, `.` or `-`.
+      if (
+        previousChar !== '' &&
+        previousChar !== '.' &&
+        previousChar !== '-'
+      ) {
+        return url.slice(0, index);
+      }
+    } else if (
       !canStartNonLatinRun(
         phase,
         previousChar,
         previousPreviousChar,
         lastPathSlashAllowed,
         pathSegmentHasContent,
-        queryHasContent
+        pathHasContent,
+        queryHasContent,
+        authorityHasNonLatin
       )
     ) {
       return url.slice(0, index);
     }
-    if (family === 'Hiragana' && JAPANESE_PARTICLE_STARTERS.has(char)) {
+    if (
+      !isAuthority &&
+      family === 'Hiragana' &&
+      JAPANESE_PARTICLE_STARTERS.has(char)
+    ) {
       return url.slice(0, index);
     }
 
     run = { family, startedWithHiragana: family === 'Hiragana' };
     if (phase === 'path') {
       pathSegmentHasContent = true;
+      pathHasContent = true;
       lastPathSlashAllowed = false;
     } else if (phase === 'query') {
       queryHasContent = true;

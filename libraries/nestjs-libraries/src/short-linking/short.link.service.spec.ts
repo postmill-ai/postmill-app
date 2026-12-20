@@ -427,6 +427,14 @@ describe('ShortLinkService', () => {
       ['a CJK slug', 'https://zh.wikipedia.org/wiki/中文'],
       ['a hiragana slug', 'https://ja.wikipedia.org/wiki/お知らせ'],
       ['a hiragana query value', 'https://example.com/search?q=こんにちは'],
+      ['a Cyrillic hostname and path', 'https://пример.рф/путь'],
+      ['a mixed Latin/Cyrillic hostname', 'https://example.рф/path'],
+      ['a CJK hostname', 'https://例え.jp/path'],
+      ['a non-ASCII fragment', 'https://ru.wikipedia.org/wiki/Москва#История'],
+      ['a non-ASCII fragment after an ASCII path', 'https://example.com/page#раздел'],
+      ['a non-ASCII namespace segment', 'https://example.com/wiki/Category:Пример'],
+      ['a non-ASCII handle', 'https://example.com/@пользователь'],
+      ['a bare non-ASCII query value', 'https://example.com/search?запрос'],
     ])('shortens a URL with %s as one destination', async (_label, url) => {
       const adapter = createMockAdapter('bitly', {
         domain: 'bit.ly',
@@ -439,6 +447,12 @@ describe('ShortLinkService', () => {
 
       expect(adapter.createShortLink).toHaveBeenCalledTimes(1);
       expect(adapter.createShortLink).toHaveBeenCalledWith(expect.any(Object), url);
+      expect(repository.recordLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          originalUrl: url,
+          shortUrl: 'https://bit.ly/short1',
+        }),
+      );
       expect(result).toEqual(['check https://bit.ly/short1']);
     });
 
@@ -498,6 +512,12 @@ describe('ShortLinkService', () => {
         '자세한 내용 https://example.com/자세히',
         'https://example.com/',
         '자세한 내용 https://bit.ly/short1자세히',
+      ],
+      [
+        'Han prose after a Unicode hostname path',
+        '请看https://пример.рф/путь查看详情',
+        'https://пример.рф/путь',
+        '请看https://bit.ly/short1查看详情',
       ],
     ])('leaves %s outside the shortened destination', async (_label, input, destination, expected) => {
       const adapter = createMockAdapter('bitly', {

@@ -93,6 +93,27 @@ describe('stripLinks', () => {
     );
   });
 
+  it('removes URLs with Unicode hostnames and non-ASCII URL suffixes', () => {
+    expect(stripLinks('Read https://пример.рф/путь now')).toBe('Read now');
+    expect(stripLinks('Read https://example.рф/path now')).toBe('Read now');
+    expect(stripLinks('Read https://例え.jp/path now')).toBe('Read now');
+    expect(
+      stripLinks('Read https://ru.wikipedia.org/wiki/Москва#История now')
+    ).toBe('Read now');
+    expect(stripLinks('Read https://example.com/page#раздел now')).toBe(
+      'Read now'
+    );
+    expect(
+      stripLinks('Read https://example.com/wiki/Category:Пример now')
+    ).toBe('Read now');
+    expect(stripLinks('Read https://example.com/@пользователь now')).toBe(
+      'Read now'
+    );
+    expect(stripLinks('Read https://example.com/search?запрос now')).toBe(
+      'Read now'
+    );
+  });
+
   it('keeps non-ASCII text directly after a URL', () => {
     expect(
       stripLinks('詳細はhttps://example.com/pageをご覧ください')
@@ -197,6 +218,35 @@ describe('extractLinks', () => {
     ]);
   });
 
+  it('keeps Unicode hostnames and non-ASCII URL suffixes whole', () => {
+    expect(
+      extractLinks(
+        'See https://пример.рф/путь https://example.рф/path https://例え.jp/path now'
+      )
+    ).toEqual([
+      'https://пример.рф/путь',
+      'https://example.рф/path',
+      'https://例え.jp/path',
+    ]);
+    expect(
+      extractLinks(
+        'See https://ru.wikipedia.org/wiki/Москва#История https://example.com/page#раздел now'
+      )
+    ).toEqual([
+      'https://ru.wikipedia.org/wiki/Москва#История',
+      'https://example.com/page#раздел',
+    ]);
+    expect(
+      extractLinks(
+        'See https://example.com/wiki/Category:Пример https://example.com/@пользователь https://example.com/search?запрос now'
+      )
+    ).toEqual([
+      'https://example.com/wiki/Category:Пример',
+      'https://example.com/@пользователь',
+      'https://example.com/search?запрос',
+    ]);
+  });
+
   it('keeps glued CJK prose outside URLs ending in a delimiter or CJK slug', () => {
     expect(extractLinks('詳細はhttps://example.com/をご覧ください')).toEqual([
       'https://example.com/',
@@ -270,6 +320,14 @@ describe('linkRegex', () => {
     'https://ja.wikipedia.org/wiki/東京_(city)',
     'https://ja.wikipedia.org/wiki/お知らせ',
     'https://example.com/search?q=こんにちは',
+    'https://пример.рф/путь',
+    'https://example.рф/path',
+    'https://例え.jp/path',
+    'https://ru.wikipedia.org/wiki/Москва#История',
+    'https://example.com/page#раздел',
+    'https://example.com/wiki/Category:Пример',
+    'https://example.com/@пользователь',
+    'https://example.com/search?запрос',
   ])('matches %s whole in both link patterns', (url) => {
     expect(`see ${url} then`.match(linkRegex())?.[0]).toBe(url);
     expect(`see ${url} then`.match(permissiveLinkRegex())?.[0]).toBe(url);
@@ -346,6 +404,35 @@ describe('permissive links', () => {
     ).toEqual([
       'https://de.wikipedia.org/wiki/München',
       'https://zh.wikipedia.org/wiki/中文',
+    ]);
+  });
+
+  it('keeps Unicode hostnames and non-ASCII URL suffixes whole', () => {
+    expect(
+      extractPermissiveLinks(
+        'See https://пример.рф/путь https://example.рф/path https://例え.jp/path now'
+      )
+    ).toEqual([
+      'https://пример.рф/путь',
+      'https://example.рф/path',
+      'https://例え.jp/path',
+    ]);
+    expect(
+      extractPermissiveLinks(
+        'See https://ru.wikipedia.org/wiki/Москва#История https://example.com/page#раздел now'
+      )
+    ).toEqual([
+      'https://ru.wikipedia.org/wiki/Москва#История',
+      'https://example.com/page#раздел',
+    ]);
+    expect(
+      extractPermissiveLinks(
+        'See https://example.com/wiki/Category:Пример https://example.com/@пользователь https://example.com/search?запрос now'
+      )
+    ).toEqual([
+      'https://example.com/wiki/Category:Пример',
+      'https://example.com/@пользователь',
+      'https://example.com/search?запрос',
     ]);
   });
 
