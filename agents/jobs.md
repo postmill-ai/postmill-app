@@ -152,10 +152,15 @@ Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 ### 3.5 Stale `QUEUE` and `PUBLISHING` recovery (KAN-948, KAN-1084)
 
 `claimForPublish` writes `state: PUBLISHING`, `publishClaimedAt` and `publishRunId` in one
-atomic update. The top-level claim covers only the event row; each follow-up thread child
-(including trailing children after a resumed child retry) claims itself in its own memoized step
-right before posting, after any comment delay/resume and organization-pause wait, so stale
-recovery cannot reset a live claimed-but-not-attempted child to `QUEUE` during the wait. When the
+atomic update. The top-level claim covers only the event row and stays `QUEUE`-only; each
+follow-up thread child (including trailing children after a resumed child retry) claims itself
+with `claimChildForPublish` in its own memoized step right before posting, after any comment
+delay/resume and organization-pause wait, so stale recovery cannot reset a live
+claimed-but-not-attempted child to `QUEUE` during the wait. The child claim accepts `QUEUE`,
+`DRAFT` (a draft thread whose root was scheduled through `changePostStatus`) and `ERROR` (a
+failed root's aged-out children after a retry), and stops on `PUBLISHING` so a child owned by
+another run is never double-posted; `PUBLISHED` stays excluded so retried recurring occurrences
+keep their repost rule (KAN-2817). When the
 run reaches the provider, `markPublishAttempt` stamps `publishAttemptedAt` inside the existing
 provider step — `post-social` for the root row and `post-comment` for every thread child — before
 the provider call, so an in-flight run replays its memo instead of re-stamping. Without the child
