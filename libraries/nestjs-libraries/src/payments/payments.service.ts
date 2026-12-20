@@ -2455,6 +2455,28 @@ export class PaymentsService {
           );
           return { ok: false };
         }
+        // A mid-period cancellation can arrive as a terminal event while the
+        // live row already has a future cancelAt (e.g. PayPal cancels at the
+        // vendor immediately but the app recorded the paid-through date). Keep
+        // the paid access: record the event and let the expiry sweep tear the
+        // row down at cancelAt.
+        const sameSubscriptionRef =
+          !!dbSub &&
+          !!event.providerSubscriptionRef &&
+          (dbSub.providerSubscriptionRef
+            ? dbSub.providerSubscriptionRef === event.providerSubscriptionRef
+            : !!event.identifier && event.identifier === dbSub.identifier);
+        const cancelAt = dbSub?.cancelAt ? new Date(dbSub.cancelAt) : null;
+        if (
+          dbSub &&
+          isSubscriptionLive(dbSub) &&
+          sameSubscriptionRef &&
+          cancelAt &&
+          Number.isFinite(cancelAt.getTime()) &&
+          cancelAt.getTime() > Date.now()
+        ) {
+          return { ok: true };
+        }
         // The BASE subscription ended (an add-on's own end arrives as
         // `addons.changed`). Cancel every remaining add-on too, or a
         // dunning-exhausted / dashboard-cancelled plan keeps charging for extras.

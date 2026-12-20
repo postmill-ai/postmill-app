@@ -36,6 +36,38 @@ interface PaypalLink {
   href: string;
 }
 
+function parsePaypalDate(value?: string): Date | null {
+  if (!value) {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+/**
+ * Add one plan period to a payment date in UTC, clamping to the last day of a
+ * shorter target month (Jan 31 + 1 month = Feb 28/29) to match PayPal's
+ * fixed-day billing cycle.
+ */
+function addBillingPeriod(date: Date, period: PaymentsPeriod): Date {
+  const months = period === 'YEARLY' ? 12 : 1;
+  const targetIndex = date.getUTCMonth() + months;
+  const targetYear = date.getUTCFullYear() + Math.floor(targetIndex / 12);
+  const targetMonth = ((targetIndex % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(
+      targetYear,
+      targetMonth,
+      Math.min(date.getUTCDate(), lastDay),
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds()
+    )
+  );
+}
+
 interface PaypalSubscription {
   id: string;
   status: string;
@@ -45,6 +77,10 @@ interface PaypalSubscription {
   start_time?: string;
   billing_info?: {
     next_billing_time?: string;
+    last_payment?: {
+      amount?: { currency_code?: string; value?: string };
+      time?: string;
+    };
     cycle_executions?: Array<{ tenure_type?: string; cycles_remaining?: number; cycles_completed?: number }>;
   };
   links?: PaypalLink[];
@@ -425,9 +461,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         'PayPal cannot resume a cancelled subscription — subscribe again instead',
       );
     }
-    const cancelAt = live.billing_info?.next_billing_time
-      ? new Date(live.billing_info.next_billing_time)
-      : null;
+    const cancelAt = await this._resolvePaidThroughAt(live);
     if (live.status === 'ACTIVE' && !cancelAt) {
       // Cancelling now would stop billing with no end date for the expiry cron
       // to act on — paid access forever. Refuse rather than cancel blind.
@@ -437,6 +471,16 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       await this._api('POST', `/v1/billing/subscriptions/${customerRef}/cancel`, {
         reason: 'Cancelled from Postmill',
       });
+    }
+    // A subscription already cancelled at PayPal with paid time left (cancel
+    // made at paypal.com, or a repeated in-app cancel after the first one
+    // cancelled it at the vendor) still keeps access until the paid-through
+    // date. Only a cancel with no paid time left tears down immediately.
+    if (live.status === 'CANCELLED') {
+      if (!cancelAt || cancelAt.getTime() <= Date.now()) {
+        return { cancelAt: new Date(), cancelAtPeriodEnd: false, canceledNow: true };
+      }
+      return { cancelAt, cancelAtPeriodEnd: false, canceledNow: false };
     }
     // A subscription that never became ACTIVE (approval pending, suspended with
     // nothing paid through) has nothing to keep alive.
@@ -702,6 +746,33 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     };
   }
 
+  /**
+   * Paid-through date for a subscription. While ACTIVE, `next_billing_time` is
+   * authoritative; PayPal omits it once a subscription is CANCELLED, so fall
+   * back to the last successful payment plus one plan period (the time the
+   * customer already paid for).
+   */
+  private _paidThroughAt(sub: PaypalSubscription, period: PaymentsPeriod): Date | null {
+    const next = parsePaypalDate(sub.billing_info?.next_billing_time);
+    if (next) {
+      return next;
+    }
+    const last = parsePaypalDate(sub.billing_info?.last_payment?.time);
+    return last ? addBillingPeriod(last, period) : null;
+  }
+
+  private async _resolvePaidThroughAt(sub: PaypalSubscription): Promise<Date | null> {
+    const next = parsePaypalDate(sub.billing_info?.next_billing_time);
+    if (next) {
+      return next;
+    }
+    if (!parsePaypalDate(sub.billing_info?.last_payment?.time)) {
+      return null;
+    }
+    const plan = await this._planTier(sub.plan_id);
+    return plan ? this._paidThroughAt(sub, plan.period) : null;
+  }
+
   private async _toState(sub: PaypalSubscription): Promise<NormalizedSubscriptionState | null> {
     const plan = await this._planTier(sub.plan_id);
     if (!plan) {
@@ -710,9 +781,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     const identifier = sub.custom_id?.split('|')[1] || sub.id;
     const status = this._toStatus(sub.status);
     const cancelAt =
-      sub.status === 'CANCELLED' && sub.billing_info?.next_billing_time
-        ? new Date(sub.billing_info.next_billing_time)
-        : null;
+      sub.status === 'CANCELLED' ? this._paidThroughAt(sub, plan.period) : null;
     const isTrialing = !!sub.billing_info?.cycle_executions?.some(
       (c) => c.tenure_type === 'TRIAL' && (c.cycles_remaining ?? 0) > 0,
     );
@@ -796,7 +865,9 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
           'GET',
           `/v1/billing/subscriptions/${(resource as PaypalSubscription).id}`,
         );
-        const until = sub.billing_info?.next_billing_time ? new Date(sub.billing_info.next_billing_time) : null;
+        // PayPal omits next_billing_time once CANCELLED; the paid-through date
+        // is the last successful payment plus one plan period.
+        const until = await this._resolvePaidThroughAt(sub);
         if (!until || until.getTime() <= Date.now()) {
           return [{ type: 'subscription.canceled', ...this._cancelRefs(sub) }];
         }

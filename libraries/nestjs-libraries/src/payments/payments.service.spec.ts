@@ -1225,6 +1225,106 @@ describe('applyEvent — subscription transitions', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ metadata: { status: 'deleted' } }));
   });
 
+  it('a mid-period cancel keeps a row that already has a future cancelAt for the expiry sweep', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const cap = fakeCapability({ name: 'paypal' });
+    const { service, capability, subscriptionService, audit, paymentEventRepository } = build(cap, {
+      paymentId: 'I-A',
+      paymentProvider: 'paypal',
+    });
+    const cancelAt = new Date(Date.now() + 7 * DAY);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+      cancelAt,
+      deletedAt: null,
+    });
+
+    expect(
+      await service.applyEvent('paypal', {
+        type: 'subscription.canceled',
+        customerRef: 'I-A',
+        providerSubscriptionRef: 'I-A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: true });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(capability.cancelAddons).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+
+    // Through the webhook pipeline the event is still recorded/acknowledged.
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_paypal_cancel_paid',
+      eventType: 'BILLING.SUBSCRIPTION.CANCELLED',
+      events: [
+        {
+          type: 'subscription.canceled',
+          customerRef: 'I-A',
+          providerSubscriptionRef: 'I-A',
+          identifier: 'A',
+        },
+      ],
+    });
+    expect(await service.handleWebhook('paypal', Buffer.from(''), {}, {})).toEqual({ ok: true });
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith(
+      'evt_paypal_cancel_paid',
+      expect.any(Date)
+    );
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+  });
+
+  it('a legacy row without a stored ref still defers a matching cancel with a future cancelAt', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const cap = fakeCapability({ name: 'paypal' });
+    const { service, capability, subscriptionService } = build(cap, {
+      paymentId: 'I-A',
+      paymentProvider: 'paypal',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: null,
+      identifier: 'A',
+      cancelAt: new Date(Date.now() + 7 * DAY),
+      deletedAt: null,
+    });
+
+    expect(
+      await service.applyEvent('paypal', {
+        type: 'subscription.canceled',
+        customerRef: 'I-A',
+        providerSubscriptionRef: 'I-A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: true });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(capability.cancelAddons).not.toHaveBeenCalled();
+  });
+
+  it('a cancel whose cancelAt is not in the future still tears the row down at once', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const cap = fakeCapability({ name: 'paypal' });
+    const { service, subscriptionService } = build(cap, {
+      paymentId: 'I-A',
+      paymentProvider: 'paypal',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+      cancelAt: new Date(Date.now() - DAY),
+      deletedAt: null,
+    });
+
+    await service.applyEvent('paypal', {
+      type: 'subscription.canceled',
+      customerRef: 'I-A',
+      providerSubscriptionRef: 'I-A',
+      identifier: 'A',
+    });
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('I-A', 'paypal');
+  });
+
   it('a base deletion cancels the org’s add-ons before tearing the row down (the adapter skips terminal ones)', async () => {
     const { service, capability, subscriptionService } = build();
     await service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_1' });

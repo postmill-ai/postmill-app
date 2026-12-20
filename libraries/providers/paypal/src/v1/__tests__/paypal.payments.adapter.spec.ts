@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PaypalPaymentsAdapter } from '../payments.adapter';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
@@ -48,6 +48,68 @@ const sub = (overrides: Record<string, any> = {}) => ({
   ...overrides,
 });
 
+/**
+ * PayPal Subscriptions v1 GET /v1/billing/subscriptions/{id} response for a
+ * CANCELLED subscription: billing_info keeps last_payment but omits
+ * next_billing_time once the subscription is cancelled. (The live sandbox
+ * capture step could not run in this workspace — no PayPal sandbox
+ * credentials are configured — so this fixture matches the documented v1
+ * response schema with deterministic ids/timestamps.)
+ */
+const CANCELLED_SUBSCRIPTION_FIXTURE = {
+  id: 'I-ABC',
+  status: 'CANCELLED',
+  status_update_time: '2030-01-15T12:00:00Z',
+  plan_id: 'P-1',
+  start_time: '2030-01-01T10:00:00Z',
+  quantity: '1',
+  custom_id: 'org-1|uid-1',
+  subscriber: {
+    name: { given_name: 'Test', surname: 'Buyer' },
+    email_address: 'buyer@example.com',
+    payer_id: 'PAYER123',
+  },
+  billing_info: {
+    outstanding_balance: { currency_code: 'USD', value: '0.00' },
+    cycle_executions: [
+      {
+        tenure_type: 'REGULAR',
+        sequence: 1,
+        cycles_completed: 1,
+        cycles_remaining: 0,
+        current_cycle: {
+          stage: 'CANCELLED',
+          period: { start_time: '2030-01-01T10:00:00Z', end_time: '2030-02-01T10:00:00Z' },
+        },
+      },
+    ],
+    last_payment: {
+      amount: { currency_code: 'USD', value: '29.00' },
+      time: '2030-01-01T10:00:00Z',
+    },
+    failed_payments_count: 0,
+  },
+  links: [
+    { href: 'https://api-m.sandbox.paypal.com/v1/billing/subscriptions/I-ABC', rel: 'self', method: 'GET' },
+  ],
+};
+
+const CANCELLED_WEBHOOK_FIXTURE = {
+  id: 'WH-CANCEL-1',
+  event_version: '1.0',
+  create_time: '2030-01-15T12:00:00Z',
+  resource_type: 'subscription',
+  event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+  summary: 'Subscription cancelled',
+  resource: {
+    id: 'I-ABC',
+    status: 'CANCELLED',
+    status_update_time: '2030-01-15T12:00:00Z',
+    plan_id: 'P-1',
+    custom_id: 'org-1|uid-1',
+  },
+};
+
 let f: ReturnType<typeof fakeFetch>;
 let adapter: PaypalPaymentsAdapter;
 
@@ -59,6 +121,10 @@ beforeEach(() => {
   f = fakeFetch();
   adapter = new PaypalPaymentsAdapter(f.fetch as any);
   f.routes.set('GET /v1/billing/plans/P-1', () => ({ body: { id: 'P-1', name: 'Postmill PRO MONTHLY' } }));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('config + auth', () => {
@@ -229,6 +295,49 @@ describe('plan change + cancel', () => {
     await expect(adapter.finishTrial('I-ABC')).rejects.toBeInstanceOf(PaymentsUnsupportedOperationError);
   });
 
+  it('derives the paid-through date from last_payment + plan period when next_billing_time is absent', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-15T12:00:00Z'));
+    f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));
+    // ACTIVE subscription missing next_billing_time: fall back to last_payment + MONTHLY.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        billing_info: {
+          last_payment: { amount: { currency_code: 'USD', value: '29.00' }, time: '2030-01-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toEqual({
+      cancelAt: new Date('2030-02-01T10:00:00Z'),
+      cancelAtPeriodEnd: false,
+      canceledNow: false,
+    });
+
+    // Already CANCELLED at PayPal with paid time left: do not report canceledNow.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: CANCELLED_SUBSCRIPTION_FIXTURE }));
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toEqual({
+      cancelAt: new Date('2030-02-01T10:00:00Z'),
+      cancelAtPeriodEnd: false,
+      canceledNow: false,
+    });
+
+    // Already CANCELLED with the paid period elapsed: tear down now.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        status: 'CANCELLED',
+        billing_info: {
+          last_payment: { amount: { currency_code: 'USD', value: '29.00' }, time: '2029-11-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toMatchObject({
+      canceledNow: true,
+      cancelAtPeriodEnd: false,
+    });
+  });
+
   it('checkoutStatus + pullSubscription read the live subscription', async () => {
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'APPROVAL_PENDING' }) }));
     expect(await adapter.checkoutStatus({ customerRef: null, identifier: 'x', providerRef: 'I-ABC' })).toBe('pending');
@@ -358,6 +467,115 @@ describe('webhooks', () => {
     expect(past.events).toEqual([
       { type: 'subscription.canceled', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC', identifier: 'uid-1' },
     ]);
+  });
+
+  it('uses the CANCELLED subscription fixture: derives paid-through from last_payment when next_billing_time is absent', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-15T12:00:00Z'));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: CANCELLED_SUBSCRIPTION_FIXTURE }));
+    const receipt = await deliver(CANCELLED_WEBHOOK_FIXTURE);
+    expect(receipt.eventId).toBe('WH-CANCEL-1');
+    expect(receipt.events).toEqual([
+      {
+        type: 'subscription.updated',
+        customerRef: 'I-ABC',
+        state: expect.objectContaining({
+          tier: 'PRO',
+          period: 'MONTHLY',
+          status: 'active',
+          identifier: 'uid-1',
+          providerSubscriptionRef: 'I-ABC',
+          cancelAt: new Date('2030-02-01T10:00:00Z'),
+        }),
+      },
+    ]);
+  });
+
+  it('an in-app cancel followed by the CANCELLED webhook keeps the same paid-through date', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-15T12:00:00Z'));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        billing_info: {
+          next_billing_time: '2030-02-01T10:00:00Z',
+          last_payment: { amount: { currency_code: 'USD', value: '29.00' }, time: '2030-01-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));
+    expect(await adapter.setCancelAtPeriodEnd('I-ABC', true)).toEqual({
+      cancelAt: new Date('2030-02-01T10:00:00Z'),
+      cancelAtPeriodEnd: false,
+      canceledNow: false,
+    });
+
+    // After the cancel PayPal reports CANCELLED with next_billing_time removed.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: CANCELLED_SUBSCRIPTION_FIXTURE }));
+    const receipt = await deliver(CANCELLED_WEBHOOK_FIXTURE);
+    expect(receipt.events[0]).toMatchObject({
+      type: 'subscription.updated',
+      state: { status: 'active', cancelAt: new Date('2030-02-01T10:00:00Z') },
+    });
+  });
+
+  it('CANCELLED with no paid time left (last_payment period elapsed) tears down at once', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-06-15T12:00:00Z'));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-123', () => ({
+      body: { ...CANCELLED_SUBSCRIPTION_FIXTURE, id: 'I-123' },
+    }));
+    const receipt = await deliver({
+      ...CANCELLED_WEBHOOK_FIXTURE,
+      id: 'WH-CANCEL-PAST',
+      resource: { ...CANCELLED_WEBHOOK_FIXTURE.resource, id: 'I-123' },
+    });
+    expect(receipt.events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'I-123', providerSubscriptionRef: 'I-123', identifier: 'uid-1' },
+    ]);
+
+    // No next_billing_time and no last_payment: nothing paid through either.
+    f.routes.set('GET /v1/billing/subscriptions/I-EMPTY', () => ({
+      body: sub({ id: 'I-EMPTY', status: 'CANCELLED', billing_info: {} }),
+    }));
+    const empty = await deliver({
+      id: 'WH-CANCEL-EMPTY',
+      event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+      resource: { id: 'I-EMPTY', status: 'CANCELLED' },
+    });
+    expect(empty.events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'I-EMPTY', providerSubscriptionRef: 'I-EMPTY', identifier: 'uid-1' },
+    ]);
+  });
+
+  it('uses the yearly plan period when deriving a cancelled paid-through date', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-06-15T12:00:00Z'));
+    f.routes.set('GET /v1/billing/plans/P-Y', () => ({ body: { id: 'P-Y', name: 'Postmill PRO YEARLY 290.00 USD' } }));
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({
+      body: sub({
+        status: 'CANCELLED',
+        plan_id: 'P-Y',
+        billing_info: {
+          last_payment: { amount: { currency_code: 'USD', value: '290.00' }, time: '2030-01-01T10:00:00Z' },
+          failed_payments_count: 0,
+        },
+      }),
+    }));
+    const receipt = await deliver({
+      id: 'WH-CANCEL-Y',
+      event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+      resource: { id: 'I-ABC', status: 'CANCELLED', plan_id: 'P-Y' },
+    });
+    expect(receipt.events[0]).toMatchObject({
+      type: 'subscription.updated',
+      customerRef: 'I-ABC',
+      state: { status: 'active', period: 'YEARLY', cancelAt: new Date('2031-01-01T10:00:00Z') },
+    });
   });
 
   it('PAYMENT.SALE.COMPLETED becomes payment.succeeded keyed on the billing agreement', async () => {
