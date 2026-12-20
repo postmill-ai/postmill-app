@@ -1732,6 +1732,7 @@ describe('FileRepository — referenced storage paths', () => {
       where: {
         id: { not: 'file-1' },
         storageIdentityKeys: { has: 'unresolved' },
+        OR: [{ organizationId: 'org-1' }],
       },
       select: { id: true },
     });
@@ -1838,6 +1839,7 @@ describe('FileRepository — referenced storage paths', () => {
           storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
         },
         id: { not: 'file-1' },
+        OR: [{ organizationId: 'org-1' }],
       },
       select: { id: true },
     });
@@ -1845,9 +1847,90 @@ describe('FileRepository — referenced storage paths', () => {
       where: {
         id: { not: 'file-1' },
         storageIdentityKeys: { has: 'unresolved' },
+        OR: [{ organizationId: 'org-1' }],
       },
       select: { id: true },
     });
+  });
+
+  it('scopes guard lookups to the organization and same-bucket provider configs', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const storageRepository = {
+      findIdsSharingBucketScope: vi
+        .fn()
+        .mockResolvedValue(['cfg-other-org', 'cfg-this-org']),
+    };
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any,
+      undefined as any,
+      storageRepository as any
+    );
+    model.file.findFirst.mockResolvedValueOnce(null);
+
+    await repo.findStorageReference({
+      identityKeys: ['path:https://acct.r2.cloudflarestorage.com/bucket-a/a.png'],
+      rawPaths: ['https://acct.r2.cloudflarestorage.com/bucket-a/a.png'],
+      organizationId: 'org-1',
+      storageProviderId: 'cfg-this-org',
+      storageConfig: {
+        type: 'S3',
+        bucket: 'bucket-a',
+        endpoint: 'https://acct.r2.cloudflarestorage.com',
+      },
+    });
+
+    expect(storageRepository.findIdsSharingBucketScope).toHaveBeenCalledWith({
+      type: 'S3',
+      bucket: 'bucket-a',
+      endpoint: 'https://acct.r2.cloudflarestorage.com',
+    });
+    // One indexed confirmed-match query (global), then the scoped stale guard.
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        storageIdentityKeys: { has: 'unresolved' },
+        OR: [
+          { organizationId: 'org-1' },
+          {
+            storageProviderId: {
+              in: expect.arrayContaining(['cfg-this-org', 'cfg-other-org']),
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('keeps confirmed matches global while scoping only the conservative guards', async () => {
+    const { model } = makeRepo();
+    const queryRaw = mockRawReferenceQueries([[{ id: 'foreign-confirmed-row' }]]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://cdn.example.com/shared/a.png'],
+        rawPaths: ['https://cdn.example.com/shared/a.png'],
+        organizationId: 'org-1',
+      })
+    ).resolves.toEqual({ id: 'foreign-confirmed-row', matched: true });
+
+    // The confirmed match is found before any guard runs, and its query is not
+    // scoped to the candidate's organization or provider.
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const sql = querySqlText(queryRaw.mock.calls[0][0]);
+    expect(sql).toContain('"path" IN');
+    expect(sql).toContain('"thumbnail" IN');
+    expect(sql).toContain('"storageIdentityKeys" &&');
+    expect(sql).not.toContain('"organizationId"');
+    expect(sql).not.toContain('"storageProviderId"');
+    expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 
   it('returns an empty set without querying when there are no candidate paths', async () => {

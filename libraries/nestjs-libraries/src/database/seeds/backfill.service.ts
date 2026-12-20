@@ -812,7 +812,7 @@ export class BackfillService {
    */
   private async _runReconciliationStepOutsideTransaction(
     label: string,
-    fn: () => Promise<void>,
+    fn: () => Promise<unknown>,
   ): Promise<void> {
     try {
       await fn();
@@ -2336,6 +2336,20 @@ export class BackfillService {
     if (unresolvedIdentity) {
       return { unresolved: true };
     }
+    let storagePrefixes: string[] | undefined;
+    if (
+      secondaryPaths.length &&
+      typeof storage?.getOrgStoragePublicPrefixes === 'function'
+    ) {
+      try {
+        const prefixes = await storage.getOrgStoragePublicPrefixes(orgId);
+        if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+      } catch (err) {
+        this._logger?.warn?.(
+          `Could not resolve storage prefixes in org ${orgId} during identity reconciliation: ${(err as Error)?.message}`,
+        );
+      }
+    }
     const makeOptions = (
       providerId: string | null,
     ): StoredStorageObjectIdentityOptions => {
@@ -2363,7 +2377,17 @@ export class BackfillService {
     return {
       ...makeOptions(primaryProviderId),
       objectOptions,
+      ...(storagePrefixes ? { storagePrefixes } : {}),
     };
+  }
+
+  /**
+   * Periodic (retention-sweep) reconciliation for File rows missing the
+   * current storage-identity schema marker. Same idempotent paging as the boot
+   * step; returns the number of rows whose identities were rewritten.
+   */
+  async reconcileFileStorageIdentityKeys(): Promise<number> {
+    return this.backfillFileStorageIdentityKeys();
   }
 
   private async backfillFileStorageIdentityKeys(
@@ -2371,6 +2395,7 @@ export class BackfillService {
       Partial<Pick<PrismaService, '$queryRaw'>> = this.prisma,
   ) {
     const BATCH_SIZE = 500;
+    let healed = 0;
     const marker = Prisma.raw(
       `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
     );
@@ -2423,7 +2448,7 @@ export class BackfillService {
         // throw P2025 and roll the whole step back on every boot. The marker
         // predicate keeps the write a compare-and-set if another pass or a
         // concurrent replica already refreshed the row.
-        await db.file.updateMany({
+        const updated = await db.file.updateMany({
           where: {
             id: row.id,
             NOT: {
@@ -2440,10 +2465,12 @@ export class BackfillService {
             ),
           },
         });
+        healed += (updated as { count?: number } | undefined)?.count ?? 0;
       }
       if (rows.length < BATCH_SIZE) break;
       cursor = rows[rows.length - 1].id;
     }
+    return healed;
   }
 
   /**

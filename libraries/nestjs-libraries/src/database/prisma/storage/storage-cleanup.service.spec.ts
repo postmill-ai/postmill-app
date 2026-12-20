@@ -997,6 +997,9 @@ describe('StorageCleanupService', () => {
         'unresolved',
       ]),
       rawPaths: expect.arrayContaining(['/uploads/org-b/shared.png']),
+      organizationId: 'org-1',
+      storageProviderId: null,
+      storageConfig: null,
     });
     const calledKeys =
       fileRepository.findStorageReference.mock.calls[0][0].identityKeys;

@@ -1094,6 +1094,87 @@ export class FileRepository {
   }
 
   /**
+   * Resolve the conservative guard scope for a reference candidate: the
+   * candidate's own organization plus every provider config that maps to the
+   * same concrete bucket. Shared custom storage can span organizations, while
+   * a guard in an unrelated organization or bucket cannot alias the object.
+   */
+  async #guardScope(candidate: {
+    organizationId?: string | null;
+    storageProviderId?: string | null;
+    storageConfig?: StorageConfigIdentityMetadata | null;
+  }): Promise<{
+    organizationId: string | null;
+    providerIds: string[];
+    legacyOrganizationIds: string[];
+  } | null> {
+    const organizationId =
+      typeof candidate.organizationId === 'string' &&
+      candidate.organizationId.length > 0
+        ? candidate.organizationId
+        : null;
+    const providerIds = new Set<string>();
+    if (
+      typeof candidate.storageProviderId === 'string' &&
+      candidate.storageProviderId.length > 0
+    ) {
+      providerIds.add(candidate.storageProviderId);
+    }
+    if (candidate.storageConfig) {
+      const finder = (
+        this._storageRepository as unknown as
+          | {
+              findIdsSharingBucketScope?: (
+                metadata: StorageConfigIdentityMetadata,
+              ) => Promise<string[]>;
+            }
+          | undefined
+      )?.findIdsSharingBucketScope;
+      if (typeof finder === 'function') {
+        const ids = await finder.call(
+          this._storageRepository,
+          candidate.storageConfig,
+        );
+        for (const id of ids ?? []) {
+          if (typeof id === 'string' && id) providerIds.add(id);
+        }
+      }
+    }
+    // Rows with NULL provenance in an organization that shares the bucket may
+    // still alias the candidate object (legacy rows, or rows a pre-v2 replica
+    // wrote before provenance was repaired).
+    const legacyOrganizationIds = new Set<string>();
+    if (candidate.storageConfig) {
+      const orgFinder = (
+        this._storageRepository as unknown as
+          | {
+              findOrganizationIdsSharingBucketScope?: (
+                metadata: StorageConfigIdentityMetadata,
+              ) => Promise<string[]>;
+            }
+          | undefined
+      )?.findOrganizationIdsSharingBucketScope;
+      if (typeof orgFinder === 'function') {
+        const ids = await orgFinder.call(
+          this._storageRepository,
+          candidate.storageConfig,
+        );
+        for (const id of ids ?? []) {
+          if (typeof id === 'string' && id) legacyOrganizationIds.add(id);
+        }
+      }
+    }
+    if (!organizationId && !providerIds.size && !legacyOrganizationIds.size) {
+      return null;
+    }
+    return {
+      organizationId,
+      providerIds: [...providerIds],
+      legacyOrganizationIds: [...legacyOrganizationIds],
+    };
+  }
+
+  /**
    * Bounded, indexed reference lookup for save-media source/refusal cleanup,
    * permanent file deletion, and retention purge. Matches persisted
    * storage-object identity keys (GIN-indexed; normalized at write time so
@@ -1126,6 +1207,17 @@ export class FileRepository {
     identityKeys: string[];
     rawPaths: string[];
     excludeFileId?: string;
+    /**
+     * Scope for the conservative stale/unresolved guards. Confirmed matches
+     * stay global (shared storage can be referenced from another org), but a
+     * guard row only blocks when it could actually alias this candidate: the
+     * candidate's own organization, or a provider config resolving to the same
+     * bucket. Omitting it (legacy test doubles) keeps the historical global
+     * guard behaviour.
+     */
+    organizationId?: string | null;
+    storageProviderId?: string | null;
+    storageConfig?: StorageConfigIdentityMetadata | null;
   }): Promise<StorageReferenceLookupResult | null> {
     const unresolvedKey = unresolvedStorageIdentityKey();
     const identityKeys = [
@@ -1168,29 +1260,76 @@ export class FileRepository {
       }
     }
 
+    const guardScope = await this.#guardScope(candidate);
+    const guardScopeWhere: Prisma.FileWhereInput | null = guardScope
+      ? {
+          OR: [
+            ...(guardScope.organizationId
+              ? [{ organizationId: guardScope.organizationId }]
+              : []),
+            ...(guardScope.providerIds.length
+              ? [{ storageProviderId: { in: guardScope.providerIds } }]
+              : []),
+            ...(guardScope.legacyOrganizationIds.length
+              ? [
+                  {
+                    storageProviderId: null,
+                    organizationId: { in: guardScope.legacyOrganizationIds },
+                  },
+                ]
+              : []),
+          ],
+        }
+      : null;
     const marker = Prisma.raw(
       `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
     );
+    const staleScopeSql = guardScope
+      ? Prisma.sql`AND (${Prisma.join(
+          [
+            ...(guardScope.organizationId
+              ? [
+                  Prisma.sql`"organizationId" = ${guardScope.organizationId}`,
+                ]
+              : []),
+            ...(guardScope.providerIds.length
+              ? [
+                  Prisma.sql`"storageProviderId" IN (${Prisma.join(
+                    guardScope.providerIds,
+                  )})`,
+                ]
+              : []),
+            ...(guardScope.legacyOrganizationIds.length
+              ? [
+                  Prisma.sql`("storageProviderId" IS NULL AND "organizationId" IN (${Prisma.join(
+                    guardScope.legacyOrganizationIds,
+                  )}))`,
+                ]
+              : []),
+          ],
+          ' OR ',
+        )})`
+      : Prisma.empty;
     const stale =
       typeof this._file.$queryRaw === 'function'
-        ? excludeFileId
-          ? await this._file.$queryRaw<Array<{ id: string }>>`
-              SELECT "id" FROM "File"
-              WHERE NOT ("storageIdentityKeys" @> ${marker})
-                AND "id" <> ${excludeFileId}
-              LIMIT 1
-            `
-          : await this._file.$queryRaw<Array<{ id: string }>>`
-              SELECT "id" FROM "File"
-              WHERE NOT ("storageIdentityKeys" @> ${marker})
-              LIMIT 1
-            `
+        ? await this._file.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "File"
+            WHERE NOT ("storageIdentityKeys" @> ${marker})
+              ${
+                excludeFileId
+                  ? Prisma.sql`AND "id" <> ${excludeFileId}`
+                  : Prisma.empty
+              }
+              ${staleScopeSql}
+            LIMIT 1
+          `
         : await this._file.model.file.findFirst({
             where: {
               NOT: {
                 storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
               },
               ...exclude,
+              ...(guardScopeWhere ?? {}),
             },
             select: { id: true },
           });
@@ -1200,7 +1339,11 @@ export class FileRepository {
     }
 
     const unresolvedRow = await this._file.model.file.findFirst({
-      where: { ...exclude, storageIdentityKeys: { has: unresolvedKey } },
+      where: {
+        ...exclude,
+        storageIdentityKeys: { has: unresolvedKey },
+        ...(guardScopeWhere ?? {}),
+      },
       select: { id: true },
     });
     if (unresolvedRow) {
@@ -1359,6 +1502,9 @@ export class FileRepository {
         identityKeys: [...identityKeys],
         rawPaths: [...new Set([...variants, storagePath])],
         excludeFileId,
+        organizationId: org,
+        storageProviderId,
+        storageConfig,
       });
       if (!match) continue;
       if (match.matched) {

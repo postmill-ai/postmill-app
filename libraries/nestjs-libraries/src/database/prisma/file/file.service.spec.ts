@@ -2575,6 +2575,172 @@ describe('FileService — rendered video posters', () => {
   });
 });
 
+describe('FileService — media information thumbnail validation', () => {
+  it('rejects an external thumbnail before reaching the repository identity writer', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn.example.com/org-1/a.png',
+      thumbnail: null,
+      metadata: null,
+      storageProviderId: null,
+    });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.saveMediaInformation('org-1', {
+        id: 'file-1',
+        alt: '',
+        thumbnail: 'https://example.com/a/',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.update).not.toHaveBeenCalled();
+  });
+
+  it('canonicalizes a tenant thumbnail path before writing identities', async () => {
+    const { fileRepo, model } = makeRepo();
+    const path = 'https://cdn.example.com/org-1/a.png';
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      path,
+      thumbnail: null,
+      metadata: null,
+      storageProviderId: null,
+    });
+    model.file.findFirst.mockResolvedValue({
+      path,
+      thumbnail: null,
+      metadata: null,
+      storageProviderId: null,
+      storageIdentityKeys: [],
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: '',
+      thumbnail: 'https://cdn.example.com/org-1//thumbs/thumb.png/?v=2',
+    });
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data.thumbnail).toBe(
+      'https://cdn.example.com/org-1/thumbs/thumb.png',
+    );
+    expect(data.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+        'path:https://cdn.example.com/org-1/thumbs/thumb.png',
+      ]),
+    );
+    expect(data.storageIdentityKeys).not.toContain('unresolved');
+  });
+
+  it('accepts and canonicalizes a provider-relative thumbnail from a legacy publicUrl-less adapter', async () => {
+    const { fileRepo, model } = makeRepo();
+    const path = '/legacy/video.mp4';
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-legacy',
+      path,
+      thumbnail: null,
+      metadata: null,
+      storageProviderId: 'cfg-r2',
+    });
+    model.file.findFirst.mockResolvedValue({
+      path,
+      thumbnail: null,
+      metadata: null,
+      storageProviderId: 'cfg-r2',
+      storageIdentityKeys: [],
+    });
+    model.file.update.mockResolvedValue({ id: 'file-legacy' });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      '/uploads/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.saveMediaInformation('org-1', {
+      id: 'file-legacy',
+      alt: '',
+      thumbnail: '/thumbs//thumb.jpg/?v=2',
+    });
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data.thumbnail).toBe('/thumbs/thumb.jpg');
+    expect(data.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+        'path:/thumbs/thumb.jpg',
+      ]),
+    );
+    expect(data.storageIdentityKeys).not.toContain('unresolved');
+  });
+
+  it('accepts provider-relative generated posters and thumbnails from a legacy publicUrl-less adapter', async () => {
+    const { fileRepo, model } = makeRepo();
+    const path = '/legacy/video.mp4';
+    const row = {
+      path,
+      thumbnail: null,
+      metadata: {},
+      storageProviderId: 'cfg-r2',
+      storageIdentityKeys: [],
+    };
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-legacy',
+      ...row,
+    });
+    model.file.findFirst.mockResolvedValue(row);
+    model.file.update.mockResolvedValue({ id: 'file-legacy' });
+    const { storageService } = makeServiceMocks();
+    storageService.getOrgStoragePublicPrefixes.mockResolvedValue([
+      '/uploads/org-1/',
+    ]);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.saveRenderedVideoPoster('org-1', {
+      id: 'file-legacy',
+      alt: 'Legacy video',
+      generatedPosterUrl: '/posters//poster.jpg',
+      thumbnail: '/thumbs/poster.jpg',
+      thumbnailTimestamp: 1250,
+    });
+
+    const metadataUpdate = model.file.updateMany.mock.calls[0][0].data;
+    expect(metadataUpdate.metadata.generatedPosterUrl).toBe(
+      '/posters/poster.jpg'
+    );
+    expect(metadataUpdate.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+        'path:/posters/poster.jpg',
+      ]),
+    );
+    expect(metadataUpdate.storageIdentityKeys).not.toContain('unresolved');
+
+    const mediaUpdate = model.file.update.mock.calls[0][0].data;
+    expect(mediaUpdate.thumbnail).toBe('/thumbs/poster.jpg');
+    expect(mediaUpdate.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+        'path:/thumbs/poster.jpg',
+      ]),
+    );
+    expect(mediaUpdate.storageIdentityKeys).not.toContain('unresolved');
+  });
+});
+
 describe('FileService — save attempt identity', () => {
   it('forwards the org-scoped save attempt lookup to the repository', async () => {
     const { fileRepo, model } = makeRepo();
