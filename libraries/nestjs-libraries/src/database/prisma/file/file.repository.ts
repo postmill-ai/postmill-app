@@ -13,6 +13,7 @@ import { StorageRepository } from '@postmill-ai/nestjs-libraries/database/prisma
 import {
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  originalTiffPathFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
   storageObjectCandidateFlatKeyScopes,
@@ -206,7 +207,7 @@ export class FileRepository {
    * and minimal repository constructions may omit the storage repository; the
    * path/provider-scoped fallback still emits safe identities. A failed or
    * partial lookup is reported so callers persist the unresolved guard
-   * instead of a v4-complete identity missing its concrete bucket scope.
+   * instead of a v5-complete identity missing its concrete bucket scope.
    */
   async #storageConfigMetadataFor(
     org: string,
@@ -521,7 +522,8 @@ export class FileRepository {
         filePath,
         null,
         generatedPosterUrlFromMetadata(meta),
-        resolvedIdentityOptions
+        resolvedIdentityOptions,
+        originalTiffPathFromMetadata(meta)
       ),
       originalName: originalName || null,
       fileSize: resolvedFileSize,
@@ -580,7 +582,8 @@ export class FileRepository {
           data.path,
           null,
           generatedPosterUrlFromMetadata(data.metadata),
-          resolvedIdentityOptions
+          resolvedIdentityOptions,
+          originalTiffPathFromMetadata(data.metadata)
         ),
         // Callers pass either a bare category or a full MIME; only the bare
         // category is stored, so the library's type filter can find the row.
@@ -953,6 +956,7 @@ export class FileRepository {
       },
     });
     const poster = generatedPosterUrlFromMetadata(metadata);
+    const originalTiffPath = originalTiffPathFromMetadata(metadata);
     let resolvedIdentityOptions = identityOptions;
     if (!resolvedIdentityOptions && existing) {
       const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
@@ -961,7 +965,7 @@ export class FileRepository {
       resolvedIdentityOptions = this.#identityOptionsForPaths(
         existing.path,
         existing.storageProviderId,
-        [existing.thumbnail, poster],
+        [existing.thumbnail, poster, originalTiffPath],
         existing.storageProviderId,
         loadedIdentityMetadata,
         existing.storageIdentityKeys
@@ -978,7 +982,8 @@ export class FileRepository {
                 existing.path,
                 existing.thumbnail,
                 poster,
-                resolvedIdentityOptions
+                resolvedIdentityOptions,
+                originalTiffPath
               ),
             }
           : {}),
@@ -1086,6 +1091,9 @@ export class FileRepository {
           { thumbnail: { in: paths } },
           ...paths.map((path) => ({
             metadata: { path: ['generatedPosterUrl'], equals: path },
+          })),
+          ...paths.map((path) => ({
+            metadata: { path: ['originalTiffPath'], equals: path },
           })),
         ],
       },
@@ -1692,6 +1700,9 @@ export class FileRepository {
     const poster = existing
       ? generatedPosterUrlFromMetadata(existing.metadata)
       : null;
+    const originalTiffPath = existing
+      ? originalTiffPathFromMetadata(existing.metadata)
+      : null;
     let resolvedIdentityOptions = identityOptions;
     if (!resolvedIdentityOptions && existing) {
       const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
@@ -1700,7 +1711,7 @@ export class FileRepository {
       resolvedIdentityOptions = this.#identityOptionsForPaths(
         existing.path,
         existing.storageProviderId,
-        [nextThumbnail, poster],
+        [nextThumbnail, poster, originalTiffPath],
         existing.storageProviderId,
         loadedIdentityMetadata,
         existing.storageIdentityKeys
@@ -1722,7 +1733,8 @@ export class FileRepository {
                 existing.path,
                 nextThumbnail,
                 poster,
-                resolvedIdentityOptions
+                resolvedIdentityOptions,
+                originalTiffPath
               ),
             }
           : {}),
@@ -2062,11 +2074,15 @@ export class FileRepository {
     const poster = existing
       ? generatedPosterUrlFromMetadata(existing.metadata)
       : null;
+    const originalTiffPath = existing
+      ? originalTiffPathFromMetadata(existing.metadata)
+      : null;
     let resolvedIdentityOptions = identityOptions;
     if (!resolvedIdentityOptions && existing) {
-      // Cross-provider moves copy only the primary object. Any thumbnail or
-      // generated poster that remains behind keeps its previous provider
-      // ownership instead of inheriting the destination provider.
+      // Cross-provider moves copy only the primary object. Any thumbnail,
+      // generated poster or retained TIFF that remains behind keeps its
+      // previous provider ownership instead of inheriting the destination
+      // provider.
       const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
         storageProviderId,
         existing.storageProviderId,
@@ -2074,7 +2090,7 @@ export class FileRepository {
       resolvedIdentityOptions = this.#identityOptionsForPaths(
         newPath,
         storageProviderId,
-        [existing.thumbnail, poster],
+        [existing.thumbnail, poster, originalTiffPath],
         existing.storageProviderId,
         loadedIdentityMetadata,
         existing.storageIdentityKeys
@@ -2093,7 +2109,8 @@ export class FileRepository {
                 newPath,
                 existing.thumbnail,
                 poster,
-                resolvedIdentityOptions
+                resolvedIdentityOptions,
+                originalTiffPath
               ),
             }
           : {}),

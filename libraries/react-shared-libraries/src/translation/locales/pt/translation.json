@@ -7742,6 +7742,7 @@
   "designer_filter_wind": "Vento",
   "designer_filter_zigzag": "Ziguezague",
   "designer_filter_failed": "Não foi possível aplicar esse filtro",
+  "designer_layer_cleanup_failed": "Não foi possível salvar essa camada nem excluir a cópia enviada. Ela permanece armazenada.",
   "designer_fit_to_canvas": "Ajustar à tela",
   "designer_fit_to_frame": "Ajustar à moldura",
   "designer_fitted_to": "ajustado a {{size}}px",

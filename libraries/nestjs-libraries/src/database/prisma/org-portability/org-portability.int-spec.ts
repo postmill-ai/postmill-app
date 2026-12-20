@@ -183,6 +183,7 @@ describe('organization portability across two deployments', () => {
       });
       sourceAsset = path.join(sourceStorage, 'present.png');
       const sourcePoster = path.join(sourceStorage, 'source-poster.jpg');
+      const retainedSourceTiff = path.join(sourceStorage, 'retained-original.tif');
       const missingAsset = path.join(sourceStorage, 'missing.png');
       writeFileSync(sourceAsset, 'portable image bytes', { mode: 0o600 });
       const presentFile = await source.file.create({
@@ -198,6 +199,7 @@ describe('organization portability across two deployments', () => {
           metadata: {
             mime: 'video/mp4',
             generatedPosterUrl: sourcePoster,
+            originalTiffPath: retainedSourceTiff,
           },
         },
       });
@@ -553,18 +555,18 @@ describe('organization portability across two deployments', () => {
       expect(importedFile.path.startsWith(destinationStorage)).toBe(true);
       expect(importedFile.thumbnail).toBeNull();
       expect(importedFile.thumbnailTimestamp).toBeNull();
-      // The generated poster is not archived, so its foreign path must not
+      // The generated poster and the retained source TIFF are not archived, so their foreign paths must not
       // survive on the imported row or block cleanup of the source object.
       expect(importedFile.metadata).toEqual({ mime: 'video/mp4' });
       expect(
         importedFile.storageIdentityKeys.some((key: string) =>
-          key.includes(sourcePoster),
+          key.includes(sourcePoster) || key.includes(retainedSourceTiff),
         ),
       ).toBe(false);
       await expect(
         quotaFileRepository.findStorageReference({
-          identityKeys: [`path:${sourcePoster}`],
-          rawPaths: [sourcePoster],
+          identityKeys: [`path:${sourcePoster}`, `path:${retainedSourceTiff}`],
+          rawPaths: [sourcePoster, retainedSourceTiff],
         }),
       ).resolves.toBeNull();
       expect(readFileSync(importedFile.path, 'utf8')).toBe('portable image bytes');
