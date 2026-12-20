@@ -1676,6 +1676,32 @@ describe('discounts, add-ons, charges', () => {
     );
   });
 
+  it('reports past_due add-on types so dunning preserves paid capacity', async () => {
+    mockStripe.subscriptions.list.mockImplementation(async (params: { status?: string }) => {
+      if (params.status === 'past_due') {
+        return {
+          data: [
+            { id: 'a_past', status: 'past_due', metadata: { service: 'postmill', addon: 'channels' }, items: { data: [{ quantity: 2 }] } },
+            { id: 'a_past_dup', status: 'past_due', metadata: { service: 'postmill', addon: 'channels' }, items: { data: [{ quantity: 1 }] } },
+            { id: 'base_past', status: 'past_due', metadata: { service: 'postmill' }, items: { data: [{ quantity: 1 }] } },
+            { id: 'foreign_past', status: 'past_due', metadata: { service: 'other', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+          ],
+        };
+      }
+      if (params.status === 'active') {
+        return {
+          data: [
+            { id: 'a_active', status: 'active', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 2 }] } },
+          ],
+        };
+      }
+      return { data: [] };
+    });
+
+    expect(await adapter.listAddonQuantities('cus_1')).toEqual({ storage: 2 });
+    expect(await adapter.listPastDueAddonTypes('cus_1')).toEqual(['channels']);
+  });
+
   it('passes the base subscription default payment method when creating an add-on', async () => {
     const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
     mockStripe.subscriptions.list.mockResolvedValue({

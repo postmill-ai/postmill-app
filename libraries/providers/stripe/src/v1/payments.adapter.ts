@@ -1256,6 +1256,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return quantities;
   }
 
+  async listPastDueAddonTypes(customerRef: string): Promise<string[]> {
+    const addons = (await this._listSubscriptions(customerRef, { status: 'past_due' })).filter(
+      (s) => s.status === 'past_due' && s.metadata?.addon,
+    );
+    return [...new Set(addons.map((s) => s.metadata!.addon as string))];
+  }
+
   // ---------------------------------------------------------------- charges
 
   private _chargeCustomerId(charge: Stripe.Charge): string | undefined {

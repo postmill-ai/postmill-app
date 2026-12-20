@@ -1699,20 +1699,42 @@ export class PaymentsService {
       return { ok: true };
     }
     const quantities = await cap.listAddonQuantities(customerRef);
+    const pastDueTypes = new Set(
+      (cap.listPastDueAddonTypes ? await cap.listPastDueAddonTypes(customerRef) : []).filter(
+        (type): type is AddonType => type in ADDONS
+      )
+    );
+    const previous = await this._subscriptionService.getSubscription(org.id);
     const payload: Partial<Record<AddonExtraColumn, number>> = {};
+    let decreased = false;
     for (const type of Object.keys(ADDONS) as AddonType[]) {
-      payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
+      if (pastDueTypes.has(type)) {
+        // Dunning: leave the previously paid packs and their extra column
+        // untouched. A failed renewal or declined increase (past_due) must not
+        // disable capacity; the add-on's final cancellation syncs the decrease.
+        continue;
+      }
+      const column = ADDONS[type].column;
+      const next = (quantities[type] || 0) * addonPackSize(type);
+      payload[column] = next;
+      if (previous && next < (previous[column] ?? 0)) {
+        decreased = true;
+      }
     }
     // The vendor read is unbounded; if the lease expired or was taken over while
     // it ran, reject before persisting stale quantities.
     await lease?.assertHeld();
-    await this._subscriptionService.updateAddonQuantities(org.id, payload);
-    // Prune on every pass instead of inferring a decrease from the pre-update
-    // snapshot: pruning is idempotent and re-reads the stored extras, so a
-    // retry after the quantity write commits and pruning fails still converges.
-    // A reduced add-on frees capacity immediately instead of waiting for a
-    // base-plan event.
-    await this._subscriptionService.pruneToPlanLimits(org.id);
+    if (Object.keys(payload).length > 0) {
+      await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    }
+    // Prune on every non-dunning pass instead of inferring a decrease from the
+    // pre-update snapshot: pruning is idempotent and re-reads the stored extras,
+    // so a retry after the quantity write commits and pruning fails still
+    // converges. While an add-on is past_due skip the prune unless another type
+    // actually decreased, because the past-due column was intentionally kept.
+    if (pastDueTypes.size === 0 || decreased) {
+      await this._subscriptionService.pruneToPlanLimits(org.id);
+    }
     return { ok: true };
   }
 

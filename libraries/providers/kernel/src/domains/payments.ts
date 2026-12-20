@@ -402,6 +402,12 @@ export interface PaymentsCapability {
   cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
+  /**
+   * Add-on types whose vendor subscription is `past_due` (in dunning). The
+   * orchestrator preserves their previously paid capacity during dunning instead
+   * of treating their absence from `listAddonQuantities` as a decrease.
+   */
+  listPastDueAddonTypes?(customerRef: string): Promise<string[]>;
 
   // ---- charges ----
   listCharges?(customerRef: string): Promise<PaymentsCharge[]>;
