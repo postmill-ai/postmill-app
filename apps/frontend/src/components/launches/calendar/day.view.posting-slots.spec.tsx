@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Default posting slots are minutes after UTC midnight (02:00, 06:40, 11:40 UTC).
 // West of UTC the first two fall on the previous calendar day as instants.
-const calendar = {
+const calendar: any = {
   startDate: '2026-12-21',
   timezone: 'America/Los_Angeles',
   userTimezone: 'America/Los_Angeles',
@@ -61,5 +61,23 @@ describe('DayView posting slots', () => {
       '2026-12-22T02:00:00.000Z', // 6:00 PM
       '2026-12-22T06:40:00.000Z', // 10:40 PM
     ]);
+  });
+
+  it('keeps the first occurrence of a repeated fall-back hour (stored UTC minute)', () => {
+    // 2026-11-01 in Los Angeles repeats 01:00–02:00. Minute 510 is 08:30Z, the
+    // first 01:30 (PDT); rebuilding from "01:30" alone would give 09:30Z.
+    const original = { ...calendar };
+    Object.assign(calendar, {
+      startDate: '2026-11-01',
+      integrations: [{ ...calendar.integrations[0], time: [{ time: 510 }] }],
+    });
+    try {
+      const { getAllByTestId } = render(<DayView />);
+      expect(getAllByTestId('calendar-column').map((row) => row.textContent)).toEqual([
+        '2026-11-01T08:30:00.000Z',
+      ]);
+    } finally {
+      Object.assign(calendar, original);
+    }
   });
 });

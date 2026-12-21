@@ -21,6 +21,39 @@ const wallMinutesFrom = (date: dayjs.Dayjs, day: dayjs.Dayjs) => {
   return dayOffset * 24 * 60 + date.hour() * 60 + date.minute();
 };
 
+/**
+ * A posting slot is a daily time stored as minutes after UTC midnight. As an
+ * instant it can land on the previous or next calendar day (west/east of UTC),
+ * which labelled rows "-6:00 AM" and sorted them out of order. Keep the stored
+ * instant when it already falls on the shown day, so a repeated fall-back hour
+ * keeps the occurrence the stored minute means. Only a slot that crossed into a
+ * neighbouring day moves to the same wall time on the shown day, keeping its UTC
+ * offset when that offset exists there and otherwise resolving the wall time.
+ */
+export const slotOnShownDay = (
+  startDate: string,
+  slotMinutes: number,
+  day: dayjs.Dayjs,
+  timezone: string
+) => {
+  const instant = newDayjs(
+    dayjs.utc(startDate).startOf('day').add(slotMinutes, 'minute'),
+    timezone
+  );
+  const dayKey = day.format('YYYY-MM-DD');
+  if (instant.format('YYYY-MM-DD') === dayKey) return instant;
+
+  const wallTime = instant.format('HH:mm');
+  const sameOffset = newDayjs(
+    dayjs(`${dayKey}T${wallTime}:00${instant.format('Z')}`).valueOf(),
+    timezone
+  );
+  if (sameOffset.format('YYYY-MM-DD HH:mm') === `${dayKey} ${wallTime}`) {
+    return sameOffset;
+  }
+  return newDayjs(`${dayKey} ${wallTime}`, timezone);
+};
+
 export const DayView = () => {
   const calendar = useCalendar();
   const { integrations, posts, startDate, timezone } = calendar;
@@ -58,18 +91,7 @@ export const DayView = () => {
       ...createdPosts,
       ...integrations.flatMap((integration) =>
         integration.time.flatMap((slot) => {
-          // A posting slot is a daily time stored as minutes after UTC midnight.
-          // Read its wall time in the calendar zone and put it on the day being
-          // shown: as an instant it could land on the previous day (west of UTC),
-          // which labelled the row "-6:00 AM" and sorted it above earlier rows.
-          const wallTime = newDayjs(
-            dayjs.utc(startDate).startOf('day').add(slot.time, 'minute'),
-            timezone
-          ).format('HH:mm');
-          const date = newDayjs(
-            `${currentDay.format('YYYY-MM-DD')} ${wallTime}`,
-            timezone
-          );
+          const date = slotOnShownDay(startDate, slot.time, currentDay, timezone);
           return {
             integration,
             identifier: integration?.identifier,
