@@ -138,6 +138,10 @@ overrides:
   # tmp <0.2.6: high path traversal via unsanitized prefix/postfix (GHSA-ph9p-34f9-6g65),
   # pulled by external-editor via inquirer. Bump to patched 0.2.x.
   'tmp@<0.2.6': '>=0.2.6'
+  # http-cache-semantics <4.3.0: high — improperly matches Vary wildcard values
+  # (GHSA-f27v-pv5m-c5g6), pulled by got/cacheable-request under @swc/cli's binary
+  # downloader (build tooling only). Bump to patched 4.3.x (same major).
+  'http-cache-semantics@<4.3.0': '>=4.3.0 <5'
   # langsmith <0.6.0: high public prompt pull deserializes untrusted manifests
   # (GHSA-3644-q5cj-c5c7), pulled by older @langchain/core paths. Bump to patched 0.6+.
   langsmith: '>=0.6.0'
