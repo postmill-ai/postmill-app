@@ -329,6 +329,29 @@ describe('AgentGraphService', () => {
       expect(uploaded.content[0].image).toEqual(storedFile);
     });
 
+    it('does not upload a second copy when centralized storage is uncertain', async () => {
+      aiMediaService.generateImageResult.mockResolvedValue({
+        multi: false,
+        image: 'https://cdn.example.com/agent-image.png',
+        images: ['https://cdn.example.com/agent-image.png'],
+        storageUncertain: true,
+      });
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+      await service.uploadPictures({ ...state, content: generated.content });
+
+      expect(generated.content).toHaveLength(1);
+      expect(generated.content[0].image).toBeUndefined();
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+    });
+
     it('returns unchanged state when isPicture is false', async () => {
       const state = {
         isPicture: false,

@@ -135,12 +135,16 @@ interface SaveUrlToFileOptions {
 export interface ImageGenerationResult extends MediaGenerationResult {
   storedFile?: StoredImageFile;
   storedFiles?: StoredImageFile[];
+  storageUncertain?: boolean;
 }
 
 export interface ImageEditResult {
   url: string;
   storedFile?: StoredImageFile;
+  storageUncertain?: boolean;
 }
+
+class ImageSaveOutcomeUnknownError extends Error {}
 
 export interface ImageGenerationOptions {
   size?: string;
@@ -854,11 +858,9 @@ export class AiMediaService {
     }
   }
 
-  async assertHostedStorageHeadroom(orgId: string): Promise<void> {
-    if (!this._storageService) {
-      throw new Error('Storage service is not available');
-    }
-    await this._storageService.assertHostedStorageHeadroom(orgId, null);
+  async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
+    if (!this._storageService) return false;
+    return this._storageService.hasHostedStorageHeadroom(orgId, 1);
   }
 
   async urlToBase64Image(url: string, orgId?: string): Promise<string> {
@@ -948,8 +950,9 @@ export class AiMediaService {
         // failed, preserve the bytes because the insert may have committed.
         if (committed === null) {
           await this._discardOrphanedObject(adapter, path);
+          throw err;
         }
-        throw err;
+        throw new ImageSaveOutcomeUnknownError('Stored image save outcome could not be reconciled');
       }
     };
     return options.writeGuard ? options.writeGuard(persist) : persist();
@@ -959,7 +962,7 @@ export class AiMediaService {
     orgId: string,
     artifacts: Array<{ url?: string; namePrefix: string }>,
     options: SaveUrlToFileOptions,
-  ): Promise<Array<StoredImageFile | null>> {
+  ): Promise<Array<StoredImageFile | 'unknown' | null>> {
     if (!this._storageService || !this._fileService) return artifacts.map(() => null);
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const sources: Array<Awaited<ReturnType<typeof readValidatedImageSource>> | null> = [];
@@ -985,7 +988,7 @@ export class AiMediaService {
       }
     }
 
-    const stored: Array<StoredImageFile | null> = [];
+    const stored: Array<StoredImageFile | 'unknown' | null> = [];
     for (const [index, source] of sources.entries()) {
       if (!source) {
         stored.push(null);
@@ -1001,7 +1004,7 @@ export class AiMediaService {
         ));
       } catch (err) {
         this._logger.warn(`Generated artifact save failed: ${redactErrorForTelemetry(err, 500)}`);
-        stored.push(null);
+        stored.push(err instanceof ImageSaveOutcomeUnknownError ? 'unknown' : null);
       }
     }
     return stored;
@@ -1499,7 +1502,7 @@ export class AiMediaService {
     artifactUrls: Array<string | undefined>;
     internal?: 'design-asset';
     storeArtifact?: boolean;
-  }): Promise<Array<{ artifactUrl?: string; storedFile?: StoredImageFile }>> {
+  }): Promise<Array<{ artifactUrl?: string; storedFile?: StoredImageFile; storageUncertain?: boolean }>> {
     if (
       params.storeArtifact !== true ||
       !params.orgId ||
@@ -1527,10 +1530,14 @@ export class AiMediaService {
           ...(params.jobId ? { jobId: params.jobId } : {}),
         },
       );
-      return params.artifactUrls.map((artifactUrl, index) => ({
-        artifactUrl: index === 0 ? storedFile?.path || artifactUrl : artifactUrl,
-        ...(index === 0 && storedFile ? { storedFile } : {}),
-      }));
+      return params.artifactUrls.map((artifactUrl, index) => {
+        const stored = index === 0 && storedFile !== 'unknown' ? storedFile : undefined;
+        return {
+          artifactUrl: index === 0 && stored ? stored.path : artifactUrl,
+          ...(stored ? { storedFile: stored } : {}),
+          ...(index === 0 && storedFile === 'unknown' ? { storageUncertain: true } : {}),
+        };
+      });
     } catch (err) {
       this._logger.warn(
         `Synchronous ${params.operation} artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
@@ -1568,6 +1575,7 @@ export class AiMediaService {
     artifactUrls?: string[];
     storedFile?: StoredImageFile;
     storedFiles?: StoredImageFile[];
+    storageUncertain?: boolean;
     provenance?: string;
     costUsd: number;
     jobId?: string;
@@ -1667,6 +1675,7 @@ export class AiMediaService {
       artifactUrls,
       storedFile: storedFiles[0],
       storedFiles,
+      storageUncertain: storedArtifacts.some((artifact) => artifact.storageUncertain),
       provenance,
       costUsd,
       jobId,
@@ -1746,7 +1755,11 @@ export class AiMediaService {
     tall: '1024x1536',
   };
 
-  private async _facadeImageArtifact(image: string): Promise<string> {
+  private async _facadeImageArtifact(image: string | Uint8Array): Promise<string> {
+    if (image instanceof Uint8Array) {
+      if (!image.byteLength) throw new Error('Image provider returned an empty image');
+      image = Buffer.from(image).toString('base64');
+    }
     if (!image?.trim()) throw new Error('Image provider returned an empty image');
     if (/^(?:data:|https?:\/\/|\/uploads\/)/i.test(image)) return image;
     const detected = await fromBuffer(Buffer.from(image, 'base64')).catch(() => undefined);
@@ -1859,6 +1872,7 @@ export class AiMediaService {
           metadata: result.metadata,
           ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
           ...(persisted.storedFiles?.length ? { storedFiles: persisted.storedFiles } : {}),
+          ...(persisted.storageUncertain ? { storageUncertain: true } : {}),
         };
       } catch (err) {
         this._logger.warn(
@@ -1911,6 +1925,7 @@ export class AiMediaService {
       images: [artifactUrl],
       ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
       ...(persisted.storedFiles?.length ? { storedFiles: persisted.storedFiles } : {}),
+      ...(persisted.storageUncertain ? { storageUncertain: true } : {}),
     };
   }
 
@@ -2569,6 +2584,7 @@ export class AiMediaService {
           return {
             url: persisted.artifactUrl || result,
             ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+            ...(persisted.storageUncertain ? { storageUncertain: true } : {}),
           };
         } catch (err) {
           this._logger.warn(
@@ -2647,6 +2663,7 @@ export class AiMediaService {
           return {
             url: persisted.artifactUrl || result,
             ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+            ...(persisted.storageUncertain ? { storageUncertain: true } : {}),
           };
         } catch (err) {
           lastError = err;
@@ -2754,6 +2771,7 @@ export class AiMediaService {
           return {
             url: persisted.artifactUrl || result,
             ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+            ...(persisted.storageUncertain ? { storageUncertain: true } : {}),
           };
         } catch (err) {
           lastError = err;

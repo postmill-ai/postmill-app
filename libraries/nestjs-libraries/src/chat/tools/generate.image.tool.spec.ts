@@ -193,6 +193,25 @@ describe('GenerateImageTool', () => {
     expect(fileService.saveFile).not.toHaveBeenCalled();
   });
 
+  it('does not save a second copy when centralized storage is uncertain', async () => {
+    aiDefaults.textToImageResult.mockResolvedValue({
+      multi: false,
+      image: 'https://cdn/img.png',
+      images: ['https://cdn/img.png'],
+      storageUncertain: true,
+    });
+
+    await expect(run()).rejects.toThrow('Generated image storage outcome could not be confirmed');
+    expect(safeFetchMock).not.toHaveBeenCalled();
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'save-failed',
+    );
+  });
+
   it('decodes and saves an inline data:image/png;base64 result without calling safeFetch', async () => {
     const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
     const artifact = `data:image/png;base64,${bytes.toString('base64')}`;

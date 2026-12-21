@@ -1922,6 +1922,25 @@ describe('AiMediaService', () => {
       );
     });
 
+    it('base64-encodes a Uint8Array facade image before storing it', async () => {
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      mockImageModelGenerateWithMetadata.mockResolvedValue({
+        image: new Uint8Array(png),
+        providerId: 'openai',
+        modelId: 'gpt-image-1',
+      });
+      const service = bareService();
+      const save = mockArtifactStorage(service);
+
+      await service.generateImageResult('a cat', { orgId: 'org-1', storeArtifact: true });
+
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        [{ url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'ai-image' }],
+        { source: 'ai-media', maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES, jobId: 'job-1' },
+      );
+    });
+
     it('rejects an empty facade image instead of storing zero bytes', async () => {
       mockImageModelGenerateWithMetadata.mockResolvedValue({
         image: '',
@@ -2264,6 +2283,21 @@ describe('AiMediaService', () => {
         expect.objectContaining({ artifactUrl: 'https://replicate.delivery/inpaint.png' }),
       );
       expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('reports an uncertain storage outcome without a stored file or fallback URL change', async () => {
+      const adapter = makeAdapter('replicate', { image: true });
+      const { service } = setup([adapter]);
+      mockArtifactStorage(service).mockResolvedValue(['unknown']);
+
+      const result = await service.generateImageResult('a cat', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+
+      expect(result.storageUncertain).toBe(true);
+      expect(result.image).toBe('https://provider.example.com/replicate.png');
+      expect(result.storedFile).toBeUndefined();
     });
 
     it('keeps the provider result and records the charged job when storage fails', async () => {
@@ -2920,8 +2954,12 @@ describe('AiMediaService', () => {
 
       await expect(
         service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
-      ).rejects.toBe(saveError);
+      ).rejects.toThrow('Stored image save outcome could not be reconciled');
       expect(removeFile).not.toHaveBeenCalled();
+
+      await expect((service as any)._saveImageBatchToFiles('org-1', [
+        { url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'generated' },
+      ], {})).resolves.toEqual(['unknown']);
     });
 
     it('keeps the written object when the file row is persisted', async () => {

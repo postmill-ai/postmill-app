@@ -396,6 +396,13 @@ export class MediaController {
     // has paid for an image and every later failure must leave a durable
     // record for the requester instead of only a transient error.
     const generated = await this._generateImageResult(org, prompt, true, user?.id, true);
+    if (generated.storageUncertain) {
+      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'save-failed');
+      throw new HttpException(
+        'Generated image storage outcome could not be confirmed',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
     let saved: { id: string; path: string; name: string } | undefined = generated.storedFile;
     if (!saved) {
       const url = generated.image || '';
@@ -456,12 +463,11 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: RemoveBackgroundDto
   ) {
-    if (body.storeArtifact !== false) {
-      await this._storageService.assertHostedStorageHeadroom(org.id, null);
-    }
+    const storeArtifact = body.storeArtifact !== false &&
+      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
     const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(body.imageUrl, {
       orgId: org.id,
-      storeArtifact: body.storeArtifact !== false,
+      storeArtifact,
     });
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
@@ -473,14 +479,13 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: InpaintImageDto
   ) {
-    if (body.storeArtifact !== false) {
-      await this._storageService.assertHostedStorageHeadroom(org.id, null);
-    }
+    const storeArtifact = body.storeArtifact !== false &&
+      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
     const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
       body.imageUrl,
       body.maskUrl,
       body.prompt,
-      { orgId: org.id, storeArtifact: body.storeArtifact !== false }
+      { orgId: org.id, storeArtifact }
     );
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
@@ -564,33 +569,29 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: UpscaleImageDto
   ) {
-    if (body.storeArtifact !== false) {
-      await this._storageService.assertHostedStorageHeadroom(org.id, null);
-    }
+    const storeArtifact = body.storeArtifact !== false &&
+      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
     const { url, storedFile } = await this._aiMediaService.upscaleImageResult(body.imageUrl, {
       orgId: org.id,
       scale: body.scale,
-      storeArtifact: body.storeArtifact !== false,
+      storeArtifact,
     });
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
   @Post('/image-to-image')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.STORAGE],
-    [AuthorizationActions.Create, Sections.MEDIA]
-  )
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async imageToImage(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
-    await this._storageService.assertHostedStorageHeadroom(org.id, null);
+    const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(org.id);
     try {
       const generated = await this._aiDefaults.imageToImageResult(org.id, body.prompt, body.imageUrl, {
         userId: user.id,
-        storeArtifact: true,
+        storeArtifact,
       });
       return {
         url: generated.image || '',

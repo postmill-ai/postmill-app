@@ -355,6 +355,9 @@ export class AgentGraphService {
           orgId: state.orgId,
           storeArtifact: true,
         });
+        if (generated.storageUncertain) {
+          throw new Error('Generated image storage outcome could not be confirmed');
+        }
         newContent.push({
           ...p,
           image: generated.image,

@@ -1,5 +1,6 @@
 import type { VideoClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { probeImageNaturalSize } from './elements';
+import { discardBackgroundRemovalAsset } from './background-removal-asset';
 import { readErrorMessage } from './read-error-message';
 import { replacementCrop } from './image-replacement';
 import {
@@ -213,7 +214,10 @@ export const applyClipImageBackground = async ({
   createMask?: typeof uploadBackgroundRemovalMask;
 }): Promise<boolean> => {
   if (!clipMediaOperationIsCurrent(store, target, candidate.operation) ||
-    !clipMediaSourceMatches(candidate.before, clipAt(store, target))) return false;
+    !clipMediaSourceMatches(candidate.before, clipAt(store, target))) {
+    await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+    return false;
+  }
   const reviewedPatch = backgroundRemovalPatch({
     source: candidate.source,
     mask: candidate.asset,
@@ -241,6 +245,7 @@ export const applyClipImageBackground = async ({
   if (!clipMediaOperationIsCurrent(store, target, candidate.operation) ||
     !clipMediaSourceMatches(candidate.before, clipAt(store, target))) {
     if (mask) await discardBackgroundRemovalMask(fetch, mask);
+    await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
     return false;
   }
   const updated = store.getState().updateClipSilent(
@@ -255,5 +260,7 @@ export const applyClipImageBackground = async ({
     }
   );
   if (updated) store.getState().pushHistory();
+  if (!updated && mask) await discardBackgroundRemovalMask(fetch, mask);
+  if (mask) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
   return updated;
 };

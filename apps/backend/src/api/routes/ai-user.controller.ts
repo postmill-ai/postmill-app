@@ -390,10 +390,10 @@ export class AiUserController {
     try {
       switch (body.operation) {
         case 'image': {
-          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
           const generated = await this._aiMediaService.generateImageResult(
             body.prompt || '',
-            { size: body.size, orgId, userId, storeArtifact: true },
+            { size: body.size, orgId, userId, storeArtifact },
           );
           return {
             url: generated.image || '',
@@ -424,28 +424,28 @@ export class AiUserController {
           return { jobId };
         }
         case 'upscale': {
-          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
           const { url, storedFile } = await this._aiMediaService.upscaleImageResult(
             body.imageUrl || '',
-            { orgId, userId, storeArtifact: true },
+            { orgId, userId, storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'bg-remove': {
-          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
           const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(
             body.imageUrl || '',
-            { orgId, userId, storeArtifact: true },
+            { orgId, userId, storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'inpaint': {
-          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
           const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
-            { orgId, userId, storeArtifact: true },
+            { orgId, userId, storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }

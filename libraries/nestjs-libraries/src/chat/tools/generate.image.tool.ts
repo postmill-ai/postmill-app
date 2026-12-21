@@ -99,6 +99,10 @@ export class GenerateImageTool implements AgentToolInterface {
           userId: user.id,
           storeArtifact: true,
         });
+        if (generated.storageUncertain) {
+          await this._notifyPaidLoss(org.id, context, 'save-failed');
+          throw new Error('Generated image storage outcome could not be confirmed');
+        }
         if (generated.storedFile) {
           await this._notifySaved(org.id, user.id, generated.storedFile);
           return generated.storedFile;

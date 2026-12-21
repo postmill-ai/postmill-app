@@ -82,6 +82,7 @@ function build(
       url: 'https://cdn/inpainted.png',
       storedFile: { id: 'file-1', path: 'https://cdn/inpainted.png', name: 'inpainted.png' },
     }),
+    hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
     saveUrlToFile: vi.fn().mockResolvedValue({
       id: 'file-1',
       path: 'http://localhost/uploads/file-1.png',
@@ -133,14 +134,14 @@ afterEach(() => {
 describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
     it('image-to-image stores and returns the visible artifact id', async () => {
-      const { controller, aiDefaults, storageService } = build();
+      const { controller, aiDefaults, aiMediaService } = build();
       const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
       expect(aiDefaults.imageToImageResult).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', {
         userId: 'user-1',
         storeArtifact: true,
       });
       expect(res).toEqual({ url: 'https://cdn/out.png', fileId: 'file-1' });
-      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('returns visible file ids for direct image edits', async () => {
@@ -169,8 +170,8 @@ describe('MediaController — Designer AI-media routes', () => {
         orgId: 'org-1',
         storeArtifact: true,
       });
-      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledTimes(3);
-      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledTimes(3);
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('keeps intermediate edit results out of the library', async () => {
@@ -187,18 +188,21 @@ describe('MediaController — Designer AI-media routes', () => {
         orgId: 'org-1',
         storeArtifact: false,
       });
-      expect(storageService.assertHostedStorageHeadroom).not.toHaveBeenCalled();
+      expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
     });
 
-    it('refuses visible edits before billing when hosted storage is full', async () => {
-      const { controller, aiMediaService, storageService } = build();
-      storageService.assertHostedStorageHeadroom.mockRejectedValue(
-        new HttpException('Hosted storage limit reached', HttpStatus.PAYMENT_REQUIRED),
-      );
+    it('keeps the provider result without a file id when hosted storage is full', async () => {
+      const { controller, aiMediaService } = build({}, {
+        removeBackgroundResult: vi.fn().mockResolvedValue({ url: 'https://cdn/nobg.png' }),
+      } as any);
+      aiMediaService.hasHostedStorageHeadroom.mockResolvedValue(false);
 
       await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
-        .rejects.toMatchObject({ status: HttpStatus.PAYMENT_REQUIRED });
-      expect(aiMediaService.removeBackgroundResult).not.toHaveBeenCalled();
+        .resolves.toEqual({ url: 'https://cdn/nobg.png' });
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      });
     });
 
     it('does not report the source file when upscale falls back to its input', async () => {
@@ -575,6 +579,27 @@ describe('MediaController — Designer AI-media routes', () => {
         'org-1',
         'user-1',
         storedFile,
+      );
+    });
+
+    it('does not save a second copy when the first save outcome is uncertain', async () => {
+      const { controller, aiMediaService, notificationService } = build({
+        textToImageResult: vi.fn().mockResolvedValue({
+          multi: false,
+          image: 'https://cdn/gen.png',
+          images: ['https://cdn/gen.png'],
+          storageUncertain: true,
+        }),
+      });
+
+      await expect(controller.generateImageFromText(org, user, 'a cat'))
+        .rejects.toMatchObject({ status: HttpStatus.INTERNAL_SERVER_ERROR });
+      expect(aiMediaService.urlToBase64Image).not.toHaveBeenCalled();
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed',
       );
     });
 
