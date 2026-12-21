@@ -373,36 +373,6 @@ const LockIcon: FC = () => (
   </svg>
 );
 
-// A mono id that copies itself on click (post id, group id).
-const CopyableId: FC<{ value: string }> = ({ value }) => {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // clipboard unavailable (permissions) — the id is still selectable
-        }
-      }}
-      className="font-mono text-[12px] text-left truncate max-w-full hover:text-btnPrimaryAccent transition-colors"
-      data-tooltip-id="tooltip"
-      data-tooltip-content={
-        copied ? t('copied', 'Copied!') : t('click_to_copy', 'Click to copy')
-      }
-      // `copy_id` reads "Copy Channel ID", which named every ID here wrongly.
-      aria-label={`${value}, ${t('click_to_copy', 'Click to copy')}`}
-    >
-      {copied ? '✓ ' : ''}
-      {value}
-    </button>
-  );
-};
-
 // Map the API's integration projection onto the composer's Integrations shape
 // (`identifier` / `display`) that previews expect from IntegrationContext.
 const toContextIntegration = (integration: any) =>
@@ -1768,11 +1738,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             </>
           )}
           <div className="bg-newTableHeader border border-newTableBorder rounded-[8px] p-[14px] grid grid-cols-2 md:grid-cols-3 gap-x-[16px] gap-y-[12px]">
-            {!isDraft && (
-              <DetailRow label={t('post_id', 'Post ID')}>
-                <CopyableId value={activePost?.id || postId} />
-              </DetailRow>
-            )}
+            {/* No raw post/group ids here: support copies the post id from the
+                ⋮ menu ("Copy post ID (for support)"). */}
             {createdAtFormatted && (
               <DetailRow label={t('created', 'Created')}>
                 <span className="flex items-center gap-[6px] min-w-0 flex-wrap">
@@ -1808,10 +1775,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 {updatedAtFormatted}
               </DetailRow>
             )}
-            {!isDraft && activePost?.group && (
-              <DetailRow label={t('group', 'Group')}>
+            {!isDraft && channels.length > 1 && (
+              <DetailRow label={t('channels', 'Channels')}>
                 <span className="flex items-center gap-[8px] min-w-0 flex-wrap">
-                  <CopyableId value={activePost.group} />
                   {channels.length > 1 && (
                     <span className="flex items-center gap-[4px]">
                       {/* Channel avatars double as tab switchers — same behaviour

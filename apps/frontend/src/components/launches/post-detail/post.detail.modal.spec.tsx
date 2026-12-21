@@ -749,7 +749,6 @@ describe('PostDetailModal', () => {
 
     expect(screen.queryByTestId('post-metadata-editor')).toBeNull();
     expect(screen.getByTestId('post-notes')).toBeTruthy();
-    expect(screen.getByText('Post ID')).toBeTruthy();
   });
 
   it('shows the published metadata editor with posts:update permission', () => {
@@ -1966,15 +1965,14 @@ describe('PostDetailModal', () => {
         ],
       });
 
-    it('always renders the post id, created date, and group rows', () => {
+    it('renders the created row without exposing internal post or group ids', () => {
       stubData({ postData: detailsPost(), analyticsData: baseAnalyticsData() });
       render(<PostDetailModal postId="post-1" />);
-      expect(screen.getByText('Post ID')).toBeTruthy();
-      expect(screen.getByText('post-1')).toBeTruthy();
       expect(screen.getByText('Created')).toBeTruthy();
       expect(screen.getByText(/via CLI/)).toBeTruthy();
-      expect(screen.getByText('Group')).toBeTruthy();
-      expect(screen.getByText('group-1')).toBeTruthy();
+      // Support copies the id from the ⋮ menu; the details panel doesn't show it.
+      expect(screen.queryByText('Post ID')).toBeNull();
+      expect(screen.queryByText('group-1')).toBeNull();
     });
 
     it('shows last updated only when it differs meaningfully from created', () => {

@@ -12,6 +12,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
+import { withClockPreference } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 
 dayjs.extend(utc);
 
@@ -469,7 +470,7 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
           t('untitled_post', 'Untitled post'),
         icon: post.integration?.picture,
         subtitle: post.publishDate
-          ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
+          ? formatDateForLanguage(post.publishDate, withClockPreference(t('campaign_post_date_format', 'MMM D, YYYY HH:mm')))
           : post.state,
       }));
     }

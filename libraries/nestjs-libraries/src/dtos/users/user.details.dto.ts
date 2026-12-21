@@ -6,6 +6,7 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class UserDetailDto {
   @IsString()
@@ -21,8 +22,11 @@ export class UserDetailDto {
   @IsOptional()
   bio: string;
 
+  // @Type is what lets @ValidateNested check a plain JSON object; without it
+  // every picture failed with "an unknown value was passed to the validate function".
   @IsOptional()
   @ValidateNested()
+  @Type(() => MediaDto)
   picture: MediaDto;
 
   @IsOptional()

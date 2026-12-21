@@ -101,7 +101,8 @@ export const UserAvatarMenu = () => {
         className="flex items-center gap-[8px] rounded-[8px] hover:text-newTextColor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         <UserAvatar
-          src={user.profile?.avatarUrl || user.profile?.picture?.path}
+          // A picture chosen on the Profile page wins over the Gravatar.
+          src={user.profile?.picture?.path || user.profile?.avatarUrl}
           name={user.profile?.name}
           email={user.email}
           size={28}

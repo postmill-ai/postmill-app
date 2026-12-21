@@ -10,6 +10,7 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import { PlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { PlanningWorkspace } from '@postmill-ai/frontend/components/campaigns/dashboard/planning-workspace';
 import { CampaignPostFilter } from '@postmill-ai/frontend/components/campaigns/dashboard/campaign-dashboard-navigation';
+import { withClockPreference } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 
 interface CampaignPost {
   id: string;
@@ -126,7 +127,7 @@ export const CampaignPostsSection: FC<{
         width: '140px',
         render: (post: CampaignPost) => (
           <span className="text-[13px] text-textColor">
-            {post.publishDate ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}
+            {post.publishDate ? formatDateForLanguage(post.publishDate, withClockPreference(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))) : '—'}
           </span>
         ),
       },
@@ -316,7 +317,7 @@ export const CampaignPostsSection: FC<{
                 </div>
                 <div className="text-[13px] text-textColor line-clamp-2">{post.title || post.content?.replace(/<[^>]+>/g, ' ') || '—'}</div>
                 <div className="flex items-center justify-between gap-[8px] flex-wrap text-[12px] text-newTableText">
-                  <span>{post.publishDate ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm')) : '—'}</span>
+                  <span>{post.publishDate ? formatDateForLanguage(post.publishDate, withClockPreference(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))) : '—'}</span>
                   <div className="flex items-center gap-[10px]">
                     <span>{Math.round(post.lastViews || 0).toLocaleString()} {t('views', 'Views')}</span>
                     <span>{Math.round(post.lastLikes || 0).toLocaleString()} {t('likes', 'Likes')}</span>

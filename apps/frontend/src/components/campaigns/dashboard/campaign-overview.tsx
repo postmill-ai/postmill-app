@@ -13,6 +13,7 @@ import {
   CampaignPostFilter,
   campaignDashboardUrl,
 } from '@postmill-ai/frontend/components/campaigns/dashboard/campaign-dashboard-navigation';
+import { withClockPreference } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 
 interface UpcomingPost {
   id: string;
@@ -86,7 +87,7 @@ export const CampaignOverview: FC<{
                   <span className="text-[12px] text-newTableText">
                     {post.publishDate
                       ? dayjs(post.publishDate).format(
-                          t('campaign_post_date_format', 'MMM D, YYYY HH:mm')
+                          withClockPreference(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
                         )
                       : t('unscheduled', 'Unscheduled')}
                     {post.integration?.name ? ` · ${post.integration.name}` : ''}

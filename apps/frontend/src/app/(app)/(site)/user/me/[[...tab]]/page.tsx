@@ -54,8 +54,13 @@ export default function ProfilePage() {
 
   const loadProfile = useCallback(async () => {
     const personal = await (await fetch('/user/personal')).json();
-    form.setValue('fullname', personal.name || '');
-    form.setValue('lastName', personal.lastName || '');
+    // One "Name" field, as at sign-up: older profiles split the name, and every
+    // display joins name + lastName, so merge them here and save as one.
+    form.setValue(
+      'fullname',
+      [personal.name, personal.lastName].filter(Boolean).join(' ')
+    );
+    form.setValue('lastName', '');
     form.setValue('bio', personal.bio || '');
     form.setValue('picture', personal.picture);
   }, [form, fetch]);

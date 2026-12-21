@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Team:** member names show as written ("Maya Lindqvist", not "Maya lindqvist"); members without a name read from their email ("Jordan Ellis"); the Status column has no stray colon.
 - **Campaign page:** the Share report / New post actions sit beside the campaign title on wide screens.
 - **Notifications and Profile:** both pages get a title in the top bar and the page gutter; Profile no longer calls itself "Settings". The channel-refresh notice names the channel ("Northwind Coffee needs to be reconnected") and links to Settings → Channels instead of printing the provider id and a raw URL.
+- **Post details:** the Details panel no longer shows internal post and group ids (support copies the post id from the ⋮ menu); multi-channel posts keep the channel switcher under "Channels".
+- **Profile:** one "Name" field, as at sign-up, instead of "Full Name" plus "Last Name" (existing split names are joined); "Profile picture" now has a Choose image button instead of pointing to a section that didn't exist, and a chosen picture shows in the account menu ahead of the Gravatar. Saving a picture was rejected by validation before (`UserDetailDto.picture` lacked `@Type`).
+- **Campaign dates:** campaign post times follow the 12/24-hour setting under Profile → Date metrics, like the calendar, instead of always showing 24-hour.
 - **Smaller:** the theme toggle, create menu and Settings logout tidy-ups below; the header Create button is hidden on phones (the bottom bar has Create); Needs attention rows drop a count badge that repeated their title; Brand Studio's empty state no longer says "No brands yet" twice; the 404 page uses the app font; analytics chart labels and campaign bands use the app font; English labels use sentence case ("Log out", "Sign in", "Create account", "Create brand", "Edit post"…).
 
 ### Removed
