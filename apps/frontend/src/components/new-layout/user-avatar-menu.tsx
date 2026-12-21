@@ -9,7 +9,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { visibleSettingsNav } from '@postmill-ai/frontend/components/settings/settings-nav.config';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { UserAvatar } from '@postmill-ai/frontend/components/ui/user-avatar';
 import { LanguageMenuRow } from '@postmill-ai/frontend/components/layout/language.component';
 import { StreakComponent } from '@postmill-ai/frontend/components/layout/streak.component';
 import { OrganizationSelector } from '@postmill-ai/frontend/components/layout/organization.selector';
@@ -100,17 +100,12 @@ export const UserAvatarMenu = () => {
         aria-label={t('account_menu', 'Account menu')}
         className="flex items-center gap-[8px] rounded-[8px] hover:text-newTextColor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
-        {user.profile?.avatarUrl || user.profile?.picture?.path ? (
-          <SafeImage
-            src={user.profile?.avatarUrl || user.profile?.picture?.path || ''}
-            alt=""
-            className="w-[28px] h-[28px] rounded-full object-cover border border-newTableBorder"
-          />
-        ) : (
-          <div className="w-[28px] h-[28px] rounded-full bg-btnPrimary flex items-center justify-center text-white text-[12px] font-[600]">
-            {(user.profile?.name || user.email || '?')[0].toUpperCase()}
-          </div>
-        )}
+        <UserAvatar
+          src={user.profile?.avatarUrl || user.profile?.picture?.path}
+          name={user.profile?.name}
+          email={user.email}
+          size={28}
+        />
       </button>
       {open && (
         <div className="absolute right-0 top-[36px] w-[200px] mobile:w-[260px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg z-300 py-[4px]" role="menu">

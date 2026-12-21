@@ -11,6 +11,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { UserAvatar } from '@postmill-ai/frontend/components/ui/user-avatar';
 import { DiscussionEditor } from '@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor';
 import { DiscussionNote } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 
@@ -26,22 +27,6 @@ interface NoteCardProps {
   onMutate: () => void;
   canUpdate?: boolean;
 }
-
-const UserAvatar: FC<{ url?: string | null; name?: string | null; size?: number }> = ({
-  url,
-  name,
-  size = 32,
-}) => (
-  // eslint-disable-next-line @next/next/no-img-element
-  <img
-    src={url || '/no-picture.jpg'}
-    alt={name || ''}
-    width={size}
-    height={size}
-    className="rounded-full object-cover shrink-0"
-    style={{ width: size, height: size }}
-  />
-);
 
 export const NoteCard: FC<NoteCardProps> = ({
   note,
@@ -153,7 +138,7 @@ export const NoteCard: FC<NoteCardProps> = ({
       )}
     >
       <div className="flex items-start gap-[10px]">
-        <UserAvatar url={note.author?.avatarUrl} name={authorName} />
+        <UserAvatar src={note.author?.avatarUrl} name={authorName} size={32} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-[8px] flex-wrap">
             <span className="text-[13px] font-semibold text-textColor">
