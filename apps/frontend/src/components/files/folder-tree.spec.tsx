@@ -86,7 +86,7 @@ describe('FolderTree creation', () => {
     renderTree();
 
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Brand assets 0' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'New Subfolder' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New subfolder' }));
     const input = screen.getByPlaceholderText('Folder name...');
     fireEvent.change(input, { target: { value: 'Logos' } });
     fireEvent.keyDown(input, { key: 'Enter' });

@@ -357,7 +357,7 @@ describe('EditorWrapper follow-up deletion', () => {
     expect(
       screen.getAllByRole('button', { name: 'Delete comment' })
     ).not.toHaveLength(0);
-    expect(screen.getAllByRole('button', { name: 'Delete Post' })).toHaveLength(
+    expect(screen.getAllByRole('button', { name: 'Delete post' })).toHaveLength(
       1
     );
   });
@@ -468,7 +468,7 @@ describe('EditorWrapper follow-up deletion', () => {
   it('keeps the existing main-post dialog and tooltip', async () => {
     renderEditor(PostComment.COMMENT);
 
-    fireEvent.click(followUpTrash('Delete Post'));
+    fireEvent.click(followUpTrash('Delete post'));
 
     await waitFor(() => {
       expect(deleteDialogMock).toHaveBeenCalledWith(

@@ -53,3 +53,14 @@ export function hexToRgba(hex: string, alpha: number): string {
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r},${g},${b},${alpha})`;
 }
+
+/**
+ * Chart.js draws on a canvas and falls back to Helvetica/Arial, so axis ticks
+ * and legends came out in a different face from the page. Point its default
+ * at the app font (the family set on <body>) before a chart is created.
+ */
+export function applyChartFont(chart: { defaults?: { font?: { family?: string } } }) {
+  if (typeof document === 'undefined' || !chart.defaults?.font) return;
+  const family = getComputedStyle(document.body).fontFamily;
+  if (family) chart.defaults.font.family = family;
+}

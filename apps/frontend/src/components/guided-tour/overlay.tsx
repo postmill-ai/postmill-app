@@ -210,6 +210,21 @@ export const GuidedTourOverlay: FC<{
       });
     };
     const frame = requestAnimationFrame(update);
+    // Content loading above the target can move it without resizing it or
+    // scrolling (the /posts toolbar settles once the calendar's data arrives),
+    // which none of the observers below see. Follow its position each frame.
+    let lastBox = '';
+    let followFrame = 0;
+    const follow = () => {
+      const box = target.getBoundingClientRect();
+      const key = `${box.x},${box.y},${box.width},${box.height}`;
+      if (key !== lastBox) {
+        lastBox = key;
+        update();
+      }
+      followFrame = requestAnimationFrame(follow);
+    };
+    followFrame = requestAnimationFrame(follow);
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(target);
@@ -232,6 +247,7 @@ export const GuidedTourOverlay: FC<{
     window.addEventListener('scroll', update, true);
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(followFrame);
       cancelAnimationFrame(mutationFrame);
       observer?.disconnect();
       mutations?.disconnect();

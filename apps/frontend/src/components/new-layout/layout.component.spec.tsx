@@ -466,7 +466,7 @@ describe('LayoutComponent header', () => {
     // Logout is a BUTTON running the canonical logout flow (session revoke +
     // /auth/logout) — the old href="/logout" pointed at a nonexistent route.
     const logoutItem = menuItems.find(
-      (l) => l.tagName === 'BUTTON' && /logout/i.test(l.textContent || '')
+      (l) => l.tagName === 'BUTTON' && /log ?out/i.test(l.textContent || '')
     );
 
     expect(profileLink).toBeDefined();
@@ -490,7 +490,7 @@ describe('LayoutComponent header', () => {
 
     expect(mockT).toHaveBeenCalledWith('profile', 'Profile');
     expect(mockT).toHaveBeenCalledWith('settings', 'Settings');
-    expect(mockT).toHaveBeenCalledWith('logout', 'Logout');
+    expect(mockT).toHaveBeenCalledWith('logout', 'Log out');
   });
 
   it('trigger button exposes aria-expanded and aria-haspopup (U9)', () => {

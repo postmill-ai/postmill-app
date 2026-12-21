@@ -204,7 +204,7 @@ export function Login({
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">
-              {t('sign_in', 'Sign In')}
+              {t('sign_in', 'Sign in')}
             </h1>
           </div>
           {nativeError && (
@@ -239,7 +239,7 @@ export function Login({
                   translationKey="label_email"
                   {...form.register('email')}
                   type="email"
-                  placeholder={t('email_address', 'Email Address')}
+                  placeholder={t('email_address', 'Email address')}
                 />
                 <Input
                   label="Password"
@@ -278,9 +278,9 @@ export function Login({
                   </Button>
                 </div>
                 <p className="mt-4 text-sm">
-                  {t('don_t_have_an_account', "Don't Have An Account?")}&nbsp;
+                  {t('don_t_have_an_account', "Don't have an account?")}&nbsp;
                   <Link href="/auth" className="underline cursor-pointer">
-                    {t('sign_up', 'Sign Up')}
+                    {t('sign_up', 'Sign up')}
                   </Link>
                 </p>
                 <p className="mt-4 text-sm">

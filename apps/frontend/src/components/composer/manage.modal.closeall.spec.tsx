@@ -283,7 +283,7 @@ const dialogs = () => screen.queryAllByRole('dialog');
 const topDialog = () => dialogs()[dialogs().length - 1];
 const expectComposerStillOpen = () => {
   expect(dialogs()).toHaveLength(1);
-  expect(screen.getByText('Create Post')).toBeTruthy();
+  expect(screen.getByText('Create post')).toBeTruthy();
   expect(screen.getByTestId('providers')).toBeTruthy();
 };
 

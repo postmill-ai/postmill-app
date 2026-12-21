@@ -54,8 +54,13 @@ export default function ProfilePage() {
 
   const loadProfile = useCallback(async () => {
     const personal = await (await fetch('/user/personal')).json();
-    form.setValue('fullname', personal.name || '');
-    form.setValue('lastName', personal.lastName || '');
+    // One "Name" field, as at sign-up: older profiles split the name, and every
+    // display joins name + lastName, so merge them here and save as one.
+    form.setValue(
+      'fullname',
+      [personal.name, personal.lastName].filter(Boolean).join(' ')
+    );
+    form.setValue('lastName', '');
     form.setValue('bio', personal.bio || '');
     form.setValue('picture', personal.picture);
   }, [form, fetch]);
@@ -74,7 +79,8 @@ export default function ProfilePage() {
 
   return (
     <div className="flex flex-col max-w-[800px] mx-auto w-full p-[24px]">
-      <h1 className="text-[24px] font-[700] mb-[24px]">{t('settings', 'Settings')}</h1>
+      {/* The top bar names this page ("Profile"); "Settings" here was
+          confused with the workspace Settings. */}
       <OverflowTabs
         items={tabs.map(({ key, label }) => ({ key, label: t(key, label) }))}
         activeKey={tab}
@@ -82,7 +88,7 @@ export default function ProfilePage() {
           router.push(key === 'profile' ? '/user/me' : `/user/me/${key}`)
         }
         ariaLabel={t('more_tabs', 'More tabs')}
-        listAriaLabel={t('settings', 'Settings')}
+        listAriaLabel={t('profile', 'Profile')}
         className="mb-[24px]"
       />
 
@@ -108,7 +114,7 @@ export default function ProfilePage() {
                 const confirmed = await deleteDialog(
                   t('logout_all_devices_confirm', 'Are you sure you want to log out all devices? You will be redirected to the login page.'),
                   t('logout_all', 'Log out all devices'),
-                  t('confirm_logout', 'Confirm Logout')
+                  t('confirm_logout', 'Confirm log out')
                 );
                 if (confirmed) {
                   await fetch('/user/sessions/revoke-all', { method: 'POST' });

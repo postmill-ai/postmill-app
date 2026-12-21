@@ -120,7 +120,8 @@ describe('CommentInbox empty states', () => {
   it('uses Inbox copy and a no-comments state when no filters are active', () => {
     render(<CommentInbox />);
 
-    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy();
+    // The app header names the page; the inbox doesn't repeat it.
+    expect(screen.queryByRole('heading', { name: 'Inbox' })).toBeNull();
     expect(
       screen.getByText('Comments and replies on your posts from every channel, in one place.')
     ).toBeTruthy();

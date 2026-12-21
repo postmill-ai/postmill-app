@@ -57,7 +57,7 @@ export function Forgot() {
         <form onSubmit={form.handleSubmit(onSubmit)}>
           <div>
             <h1 className="text-3xl font-bold text-start mb-4 cursor-pointer">
-              {t('forgot_password_1', 'Forgot Password')}
+              {t('forgot_password_1', 'Forgot password')}
             </h1>
           </div>
           {!state ? (
@@ -68,7 +68,7 @@ export function Forgot() {
                   translationKey="label_email"
                   {...form.register('email')}
                   type="email"
-                  placeholder={t('email_address', 'Email Address')}
+                  placeholder={t('email_address', 'Email address')}
                 />
               </div>
               <div className="text-center mt-6">
@@ -76,7 +76,7 @@ export function Forgot() {
                   <Button type="submit" className="flex-1 h-[52px]! rounded-[10px]!" loading={loading}>
                     {t(
                       'send_password_reset_email',
-                      'Send Password Reset Email'
+                      'Send password reset email'
                     )}
                   </Button>
                 </div>

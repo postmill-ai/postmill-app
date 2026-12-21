@@ -128,7 +128,7 @@ describe('RegisterAfter email re-prompt (provider returned no email)', () => {
     renderWithFreshSWR(<RegisterAfter token="provider-token-1" provider="APPLE" />);
     await act(async () => {});
 
-    expect(screen.queryByPlaceholderText('Email Address')).toBeNull();
+    expect(screen.queryByPlaceholderText('Email address')).toBeNull();
     expect(screen.queryByPlaceholderText('Password')).toBeNull();
     expect(screen.getByPlaceholderText('Company')).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith('/auth/providers');
@@ -142,7 +142,7 @@ describe('RegisterAfter email re-prompt (provider returned no email)', () => {
     );
     await act(async () => {});
 
-    expect(screen.getByPlaceholderText('Email Address')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email address')).toBeTruthy();
     expect(screen.getByPlaceholderText('Company')).toBeTruthy();
     expect(screen.queryByPlaceholderText('Password')).toBeNull();
   });
@@ -155,7 +155,7 @@ describe('RegisterAfter email re-prompt (provider returned no email)', () => {
     );
     await act(async () => {});
 
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'prompted@example.com' },
     });
     fireEvent.change(screen.getByPlaceholderText('Company'), {
@@ -195,7 +195,7 @@ describe('RegisterAfter email re-prompt (provider returned no email)', () => {
       <RegisterAfter token="provider-token-1" provider="APPLE" emailRequired />
     );
     await act(async () => {});
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'prompted@example.com' },
     });
     fireEvent.change(screen.getByPlaceholderText('Company'), {

@@ -16,10 +16,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 import { Forgot } from './forgot';
 
 const submitEmail = () => {
-  fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+  fireEvent.change(screen.getByPlaceholderText('Email address'), {
     target: { value: 'person@example.test' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Send Password Reset Email' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send password reset email' }));
 };
 
 describe('Forgot', () => {
@@ -43,7 +43,7 @@ describe('Forgot', () => {
     await screen.findByText('An error occurred. Please try again.');
     expect(screen.queryByText(/We have send you an email/)).toBeNull();
     expect(
-      screen.getByRole('button', { name: 'Send Password Reset Email' }).getAttribute('aria-busy')
+      screen.getByRole('button', { name: 'Send password reset email' }).getAttribute('aria-busy')
     ).not.toBe('true');
   });
 });

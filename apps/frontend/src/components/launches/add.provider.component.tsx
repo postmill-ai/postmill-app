@@ -57,7 +57,7 @@ export const useAddProvider = (
   return useCallback(async () => {
     const data = await (await fetch('/integrations')).json();
     modal.openModal({
-      title: t('add_channel', 'Add Channel'),
+      title: t('add_channel', 'Add channel'),
       withCloseButton: true,
       children: (
         <AddProviderComponent
@@ -109,7 +109,7 @@ export const AddProviderButton: FC<{
           </svg>
         </div>
         <div className="text-start text-[14px] group-[.sidebar]:hidden">
-          {t('add_channel', 'Add Channel')}
+          {t('add_channel', 'Add channel')}
         </div>
       </button>
       <button

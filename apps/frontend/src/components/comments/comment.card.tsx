@@ -8,7 +8,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
-import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
+import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { TeamMemberItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
@@ -310,7 +310,19 @@ export const CommentCard: FC<CommentCardProps> = ({
           )}
           {integration && (
             <span className="flex items-center gap-[4px] text-[11px] text-newTableText">
-              <ProviderIcon identifier={integration.providerIdentifier} name={integration.name} size={16} />
+              {/* The social platform's own logo; ProviderIcon only knows AI and
+                  media providers, so every channel fell back to cramped initials. */}
+              <SafeImage
+                src={
+                  integration.providerIdentifier === 'youtube'
+                    ? '/icons/platforms/youtube.svg'
+                    : `/icons/platforms/${integration.providerIdentifier}.png`
+                }
+                alt=""
+                width={16}
+                height={16}
+                className="rounded-[4px] shrink-0"
+              />
               {integration.name}
             </span>
           )}

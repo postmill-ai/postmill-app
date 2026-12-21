@@ -3,7 +3,7 @@
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { hexToRgba, resolveCSSVar, useCSSToken, applyChartFont } from '../kit/chart-theme';
 import { formatAnalyticsDate } from '../date-range';
 import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
@@ -44,6 +44,8 @@ export const AreaChart: FC<AreaChartProps> = ({
     const gradient = ctx.createLinearGradient(0, 0, 0, height);
     gradient.addColorStop(0, hexToRgba(resolvedColor, 0.2));
     gradient.addColorStop(1, hexToRgba(resolvedColor, 0.02));
+
+    applyChartFont(DrawChart);
 
     chartRef.current = new DrawChart(ref.current, {
       type: 'line',

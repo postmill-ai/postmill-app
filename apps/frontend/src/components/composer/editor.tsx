@@ -608,13 +608,13 @@ export const EditorWrapper: FC<{
                     aria-label={
                       index > 0
                         ? followUpDeleteCopy.action
-                        : t('delete_post_tooltip', 'Delete Post')
+                        : t('delete_post_tooltip', 'Delete post')
                     }
                     data-tooltip-id="tooltip"
                     data-tooltip-content={
                       index > 0
                         ? followUpDeleteCopy.action
-                        : t('delete_post_tooltip', 'Delete Post')
+                        : t('delete_post_tooltip', 'Delete post')
                     }
                     className="cursor-pointer bg-transparent border-0 p-0 flex items-center rounded-[4px] text-[#FF3F3F] focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
                   >

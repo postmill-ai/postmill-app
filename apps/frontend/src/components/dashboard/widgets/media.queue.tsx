@@ -123,8 +123,9 @@ const MediaJobRow: FC<{ job: MediaJob }> = ({ job }) => {
       <ProviderIcon identifier={job.provider} name={job.provider} size={28} />
       <div className="flex-1 min-w-0">
         <div className="flex items-center justify-between gap-[8px]">
-          <span className="text-[12px] font-medium text-textColor capitalize">
-            {job.operation}
+          {/* Operations are ids like "image_to_video"; show "Image to video". */}
+          <span className="text-[12px] font-medium text-textColor first-letter:uppercase">
+            {job.operation.replace(/[_-]+/g, ' ')}
           </span>
           <span className={statusPill(job.status)}>{statusLabel(t, job.status)}</span>
         </div>

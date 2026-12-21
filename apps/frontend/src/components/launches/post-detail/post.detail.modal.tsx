@@ -373,35 +373,6 @@ const LockIcon: FC = () => (
   </svg>
 );
 
-// A mono id that copies itself on click (post id, group id).
-const CopyableId: FC<{ value: string }> = ({ value }) => {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // clipboard unavailable (permissions) — the id is still selectable
-        }
-      }}
-      className="font-mono text-[12px] text-left truncate max-w-full hover:text-btnPrimaryAccent transition-colors"
-      data-tooltip-id="tooltip"
-      data-tooltip-content={
-        copied ? t('copied', 'Copied!') : t('click_to_copy', 'Click to copy')
-      }
-      aria-label={t('copy_id', 'Copy {{value}}', { value })}
-    >
-      {copied ? '✓ ' : ''}
-      {value}
-    </button>
-  );
-};
-
 // Map the API's integration projection onto the composer's Integrations shape
 // (`identifier` / `display`) that previews expect from IntegrationContext.
 const toContextIntegration = (integration: any) =>
@@ -908,9 +879,14 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   }
 
   if (postError || !postData) {
+    // The modal chrome's own close button is hidden for post details (the
+    // loaded view's header carries it), so this state needs its own way out.
     return (
-      <div className="text-center py-[60px] text-newTableText">
+      <div className="flex flex-col items-center gap-[16px] py-[60px] text-center text-newTableText">
         {t('post_not_found', 'Post not found')}
+        <Button secondary onClick={() => modal.closeCurrent()}>
+          {t('close', 'Close')}
+        </Button>
       </div>
     );
   }
@@ -1184,7 +1160,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           {
             label: isDraft
               ? t('edit_draft', 'Edit draft')
-              : t('edit_post', 'Edit Post'),
+              : t('edit_post', 'Edit post'),
             onClick: editActivePost,
           },
         ]
@@ -1194,7 +1170,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           {
             label: isPublished
               ? t('duplicate_as_new_post', 'Duplicate as new post')
-              : t('duplicate_post', 'Duplicate Post'),
+              : t('duplicate_post', 'Duplicate post'),
             onClick: runAndClose(onDuplicate),
           },
         ]
@@ -1235,7 +1211,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           {
             label: isPublished
               ? t('remove_from_postmill_only', 'Remove from Postmill only')
-              : t('delete_post', 'Delete Post'),
+              : t('delete_post', 'Delete post'),
             onClick: runAndClose(onDelete),
             danger: true,
           },
@@ -1762,11 +1738,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             </>
           )}
           <div className="bg-newTableHeader border border-newTableBorder rounded-[8px] p-[14px] grid grid-cols-2 md:grid-cols-3 gap-x-[16px] gap-y-[12px]">
-            {!isDraft && (
-              <DetailRow label={t('post_id', 'Post ID')}>
-                <CopyableId value={activePost?.id || postId} />
-              </DetailRow>
-            )}
+            {/* No raw post/group ids here: support copies the post id from the
+                ⋮ menu ("Copy post ID (for support)"). */}
             {createdAtFormatted && (
               <DetailRow label={t('created', 'Created')}>
                 <span className="flex items-center gap-[6px] min-w-0 flex-wrap">
@@ -1802,10 +1775,9 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 {updatedAtFormatted}
               </DetailRow>
             )}
-            {!isDraft && activePost?.group && (
-              <DetailRow label={t('group', 'Group')}>
+            {!isDraft && channels.length > 1 && (
+              <DetailRow label={t('channels', 'Channels')}>
                 <span className="flex items-center gap-[8px] min-w-0 flex-wrap">
-                  <CopyableId value={activePost.group} />
                   {channels.length > 1 && (
                     <span className="flex items-center gap-[4px]">
                       {/* Channel avatars double as tab switchers — same behaviour

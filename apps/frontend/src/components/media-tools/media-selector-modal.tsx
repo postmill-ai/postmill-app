@@ -468,7 +468,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const uploadDestinationItems: UploadDestination[] = uploadDestinations.map(
     (folderId) => {
       if (folderId === null) {
-        return { folderId, name: t('all_files', 'All Files') };
+        return { folderId, name: t('all_files', 'All files') };
       }
       const trail = ancestorsOf(myFilesFolders, folderId);
       return {

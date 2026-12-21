@@ -554,7 +554,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
             : t('filter', 'Filter')
         }
         onClick={() => setOpen(true)}
-        className="relative shrink-0 w-[42px] h-[42px] flex items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColorInner hover:text-textColor hover:border-designerAccent/50 transition-all"
+        className="relative shrink-0 w-[34px] h-[34px] flex items-center justify-center rounded-[8px] border border-newTableBorder bg-newBgColorInner hover:text-textColor hover:border-designerAccent/50 transition-all"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
           <path

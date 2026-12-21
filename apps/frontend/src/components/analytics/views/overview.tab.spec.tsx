@@ -377,7 +377,7 @@ describe('OverviewTab', () => {
   it('renders horizontal platform and channel bar chart sections', () => {
     render(<OverviewTab {...baseProps} loading={false} data={sampleData} />);
     expect(screen.getByText('Impressions by platform')).toBeTruthy();
-    expect(screen.getByText('Channel Comparison')).toBeTruthy();
+    expect(screen.getByText('Channel comparison')).toBeTruthy();
   });
 
   it('calls onSelectMetric when KPI card is clicked', () => {

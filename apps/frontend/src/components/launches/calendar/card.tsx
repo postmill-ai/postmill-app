@@ -183,12 +183,12 @@ export const CalendarItem: FC<{
       onClick: () => openPostDetail(),
     },
     ...(!isImported && !isPublished
-      ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
+      ? [{ label: t('edit_post', 'Edit post'), onClick: editPost }]
       : []),
     {
       label: isPublished
         ? t('duplicate_as_new_post', 'Duplicate as new post')
-        : t('duplicate_post', 'Duplicate Post'),
+        : t('duplicate_post', 'Duplicate post'),
       onClick: duplicatePost,
     },
     ...(hasValidReleaseUrl
@@ -240,7 +240,7 @@ export const CalendarItem: FC<{
       actionItems.push({
         label: isPublished
           ? t('remove_from_postmill_only', 'Remove from Postmill only')
-          : t('delete_post', 'Delete Post'),
+          : t('delete_post', 'Delete post'),
         onClick: deletePost,
         danger: true,
       });
@@ -347,9 +347,10 @@ export const CalendarItem: FC<{
           !
         </div>
       )}
+      {/* Clear of the post-actions (⋮) button in the card's top-right corner. */}
       {unreadComments > 0 && (
         <div
-          className="absolute top-[-6px] inset-e-[-6px] z-20 bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1"
+          className="absolute top-[-6px] inset-e-[26px] z-20 bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1"
           data-tooltip-id="tooltip"
           data-tooltip-content={t('unread_comments', '{{count}} unread reply', {
             count: unreadComments,

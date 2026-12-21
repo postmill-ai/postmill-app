@@ -740,7 +740,7 @@ export function useUppyUploader(props: {
         ),
         'warning',
         '/files',
-        tRef.current('all_files', 'All Files')
+        tRef.current('all_files', 'All files')
       );
     };
 
@@ -1758,7 +1758,7 @@ export function useUppyUploader(props: {
       if (folderIds.size === 1) {
         const folderId = [...folderIds][0];
         if (folderId === null) {
-          folderLabel = tRef.current('all_files', 'All Files');
+          folderLabel = tRef.current('all_files', 'All files');
         } else {
           const destination = completedFiles
             .map((file) => fileDestinationsRef.current.get(file.id))

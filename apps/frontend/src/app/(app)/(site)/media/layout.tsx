@@ -91,8 +91,8 @@ export default function MediaLayout({ children }: { children: React.ReactNode })
       >
         <div
           className={clsx(
-            'flex items-center mb-[8px] px-[8px] h-[24px]',
-            collapsed ? 'justify-center px-0' : 'justify-between'
+            'flex items-center mb-[8px] h-[24px]',
+            collapsed ? 'justify-center' : 'justify-between ps-[10px] pe-[8px]'
           )}
         >
           {!collapsed && (
@@ -165,7 +165,7 @@ export default function MediaLayout({ children }: { children: React.ReactNode })
                 {showHeader && (
                   <div
                     className={clsx(
-                      'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[4px] mt-[12px] mb-[4px]',
+                      'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[10px] mt-[12px] mb-[4px]',
                       collapsed && 'hidden'
                     )}
                   >

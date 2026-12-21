@@ -88,7 +88,7 @@ export const RecommendationsTab: FC<RecommendationsTabProps> = ({
               >
                 {priorityLabels[item.priority] || t('priority_info', 'Info')}
               </span>
-              <span className="text-[11px] text-newTableText capitalize">
+              <span className="inline-block text-[11px] text-newTableText first-letter:uppercase">
                 {t(`recommendation_type_${item.type}`, item.type.replace(/_/g, ' '))}
               </span>
             </div>

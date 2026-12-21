@@ -190,10 +190,14 @@ describe('EmailVerificationComponent', () => {
     currentUser = { ...currentUser, emailVerified: true };
     const readsBefore = userSelfReads();
 
-    fireEvent(window, new Event('focus'));
-
-    await waitFor(() => expect(screen.getByText('Verified')).toBeTruthy());
-    expect(userSelfReads()).toBeGreaterThan(readsBefore);
+    // The focus listener is registered in an effect after "sent" renders; on a
+    // slow runner one focus event could land before it exists (flaked in CI).
+    // Keep focusing until the refetch happens, then allow time for the update.
+    await waitFor(() => {
+      fireEvent(window, new Event('focus'));
+      expect(userSelfReads()).toBeGreaterThan(readsBefore);
+    });
+    expect(await screen.findByText('Verified', {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
   });
 

@@ -6,6 +6,7 @@ import {
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
 import { getT } from '@postmill-ai/react/translation/get.translation.service.backend';
+import { jakartaSans } from '@postmill-ai/frontend/components/new-layout/jakarta-sans';
 import './tailwind.css';
 import './global.scss';
 
@@ -35,6 +36,8 @@ export default async function GlobalNotFound() {
       <body
         className={clsx(
           mode === 'dark' ? 'dark' : 'light',
+          // No layout runs for this page, so apply the app font here too.
+          jakartaSans.className,
           'min-h-screen bg-newBgColor text-textColor',
         )}
       >

@@ -203,7 +203,7 @@ export const CampaignsPage: FC = () => {
   }, [fetch, toast, t, canUpdate]);
 
   return (
-    <div className="flex-1 flex flex-col p-[24px] gap-[24px]">
+    <div className="flex-1 min-w-0 flex flex-col p-[20px] mobile:p-[16px] gap-[24px]">
       <div className="flex items-center justify-between gap-[16px]">
         <p className="text-[13px] text-newTableText max-w-[720px]">
           {t(
@@ -213,7 +213,7 @@ export const CampaignsPage: FC = () => {
         </p>
         {canCreate && (
           <div className="shrink-0">
-            <Button onClick={() => openCreateModal()}>{t('new', 'New')}</Button>
+            <Button onClick={() => openCreateModal()}>{t('new_campaign', 'New campaign')}</Button>
           </div>
         )}
       </div>

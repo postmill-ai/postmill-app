@@ -288,10 +288,10 @@ describe('KnowledgeBase', () => {
     readAsText.mockRestore();
   });
 
-  it('preserves Unassigned Knowledge wording and enabled deletion', async () => {
+  it('preserves Unassigned knowledge wording and enabled deletion', async () => {
     renderKnowledge(false, true);
 
-    expect(await screen.findByText('Unassigned Knowledge')).toBeTruthy();
+    expect(await screen.findByText('Unassigned knowledge')).toBeTruthy();
     expect(screen.getByText('Content not assigned to a Brand Kit, including legacy and org-wide auto-indexed content. Review or delete it here; re-add it to a Brand Kit for brand-scoped retrieval.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 

@@ -190,7 +190,7 @@ describe('Login social providers (F10)', () => {
 
     expectNoSocialButton();
     expectNoDivider();
-    expect(screen.getByPlaceholderText('Email Address')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email address')).toBeTruthy();
     expect(screen.getByPlaceholderText('Password')).toBeTruthy();
   });
 
@@ -225,7 +225,7 @@ describe('Login social providers (F10)', () => {
 
     expectNoSocialButton();
     expectNoDivider();
-    expect(screen.getByPlaceholderText('Email Address')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email address')).toBeTruthy();
   });
 });
 
@@ -242,7 +242,7 @@ describe('Register social providers (F10)', () => {
 
     expectNoSocialButton();
     expectNoDivider();
-    expect(screen.getByPlaceholderText('Email Address')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email address')).toBeTruthy();
     expect(screen.getByPlaceholderText('Password')).toBeTruthy();
   });
 
@@ -277,6 +277,6 @@ describe('Register social providers (F10)', () => {
 
     expectNoSocialButton();
     expectNoDivider();
-    expect(screen.getByPlaceholderText('Email Address')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email address')).toBeTruthy();
   });
 });

@@ -45,7 +45,7 @@ export const SectionCard: FC<SectionCardProps> = ({
   return (
     <div
       data-section-id={id}
-      className="bg-newBgColorInner border border-newTableBorder rounded-[12px] min-w-0 overflow-hidden flex flex-col"
+      className="h-full bg-newBgColorInner border border-newTableBorder rounded-[12px] min-w-0 overflow-hidden flex flex-col"
     >
       <div className="flex items-center justify-between gap-[12px] px-[16px] py-[12px] border-b border-newTableBorder">
         <div className="flex items-center gap-[8px] min-w-0">

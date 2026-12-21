@@ -125,6 +125,7 @@ export default defineConfig({
       'src/components/layout/preferred-language.client.spec.{ts,tsx}',
       'src/components/layout/html.component.spec.{ts,tsx}',
       'src/components/layout/language.component.spec.{ts,tsx}',
+      'src/components/layout/mode.component.spec.{ts,tsx}',
       'src/components/layout/organization.selector.spec.{ts,tsx}',
       'src/components/layout/logout.component.spec.{ts,tsx}',
       'src/components/layout/use-preferred-language-sync.spec.{ts,tsx}',

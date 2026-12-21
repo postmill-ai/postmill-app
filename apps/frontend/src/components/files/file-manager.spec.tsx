@@ -315,7 +315,11 @@ describe('FileManager sidebar', () => {
   it('keeps page chrome on the standalone /files page', async () => {
     renderManager();
 
-    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Manage your images, videos, and files')).toBeTruthy()
+    );
+    // The app header already names the page "Files"; no second title here.
+    expect(screen.queryByText('File Library')).toBeNull();
     expect(screen.getByText(/Trash/)).toBeTruthy();
   });
 
@@ -323,7 +327,9 @@ describe('FileManager sidebar', () => {
     mockPermissionAllowed = false;
     renderManager();
 
-    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Manage your images, videos, and files')).toBeTruthy()
+    );
     expect(screen.queryByTestId('uploader')).toBeNull();
   });
 
@@ -406,7 +412,7 @@ describe('FileManager upload failure notice', () => {
     const trail = await screen.findByLabelText('Folder path');
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
 
-    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    fireEvent.click(within(trail).getByRole('button', { name: 'All files' }));
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
   };
 
@@ -558,10 +564,10 @@ describe('FileManager breadcrumb', () => {
 
     const trail = await screen.findByLabelText('Folder path');
     await waitFor(() => expect(trail.textContent).toContain('Brand assets'));
-    expect(trail.textContent).toContain('All Files');
+    expect(trail.textContent).toContain('All files');
 
-    // The sidebar tree has its own "All Files" row — take the breadcrumb's.
-    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    // The sidebar tree has its own "All files" row — take the breadcrumb's.
+    fireEvent.click(within(trail).getByRole('button', { name: 'All files' }));
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
   });
 });
@@ -898,7 +904,7 @@ describe('FileManager ?highlight= deep link', () => {
     mockFetch.mockClear();
 
     const trail = await screen.findByLabelText('Folder path');
-    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    fireEvent.click(within(trail).getByRole('button', { name: 'All files' }));
     // The real router re-renders on the pushed pathname; mirror that after the
     // mock pushState above updated `navigation.pathname`.
     rerender(managerTree({ urlSync: true }));
@@ -933,7 +939,7 @@ describe('FileManager ?highlight= deep link', () => {
 });
 
 describe('FileManager upload destination labels', () => {
-  it('labels the root uploader All Files at /files', async () => {
+  it('labels the root uploader All files at /files', async () => {
     renderManager();
     await waitFor(() => expect(uploaderPropsRef.current).toBeTruthy());
 
@@ -1219,7 +1225,7 @@ describe('FileManager upload destination notice', () => {
 
   const backToAllFiles = async () => {
     const trail = await screen.findByLabelText('Folder path');
-    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    fireEvent.click(within(trail).getByRole('button', { name: 'All files' }));
   };
 
   const startInBrandAssetsThenLeave = async () => {
@@ -1374,14 +1380,14 @@ describe('FileManager upload destination notice', () => {
     expect(await screen.findByText('Files uploaded to "Brand assets / Logos"')).toBeTruthy();
   });
 
-  it('names All Files when a root batch finishes while a folder is open', async () => {
+  it('names All files when a root batch finishes while a folder is open', async () => {
     renderManager();
     await openFolder('Brand assets');
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
 
     completeUpload([{ id: 'f1', folderId: null }]);
 
-    expect(await screen.findByText('Files uploaded to "All Files"')).toBeTruthy();
+    expect(await screen.findByText('Files uploaded to "All files"')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
   });
@@ -1392,7 +1398,7 @@ describe('FileManager upload destination notice', () => {
     completeUpload([{ id: 'f1', folderId: 'd1' }, { id: 'f2', folderId: null }]);
 
     expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
-    expect(screen.queryByText('Files uploaded to "All Files"')).toBeNull();
+    expect(screen.queryByText('Files uploaded to "All files"')).toBeNull();
   });
 
   it('keeps earlier destinations when another batch finishes', async () => {
@@ -1646,7 +1652,7 @@ describe('FileManager folder requests from a host', () => {
 
     fireEvent.click(screen.getByTestId('remount'));
 
-    // The spent request was dropped, so the fresh manager opens at All Files.
+    // The spent request was dropped, so the fresh manager opens at All files.
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
   });

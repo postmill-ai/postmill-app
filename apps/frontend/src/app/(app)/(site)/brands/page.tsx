@@ -8,7 +8,7 @@ export default function Page() {
   const user = useUser();
   return (
     <SettingsGate allow={user ? !!user.tier?.brand_kits : undefined}>
-      <div className="p-[20px] mobile:p-[16px]">
+      <div className="flex-1 min-w-0 p-[20px] mobile:p-[16px]">
         <BrandList />
       </div>
     </SettingsGate>

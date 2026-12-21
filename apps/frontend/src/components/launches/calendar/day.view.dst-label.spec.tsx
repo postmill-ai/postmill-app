@@ -61,7 +61,7 @@ describe('DayView repeated-hour labels', () => {
 
     // 08:30Z is the first 01:30 occurrence and 09:30Z the second. Both rows
     // show 01:30 on the calendar's wall clock, but the viewer's time differs.
-    expect(screen.getByText('04:30 PM your time')).toBeTruthy();
-    expect(screen.getByText('05:30 PM your time')).toBeTruthy();
+    expect(screen.getByText('4:30 PM your time')).toBeTruthy();
+    expect(screen.getByText('5:30 PM your time')).toBeTruthy();
   });
 });

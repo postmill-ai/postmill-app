@@ -608,7 +608,8 @@ html[dir='rtl'] [dir='ltr'] {
 //
 
 .ProseMirror {
-  font-family: Arial;
+  /* Use the app font; Arial made post text look unlike the rest of the composer. */
+  font-family: inherit;
 }
 
 .ProseMirror:focus {

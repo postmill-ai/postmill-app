@@ -160,9 +160,9 @@ export const BrandList = () => {
         </p>
         <div className="flex shrink-0 flex-wrap items-center gap-[8px]">
           <Button secondary onClick={() => router.push('/brands/knowledge')}>
-            {t('unassigned_knowledge', 'Unassigned Knowledge')}
+            {t('unassigned_knowledge', 'Unassigned knowledge')}
           </Button>
-          {canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : null}
+          {canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create brand')}</Button> : null}
         </div>
       </div>
 
@@ -195,7 +195,7 @@ export const BrandList = () => {
             <div className="mb-[16px]">
               <EmptyState
                 title={t('no_brands_yet_title', 'No brands yet')}
-                description={t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
+                description={t('no_brands_yet', 'Create your first brand to define your brand voice.')}
                 action={canCreate ? <Button onClick={openCreate}>{t('create_first_brand', 'Create your first brand')}</Button> : undefined}
               />
             </div>
@@ -222,7 +222,7 @@ export const BrandList = () => {
                   onClick: () => router.push(`/brands/${brand.id}/voice`),
                 },
                 ...(canUpdate && !brand.isDefault ? [{
-                  label: t('set_default', 'Set as Default'),
+                  label: t('set_default', 'Set as default'),
                   onClick: () => handleSetDefault(brand),
                 }] : []),
                 ...(canDelete ? [{
@@ -239,14 +239,16 @@ export const BrandList = () => {
               );
 
               return (
+                // Cards size to their content: a fixed square squeezed the font
+                // name and the basics link into the rows above when cards were narrow.
                 <article
                   key={brand.id}
                   role="listitem"
                   data-brand-id={brand.id}
                   aria-busy={logoSavingId === brand.id || undefined}
-                  className="aspect-square min-w-0 overflow-hidden rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] text-textColor"
+                  className="min-w-0 rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] text-textColor"
                 >
-                  <div className="flex h-full min-h-0 flex-col gap-[8px]">
+                  <div className="flex h-full flex-col gap-[8px]">
                     <div className="flex items-start justify-between gap-[8px]">
                       {canUpdate ? (
                         <Button
@@ -318,12 +320,13 @@ export const BrandList = () => {
                 </article>
               );
             })}
-            {canCreate ? (
+            {/* With no brands the empty state above already offers "Create your first brand". */}
+            {canCreate && brands?.length ? (
               <div role="listitem" className="min-w-0">
                 <Button
                   secondary
                   onClick={openCreate}
-                  className="aspect-square h-full! w-full border-dashed text-[16px]"
+                  className="h-full! min-h-[160px] w-full border-dashed text-[16px]"
                 >
                   {t('new_brand_card', '+ New brand')}
                 </Button>

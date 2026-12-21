@@ -232,7 +232,7 @@ describe('BrandList', () => {
     expect(routerPush).toHaveBeenCalledWith('/brands/brand-b/voice');
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Brand B' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Set as Default' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Set as default' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-b/default', { method: 'POST' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Brand A' }));
@@ -246,7 +246,7 @@ describe('BrandList', () => {
     renderList();
     await screen.findByRole('img', { name: 'Brand A logo' });
 
-    expect(screen.queryByRole('button', { name: 'Create Brand' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create brand' })).toBeNull();
     expect(screen.queryByRole('button', { name: '+ New brand' })).toBeNull();
     expect(screen.getAllByRole('button', { name: /^Change logo for / })).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Brand A' }));
@@ -262,7 +262,7 @@ describe('BrandList', () => {
     expect(screen.queryByRole('button', { name: '+ New brand' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Brand A' }));
     expect(screen.getByRole('menuitem', { name: 'View' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Set as Default' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Set as default' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
   });
 
@@ -317,7 +317,7 @@ describe('BrandList', () => {
     renderList();
     await screen.findByRole('img', { name: 'Brand A logo' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create Brand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create brand' }));
     fireEvent.click(screen.getByRole('button', { name: '+ New brand' }));
     expect(openModalMock).toHaveBeenCalledTimes(2);
     expect(openModalMock.mock.calls[0][0].title).toBe('New brand');
@@ -332,7 +332,9 @@ describe('BrandList', () => {
     brandsState = { data: [], isLoading: false, mutate: refetchBrandsMock };
     rerender(<BrandList />);
     expect(screen.getByText('No brands yet', { exact: true })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '+ New brand' })).toBeTruthy();
+    // The empty state carries the create action; no second "+ New brand" tile.
+    expect(screen.getByRole('button', { name: 'Create your first brand' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '+ New brand' })).toBeNull();
 
     brandsState = {
       data: undefined,

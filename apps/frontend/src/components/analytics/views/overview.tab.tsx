@@ -488,7 +488,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
                   hideErrors
                   value={mainMetric.metric}
                   onChange={(event) => setChartMetric(event.target.value)}
-                  className="h-[36px] px-[10px] text-[13px]"
+                  className="h-[36px]! px-[10px]! text-[13px]!"
                 >
                   {groups.map((group) => (
                     <option key={group.metric} value={group.metric}>{group.label}</option>
@@ -538,7 +538,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
           {channelBarData.labels.length > 0 && (
             <div className="bg-newTableHeader border border-newTableBorder rounded-[12px] p-[16px]">
               <h3 className="text-[13px] font-medium text-newTableText mb-[12px]">
-                {t('channel_comparison', 'Channel Comparison')}
+                {t('channel_comparison', 'Channel comparison')}
               </h3>
               <div className="w-full aspect-4/3 max-h-[260px]">
                 <BarChart

@@ -520,7 +520,7 @@ describe('CreatePostPage', () => {
     expect(h.composerProps.date.format()).toBe('2026-12-07T09:00:00+11:00');
   });
 
-  it('renders the composer and an Add Channel prompt when no channels exist', () => {
+  it('renders the composer and an Add channel prompt when no channels exist', () => {
     stubSWR({ data: [] });
     render(<CreatePostPage />);
 
@@ -531,11 +531,11 @@ describe('CreatePostPage', () => {
         'Connect a channel to schedule or publish. You can still save this as a draft.'
       )
     ).toBeTruthy();
-    fireEvent.click(screen.getByText('Add Channel'));
+    fireEvent.click(screen.getByText('Add channel'));
     expect(mockAddChannel).toHaveBeenCalled();
   });
 
-  it('allows draft composition without channels:create and hides Add Channel', () => {
+  it('allows draft composition without channels:create and hides Add channel', () => {
     stubSWR({ data: [] });
     stubPermissions({
       hasPermission: (resource: string) => resource === 'posts',
@@ -548,7 +548,7 @@ describe('CreatePostPage', () => {
         'Ask an admin to connect a channel to schedule or publish. You can still save this as a draft.'
       )
     ).toBeTruthy();
-    expect(screen.queryByText('Add Channel')).toBeNull();
+    expect(screen.queryByText('Add channel')).toBeNull();
   });
 
   it('denies direct composer access without posts:create', () => {

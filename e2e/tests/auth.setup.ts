@@ -36,7 +36,7 @@ for (const p of PERSONAS) {
     setup.setTimeout(120_000); // cold webpack compile of /auth + post-login /dashboard is slow
     await page.goto('/auth/login');
     await page.waitForLoadState('networkidle');
-    await page.getByPlaceholder('Email Address').fill(p.email);
+    await page.getByPlaceholder('Email address').fill(p.email);
     await page.getByPlaceholder('Password').fill(p.password);
     await page.getByRole('button', { name: /sign in/i }).click();
     // The backend replies with reload:true → the client reloads and redirects off /auth/login.

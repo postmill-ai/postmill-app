@@ -561,7 +561,7 @@ test.describe('composer — full UI walkthrough', () => {
     expect(new Set(footerMetrics.childTops).size).toBe(1);
     await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
 
-    const preview = page.getByText('Post Preview', { exact: true });
+    const preview = page.getByText('Post preview', { exact: true });
     const previewTop = (await preview.boundingBox())!.y;
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
@@ -678,7 +678,7 @@ test.describe('composer — full UI walkthrough', () => {
       await page.setViewportSize(viewport);
       const scroller = page.locator('#social-content');
       await expect(scroller).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Select a Channel', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Select a channel', exact: true })).toBeVisible();
       expect((await page.locator('[data-composer-footer]').boundingBox())!.height).toBeLessThanOrEqual(80);
       console.log(
         `KAN-84 modal at ${viewport.width}x${viewport.height}`,

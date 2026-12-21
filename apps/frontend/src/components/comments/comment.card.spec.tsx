@@ -25,10 +25,6 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toast }),
 }));
 
-vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
-  default: ({ name }: { name: string }) => <span data-testid="provider-icon">{name}</span>,
-}));
-
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/comment.composer', () => ({
   CommentComposer: ({ postContent, parentCommentText }: { postContent?: string; parentCommentText?: string }) => (
     <div

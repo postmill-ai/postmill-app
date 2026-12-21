@@ -1,3 +1,6 @@
+// The page's form validates with UserDetailDto, whose @Type(() => MediaDto) loads
+// decorated provider DTOs; the app gets this polyfill from instrumentation-client.
+import 'reflect-metadata';
 import React from 'react';
 import {
   cleanup,

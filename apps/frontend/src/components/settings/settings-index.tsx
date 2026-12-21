@@ -153,10 +153,8 @@ export const SettingsIndexComponent: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-[26px] max-w-[1180px]">
+      {/* The app header already names the page "Settings". */}
       <div className="flex flex-col gap-[6px]">
-        <h1 className="text-[26px] mobile:text-[22px] font-[700] tracking-[-0.02em] text-textColor">
-          {t('settings', 'Settings')}
-        </h1>
         <p className="text-[13px] text-newTableText">
           {t(
             'settings_index_description',

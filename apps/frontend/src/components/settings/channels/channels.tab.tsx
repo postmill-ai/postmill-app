@@ -450,7 +450,7 @@ export const ChannelsTab: FC = () => {
       return;
     }
     modals.openModal({
-      title: t('add_channel', 'Add Channel'),
+      title: t('add_channel', 'Add channel'),
       children: (close) => (
         <ProviderPicker
           providers={providers}
@@ -546,7 +546,7 @@ export const ChannelsTab: FC = () => {
                 onClick={openPicker}
                 className="text-[13px] px-[16px] py-[8px] rounded-[8px] bg-btnPrimary text-white hover:opacity-90 transition-opacity whitespace-nowrap"
               >
-                + {t('add_channel', 'Add Channel')}
+                + {t('add_channel', 'Add channel')}
               </button>
             ) : undefined
           }

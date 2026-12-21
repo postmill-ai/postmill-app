@@ -410,7 +410,7 @@ export const AnalyticsDashboard: FC = () => {
       <div
         className="flex-1 flex flex-col min-h-0 min-w-0"
       >
-        <div className="sticky top-0 z-40 bg-newBgColor border-b border-newTableBorder px-[24px] py-[12px] mobile:px-[16px]">
+        <div className="sticky top-0 z-40 bg-newBgColor border-b border-newTableBorder px-[20px] py-[12px] mobile:px-[16px]">
           <AnalyticsFilterBar
             from={from}
             to={to}
@@ -438,7 +438,7 @@ export const AnalyticsDashboard: FC = () => {
           />
         </div>
 
-        <div className="flex-1 min-w-0 overflow-y-auto px-[24px] py-[16px] mobile:px-[16px]">
+        <div className="flex-1 min-w-0 overflow-y-auto px-[20px] py-[16px] mobile:px-[16px]">
           {campaignScoped && (
             <div className="flex items-center gap-[8px] mb-[16px] px-[14px] py-[10px] rounded-[10px] bg-newTableHeader border border-newTableBorder text-[13px] text-newTableText">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-amber-600 shrink-0">

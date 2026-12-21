@@ -1395,7 +1395,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             )}
           >
             <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-s-[20px] rounded-b-none! hidden lg:flex items-center gap-[12px] px-[20px] text-[20px] font-[600]">
-              {t('create_post_title', 'Create Post')}
+              {existingData?.integration
+                ? t('edit_post', 'Edit post')
+                : t('create_post_title', 'Create post')}
               <CreationMethodBadge
                 creationMethod={existingData?.posts?.[0]?.creationMethod}
                 size="sm"
@@ -1534,7 +1536,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                     <div
                       data-tour="create-post-editor"
-                      className="flex-1 flex min-h-[220px] lg:min-h-0"
+                      // fit-content, not 0: the editor must never be shorter than
+                      // its own content, or the toolbar, thread button and the
+                      // "Before you post" panel below draw on top of each other
+                      // when the column runs short. The column scrolls instead.
+                      className="flex-1 flex min-h-fit"
                     >
                       <EditorWrapper totalPosts={1} value="" />
                     </div>
@@ -1649,7 +1655,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             )}
           >
             <div className="bg-newBgColor h-[65px] lg:custom:h-[44px] shrink-0 lg:rounded-e-[20px] rounded-b-none! hidden lg:flex items-center px-[20px] text-[20px] font-[600]">
-              <div className="flex-1">{t('post_preview', 'Post Preview')}</div>
+              <div className="flex-1">{t('post_preview', 'Post preview')}</div>
             </div>
             <div className="flex-1 relative min-h-0">
               <Scrollable
@@ -1763,7 +1769,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 <div>
                   <TrashIcon />
                 </div>
-                <div>{t('delete_post', 'Delete Post')}</div>
+                <div>{t('delete_post', 'Delete post')}</div>
               </button>
             )}
             {!addEditSets && !dummy && (
@@ -1849,7 +1855,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 className="w-full lg:w-auto lg:min-w-[160px] h-[38px] lg:h-[44px] px-[16px] text-[13px] lg:text-[15px] font-[600]"
               >
                 {selectedIntegrations.length === 0
-                  ? t('select_a_channel', 'Select a Channel')
+                  ? t('select_a_channel', 'Select a channel')
                   : dummy
                   ? t('create_output', 'Create output')
                   : submitMode === 'now'

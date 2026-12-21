@@ -29,6 +29,7 @@ import {
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { campaignChannelFilter } from './analytics-scope';
+import { postPreviewText } from './post-preview';
 
 dayjs.extend(utc);
 
@@ -371,7 +372,7 @@ export class AnalyticsDetailService {
         .slice(0, 10)
         .map(({ row, value }) => ({
           postId: row.postId,
-          content: row.post?.content?.substring(0, 200) || '',
+          content: postPreviewText(row.post?.content),
           publishedAt: row.post?.publishDate?.toISOString() || '',
           value,
           integrationId: row.integrationId,
@@ -664,7 +665,7 @@ export class AnalyticsDetailService {
       const int = dbIntegrations.find((i) => i.id === snap.integrationId);
       return {
         postId: snap.postId,
-        content: (snap.post as any)?.content?.substring(0, 200) || '',
+        content: postPreviewText((snap.post as any)?.content),
         integration: int
           ? {
               id: int.id,
@@ -800,7 +801,7 @@ export class AnalyticsDetailService {
       .slice(0, 10)
       .map(({ row, value }) => ({
         postId: row.postId,
-        content: (row.post as any)?.content?.substring(0, 200) || '',
+        content: postPreviewText((row.post as any)?.content),
         publishedAt: (row.post as any)?.publishDate?.toISOString() || '',
         value,
       }));

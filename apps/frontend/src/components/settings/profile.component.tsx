@@ -1,9 +1,11 @@
 'use client';
 
-import React, { FC } from 'react';
+import React, { FC, useCallback } from 'react';
 import { Input } from '@postmill-ai/react/form/input';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
+import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { UserAvatar } from '@postmill-ai/frontend/components/ui/user-avatar';
 
 export const ProfileComponent: FC<{
   form?: any;
@@ -11,20 +13,38 @@ export const ProfileComponent: FC<{
 }> = ({ form, isLoading }) => {
   const t = useT();
 
+  const onSelectPicture = useCallback(
+    (item: { fileId?: string; url: string }) => {
+      if (!item.fileId) return;
+      form?.setValue(
+        'picture',
+        { id: item.fileId, path: item.url },
+        { shouldDirty: true }
+      );
+    },
+    [form]
+  );
+
+  const picturePicker = useMediaPicker({
+    title: t('profile_picture', 'Profile picture'),
+    kinds: ['image'],
+    requireFile: true,
+    importName: 'profile-picture',
+    onSelect: onSelectPicture,
+  });
+
   if (!form) return null;
+
+  const picture = form.watch('picture') as { path?: string } | undefined;
+  const name = form.watch('fullname') as string | undefined;
 
   return (
     <div className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] mt-[16px] mb-[16px] flex flex-col gap-[24px]">
       <h4 className="text-[16px] font-[600]">{t('profile', 'Profile')}</h4>
       <Input
-        label={t('full_name', 'Full Name')}
-        aria-label={t('full_name', 'Full Name')}
+        label={t('name', 'Name')}
+        aria-label={t('name', 'Name')}
         {...form.register('fullname')}
-      />
-      <Input
-        label={t('last_name', 'Last Name')}
-        aria-label={t('last_name', 'Last Name')}
-        {...form.register('lastName')}
       />
       <div className="flex flex-col gap-[8px]">
         <label className="text-[14px] font-[500]">{t('bio', 'Bio')}</label>
@@ -36,16 +56,20 @@ export const ProfileComponent: FC<{
         />
       </div>
       <div className="flex flex-col gap-[8px]">
-        <label className="text-[14px] font-[500]">{t('profile_picture', 'Profile Picture')}</label>
-        <p className="text-[12px] text-textColor/60">
-          {t('profile_picture_note', 'Upload or remove your profile picture using the avatar section in settings.')}
-        </p>
+        <span className="text-[14px] font-[500]">{t('profile_picture', 'Profile picture')}</span>
+        <div className="flex items-center gap-[12px]">
+          <UserAvatar src={picture?.path} name={name} size={56} />
+          <Button type="button" secondary onClick={picturePicker.open} className="w-fit">
+            {t('choose_image', 'Choose image')}
+          </Button>
+        </div>
       </div>
       {!isLoading && (
         <Button type="submit" className="w-fit">
           {t('save', 'Save')}
         </Button>
       )}
+      {picturePicker.element}
     </div>
   );
 };

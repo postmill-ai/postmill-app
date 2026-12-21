@@ -279,10 +279,10 @@ export const RenderQueue: FC<RenderQueueProps> = ({
             )}
             <div className="flex items-center justify-between gap-[8px] px-[10px] py-[8px]">
               <div className="min-w-0">
-                <div className="text-[12px] text-textColor truncate">
+                <div className="text-[12px] text-textColor truncate first-letter:uppercase">
                   {OPERATION_LABEL[job.operation]
                     ? t(OPERATION_LABEL[job.operation].labelKey, OPERATION_LABEL[job.operation].label)
-                    : job.operation}
+                    : job.operation.replace(/[_-]+/g, ' ')}
                 </div>
                 {job.status === 'failed' && job.error && (
                   <JobErrorText

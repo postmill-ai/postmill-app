@@ -355,7 +355,7 @@ export const Menu: FC<{
                 </svg>
               </div>
               <div className="text-[14px]">
-                {t('create_new_post', 'Create Post')}
+                {t('create_new_post', 'Create post')}
               </div>
             </button>
           )}

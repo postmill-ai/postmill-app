@@ -15,7 +15,6 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useSidebarCollapse } from '@postmill-ai/frontend/components/layout/use-sidebar-collapse';
-import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { SubmenuStrip } from '@postmill-ai/frontend/components/new-layout/submenu-strip';
 import { ArrowUpRightIcon } from '@postmill-ai/frontend/components/ui/icons';
 import {
@@ -202,7 +201,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                     <div
                       key={`section-${item.section}`}
                       className={clsx(
-                        'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[4px] mt-[8px] mb-[2px]',
+                        'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[10px] mt-[8px] mb-[2px]',
                         collapsed && 'hidden'
                       )}
                     >
@@ -265,18 +264,6 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-[48px] bg-linear-to-t from-newBgColorInner via-newBgColorInner/90 to-transparent"
             />
-          )}
-        </div>
-        <div className="shrink-0">
-          {showLogout && (
-            <div
-              className={clsx(
-                'mt-[12px] flex border-t border-newSep pt-[12px]',
-                collapsed && 'justify-center'
-              )}
-            >
-              <LogoutComponent isIcon={collapsed} />
-            </div>
           )}
         </div>
       </div>

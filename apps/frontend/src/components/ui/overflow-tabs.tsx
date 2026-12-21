@@ -430,7 +430,10 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
         <div
           role="presentation"
           className={clsx(
-            'flex items-center gap-[2px]',
+            // Underlined tabs sit edge to edge; bordered pills and outline
+            // tabs need room between them or their borders run together.
+            'flex items-center',
+            variant === 'underline' ? 'gap-[2px]' : 'gap-[6px]',
             wrap ? 'min-w-0 flex-wrap' : 'min-w-max'
           )}
         >

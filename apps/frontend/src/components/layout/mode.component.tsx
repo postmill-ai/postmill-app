@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import useCookie from 'react-use-cookie';
 import EventEmitter from 'events';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const modeEmitter = new EventEmitter();
 
 const ModeComponent = () => {
   const [mode, setMode] = useCookie('mode', 'dark');
+  const t = useT();
 
   const changeMode = useCallback(() => {
     modeEmitter.emit('mode', mode === 'dark' ? 'light' : 'dark');
@@ -19,7 +21,21 @@ const ModeComponent = () => {
     document.body.classList.add(mode);
   }, [mode]);
   return (
-    <div onClick={changeMode} className="select-none cursor-pointer">
+    <button
+      type="button"
+      onClick={changeMode}
+      aria-label={
+        mode === 'dark'
+          ? t('switch_to_light_mode', 'Switch to light mode')
+          : t('switch_to_dark_mode', 'Switch to dark mode')
+      }
+      title={
+        mode === 'dark'
+          ? t('switch_to_light_mode', 'Switch to light mode')
+          : t('switch_to_dark_mode', 'Switch to dark mode')
+      }
+      className="flex items-center justify-center select-none cursor-pointer rounded-[8px] hover:text-newTextColor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+    >
       {mode === 'dark' ? (
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -53,7 +69,7 @@ const ModeComponent = () => {
           />
         </svg>
       )}
-    </div>
+    </button>
   );
 };
 export default ModeComponent;
