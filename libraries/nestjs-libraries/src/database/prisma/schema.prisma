@@ -12,6 +12,17 @@ model Organization {
   id                  String               @id @default(uuid())
   name                String
   description         String?
+  // Organization profile (Settings → Organization). All optional, edited by
+  // members with organization:update.
+  addressLine1        String?
+  addressLine2        String?
+  city                String?
+  region              String?
+  postalCode          String?
+  country             String?
+  phone               String?
+  primaryContactName  String?
+  primaryContactEmail String?
   apiKey              String?
   paymentId           String?
   paymentProvider     String?              // payments/<id> the org's paymentId belongs to (stripe|paypal|apple|google); null = unbound

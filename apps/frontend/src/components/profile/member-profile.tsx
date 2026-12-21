@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { UserAvatar } from '@postmill-ai/frontend/components/ui/user-avatar';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 interface MemberProfileData {
@@ -47,24 +48,12 @@ export const MemberProfile: FC = () => {
   }
 
   const displayName = data.name || t('team_member_fallback', 'Team member');
-  const initials = displayName.charAt(0).toUpperCase();
 
   return (
     <div className="p-[24px]">
       <div className="max-w-[640px] mx-auto flex flex-col gap-[24px]">
         <div className="flex items-center gap-[16px] p-[24px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-          {data.avatarUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={data.avatarUrl}
-              alt={displayName}
-              className="w-[72px] h-[72px] rounded-full object-cover border border-newTableBorder"
-            />
-          ) : (
-            <div className="w-[72px] h-[72px] rounded-full bg-btnPrimary/15 text-btnPrimaryAccent flex items-center justify-center text-[28px] font-semibold">
-              {initials}
-            </div>
-          )}
+          <UserAvatar src={data.avatarUrl} name={displayName} alt={displayName} size={72} />
           <div className="flex flex-col gap-[4px] min-w-0">
             <h1 className="text-[22px] font-semibold text-textColor truncate">{displayName}</h1>
             <div className="flex flex-wrap items-center gap-[8px] mt-[4px]">

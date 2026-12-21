@@ -435,11 +435,6 @@ export const TeamsComponent = () => {
     return roleById.get(roleId)?.name || '—';
   }, [roleById]);
 
-  const getAvatarUrl = useCallback((email: string, name?: string | null) => {
-    const displayName = name || email.split('@')[0];
-    return `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=6366f1&color=fff&size=40`;
-  }, []);
-
   return (
     <div className="flex flex-col">
       <div className="flex items-center justify-end gap-[8px] mb-[16px]">
@@ -518,7 +513,7 @@ export const TeamsComponent = () => {
                   header: t('name', 'Name'),
                   render: (m: any) => (
                     <AvatarCell
-                      src={getAvatarUrl(m.user.email, m.user.profile?.name)}
+                      email={m.user.email}
                       name={capitalize(m.user.profile?.name || m.user.email.split('@')[0]).split('.')[0]}
                       subtitle={m.user.email}
                     />

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback } from 'react';
+import React, { FC, useCallback, useState } from 'react';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -30,6 +30,70 @@ const statusMeta = (status: string): StatusMeta =>
     label: status,
     className: 'text-newTableText bg-newTableBorder',
   };
+
+type PreviewKind = 'image' | 'video' | 'audio' | 'file';
+
+const EXTENSION_KIND: Record<string, PreviewKind> = {
+  png: 'image', jpg: 'image', jpeg: 'image', webp: 'image', gif: 'image', avif: 'image', svg: 'image',
+  mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
+  mp3: 'audio', wav: 'audio', m4a: 'audio', ogg: 'audio', aac: 'audio', flac: 'audio',
+};
+const VIDEO_OPERATIONS = new Set(['video', 'avatar', 'video-upscale', 'video-bg']);
+const AUDIO_OPERATIONS = new Set(['audio', 'tts', 'voiceover-recording']);
+const IMAGE_OPERATIONS = new Set([
+  'image', 'bg-remove', 'upscale', 'inpaint', 'outpaint', 'generate_image', 'slide',
+]);
+
+/**
+ * Pick the inline preview for a finished job: the content-classified File type
+ * first, then the artifact's extension, then the requested operation. Anything
+ * else (a design-export .zip, a document) is a download, never a <video> —
+ * the old video default rendered every zip and remote PNG as a broken 0:00
+ * player.
+ */
+export const previewKindFor = (
+  job: Pick<StudioJob, 'fileType' | 'operation'>,
+  url: string | null
+): PreviewKind => {
+  if (job.fileType === 'image' || job.fileType === 'video' || job.fileType === 'audio') {
+    return job.fileType;
+  }
+  if (job.fileType) return 'file';
+  const extension = url?.split(/[?#]/)[0].split('.').pop()?.toLowerCase() || '';
+  if (EXTENSION_KIND[extension]) return EXTENSION_KIND[extension];
+  if (VIDEO_OPERATIONS.has(job.operation)) return 'video';
+  if (AUDIO_OPERATIONS.has(job.operation)) return 'audio';
+  if (IMAGE_OPERATIONS.has(job.operation)) return 'image';
+  return 'file';
+};
+
+/** A preview whose source no longer loads (an expired provider link) is hidden instead of shown broken. */
+const QueuePreview: FC<{ kind: 'image' | 'video'; url: string }> = ({ kind, url }) => {
+  const t = useT();
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (failedUrl === url) return null;
+  return kind === 'image' ? (
+    // eslint-disable-next-line @next/next/no-img-element -- external media preview
+    <img
+      src={url}
+      alt=""
+      role="presentation"
+      onError={() => setFailedUrl(url)}
+      className="w-full aspect-video object-cover bg-black"
+    />
+  ) : (
+    <video
+      src={url}
+      onError={() => setFailedUrl(url)}
+      className="w-full aspect-video object-cover bg-black"
+      controls
+      preload="metadata"
+      aria-label={t('generated_video_preview', 'Generated video preview')}
+    >
+      <track kind="captions" srcLang="en" label="English" />
+    </video>
+  );
+};
 
 const OPERATION_LABEL: Record<string, { labelKey: string; label: string }> = {
   video: { labelKey: 'render_op_video', label: 'Video' },
@@ -189,14 +253,10 @@ export const RenderQueue: FC<RenderQueueProps> = ({
         // `artifactUrl`, so offering them on an artifact-less row only produces a
         // "Could not load transcript" warning.
         const hasTranscript = isStt && !!job.artifactUrl;
-        // The stored File is classified by content; the requested operation is only
-        // a hint — a legacy or provider-specific video-operation job can land an image
-        // artifact. Prefer the classified type; fall back to the operation until the
-        // File row resolves.
-        const previewKind = job.fileType ?? job.operation;
-        const isAudio = previewKind === 'audio';
-        const isImage = previewKind === 'image';
         const previewUrl = job.artifactUrl ? mediaDirectory.set(job.artifactUrl) : null;
+        const previewKind = previewKindFor(job, previewUrl);
+        const isAudio = previewKind === 'audio';
+        const isFile = previewKind === 'file';
         return (
           <div
             key={job.id}
@@ -208,15 +268,10 @@ export const RenderQueue: FC<RenderQueueProps> = ({
                 : 'border-studioBorder'
             }`}
           >
-            {job.status === 'completed' && previewUrl && isImage && (
-              // eslint-disable-next-line @next/next/no-img-element -- external media preview
-              <img src={previewUrl} alt="" className="w-full aspect-video object-cover bg-black" />
-            )}
-            {job.status === 'completed' && previewUrl && !isStt && !isAudio && !isImage && (
-              <video src={previewUrl} className="w-full aspect-video object-cover bg-black" controls preload="metadata" aria-label={t('generated_video_preview', 'Generated video preview')}>
-                <track kind="captions" srcLang="en" label="English" />
-              </video>
-            )}
+            {job.status === 'completed' && previewUrl && !isStt &&
+              (previewKind === 'image' || previewKind === 'video') && (
+                <QueuePreview kind={previewKind} url={previewUrl} />
+              )}
             {job.status === 'completed' && previewUrl && isAudio && (
               <audio src={previewUrl} className="w-full" controls preload="metadata" aria-label={t('generated_audio_preview', 'Generated audio preview')}>
                 <track kind="captions" srcLang="en" label="English" />
@@ -261,7 +316,18 @@ export const RenderQueue: FC<RenderQueueProps> = ({
                 </button>
               </div>
             )}
-            {job.status === 'completed' && !isStt && (
+            {job.status === 'completed' && !isStt && isFile && previewUrl && (
+              <div className="flex gap-[6px] px-[10px] pb-[10px]">
+                <a
+                  href={previewUrl}
+                  download
+                  className="flex-1 px-[10px] py-[7px] rounded-[8px] bg-btnSimple text-textColor text-center text-[12px] hover:bg-boxHover transition-all"
+                >
+                  {t('download', 'Download')}
+                </a>
+              </div>
+            )}
+            {job.status === 'completed' && !isStt && !isFile && (
               <div className="flex gap-[6px] px-[10px] pb-[10px]">
                 <button
                   type="button"

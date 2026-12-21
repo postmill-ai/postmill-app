@@ -22,6 +22,7 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+import { OrganizationProfileDto } from '@postmill-ai/nestjs-libraries/dtos/settings/organization-profile.dto';
 
 export type { InviteJoinFailureReason };
 
@@ -256,45 +257,6 @@ export class OrganizationService {
     return this._organizationRepository.deleteTeamMember(org.id, userId);
   }
 
-  /**
-   * Self-service leave (KAN-1566). Unlike `deleteTeamMember`, this is not an
-   * admin action: the caller removes only their own membership. The last
-   * enabled owner still cannot leave (that would strand the organization);
-   * the repository repeats the check under the per-org owner lock.
-   */
-  async leaveOrganization(org: Organization, actor: User) {
-    const userOrgs = await this._organizationRepository.getOrgsByUserId(actor.id);
-    const membership = userOrgs.find((userOrg) => userOrg.id === org.id);
-    if (!membership) {
-      throw new NotFoundException('User is not part of this organization');
-    }
-
-    const myRole = membership.users?.[0]?.roleId;
-    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
-    const isOwner = (id: string | null | undefined) =>
-      !!id && ownerRoleIds.includes(id);
-    if (isOwner(myRole)) {
-      const owners = await this._rolesService.countOwners(org.id);
-      if (owners <= 1) {
-        throw new HttpException(
-          'Cannot leave as the last owner',
-          HttpStatus.FORBIDDEN
-        );
-      }
-    }
-
-    await this._organizationRepository.leaveOrganization(org.id, actor.id);
-
-    // The session cookie's `showorg` points at the org we just left. Switch to
-    // the first remaining active org, or none when this was the last one.
-    const nextOrg = userOrgs.find(
-      (userOrg) =>
-        userOrg.id !== org.id && !userOrg.users?.[0]?.disabled
-    );
-
-    return { nextOrgId: nextOrg?.id ?? null };
-  }
-
   async changeTeamMemberRole(
     org: Organization,
     actor: User,
@@ -409,6 +371,14 @@ export class OrganizationService {
     }
 
     return this._organizationRepository.reEnableTeamMember(org.id, userId);
+  }
+
+  getOrganizationProfile(orgId: string) {
+    return this._organizationRepository.getOrganizationProfile(orgId);
+  }
+
+  updateOrganizationProfile(orgId: string, body: OrganizationProfileDto) {
+    return this._organizationRepository.updateOrganizationProfile(orgId, body);
   }
 
   getShortlinkPreference(orgId: string) {

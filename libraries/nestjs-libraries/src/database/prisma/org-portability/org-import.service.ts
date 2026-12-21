@@ -204,6 +204,18 @@ interface ImportMaps {
   ownerEmail: string;
 }
 
+const ORGANIZATION_PROFILE_FIELDS = [
+  'addressLine1',
+  'addressLine2',
+  'city',
+  'region',
+  'postalCode',
+  'country',
+  'phone',
+  'primaryContactName',
+  'primaryContactEmail',
+] as const;
+
 @Injectable()
 export class OrgImportService {
   private readonly _logger = new Logger(OrgImportService.name);
@@ -845,9 +857,18 @@ export class OrgImportService {
   ): Promise<void> {
     const [source] = await readOrgDomainRows(extraction, 'organization');
     if (!source) throw new BadRequestException('Archive organization metadata is missing.');
+    // Archives from before the organization profile carry none of its fields;
+    // leave the destination's values alone instead of clearing them.
+    const profile = Object.fromEntries(
+      ORGANIZATION_PROFILE_FIELDS.filter((field) => field in source).map((field) => [
+        field,
+        source[field] ?? null,
+      ])
+    );
     await this._repository.updateOrganization(tx, orgId, {
       name: source.name,
       description: source.description,
+      ...profile,
       streakSince: source.streakSince ? new Date(source.streakSince) : null,
       shortlink: source.shortlink,
       activeContentPackIdentifier: source.activeContentPackIdentifier,

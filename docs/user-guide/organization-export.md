@@ -1,6 +1,6 @@
 # Organization export
 
-Organization owners can download a restorable archive from **Settings → Organization export**.
+Organization owners can download a restorable archive from **Settings → Organization → Export organization**.
 
 1. Enter a passphrase of at least 12 characters. Use a password manager to keep it safe.
 2. Select **Create organization export** and wait for the job to complete.

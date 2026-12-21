@@ -8,6 +8,7 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { AddTeamMemberDto } from '@postmill-ai/nestjs-libraries/dtos/settings/add.team.member.dto';
 import { ShortlinkPreferenceDto } from '@postmill-ai/nestjs-libraries/dtos/settings/shortlink-preference.dto';
 import { CreateTeamUserDto } from '@postmill-ai/nestjs-libraries/dtos/settings/create-team-user.dto';
+import { OrganizationProfileDto } from '@postmill-ai/nestjs-libraries/dtos/settings/organization-profile.dto';
 import { ApiTags } from '@nestjs/swagger';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
@@ -93,6 +94,21 @@ export class SettingsController {
     @Param('id') id: string
   ) {
     return this._organizationService.reEnableTeamMember(org, user, id);
+  }
+
+  @Get('/organization')
+  @RequirePermission('organization', 'read')
+  getOrganizationProfile(@GetOrgFromRequest() org: Organization) {
+    return this._organizationService.getOrganizationProfile(org.id);
+  }
+
+  @Put('/organization')
+  @RequirePermission('organization', 'update')
+  updateOrganizationProfile(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: OrganizationProfileDto
+  ) {
+    return this._organizationService.updateOrganizationProfile(org.id, body);
   }
 
   @Get('/shortlink')

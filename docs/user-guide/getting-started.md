@@ -136,8 +136,8 @@ Postmill is organized into these sections, accessible from the left sidebar:
 - Configure AI providers in **Settings** → **AI** to enable AI-powered content generation.
 - Set up campaigns to organize posts into themed folders: [Campaigns](./campaigns.md).
 - Explore the full composer capabilities: [Composer](./composer.md).
-- The first time you open Create Post, the Posts calendar, or the Designer start screen, a short
-  guided tour points out the main controls. **Skip tour** closes it, ticking **Don't show tours
+- The first time you open Home, Create Post, the Posts calendar, or the Designer start screen, a
+  short guided tour points out the main controls. **Skip tour** closes it, ticking **Don't show tours
   again** turns tours off, and the avatar menu → **Replay this page's tour** shows it again.
 
 > Verified against v2.0.0

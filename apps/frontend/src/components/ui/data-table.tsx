@@ -3,6 +3,7 @@
 import React, { FC, useCallback, useMemo } from 'react';
 import clsx from 'clsx';
 import { EmptyState } from './empty-state';
+import { UserAvatar } from './user-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export interface Column<T> {
@@ -73,21 +74,13 @@ export const AvatarCell: FC<{
   src?: string;
   name: string;
   subtitle?: string;
+  /** Picks the placeholder colour, so a member keeps theirs across pages. */
+  email?: string;
   size?: number;
-}> = ({ src, name, subtitle, size = 28 }) => {
+}> = ({ src, name, subtitle, email, size = 28 }) => {
   return (
     <div className="flex items-center gap-[8px]">
-      {src ? (
-        // eslint-disable-next-line @next/next/no-img-element -- external avatar
-        <img src={src} alt="" className="rounded-full object-cover" style={{ width: size, height: size }} />
-      ) : (
-        <div
-          className="rounded-full bg-newTableHeader flex items-center justify-center text-[12px] font-medium text-newTableText"
-          style={{ width: size, height: size }}
-        >
-          {name.charAt(0).toUpperCase()}
-        </div>
-      )}
+      <UserAvatar src={src} name={name} email={email} size={size} />
       <div className="flex flex-col">
         <span className="text-[13px] text-textColor">{name}</span>
         {subtitle && <span className="text-[11px] text-newTableText">{subtitle}</span>}

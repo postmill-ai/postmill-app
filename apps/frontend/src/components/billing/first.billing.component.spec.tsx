@@ -153,7 +153,7 @@ describe('FirstBillingComponent period toggle', () => {
 });
 
 describe('FirstBillingComponent gate controls and signup handoff', () => {
-  it('keeps the organization switcher, leave-organization access and logout reachable from the gate', () => {
+  it('keeps the organization switcher and logout reachable from the gate', () => {
     renderComponent();
 
     expect(screen.getByTestId('organization-selector')).toBeTruthy();

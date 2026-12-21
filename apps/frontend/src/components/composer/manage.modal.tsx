@@ -1665,13 +1665,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           data-composer-footer
           className={clsx(
             // Keep the desktop footer on one row; secondary options move to
-            // More when width or height is constrained.
-            'select-none h-auto lg:min-h-[84px] lg:custom:min-h-[56px] py-[10px] lg:py-[20px] lg:custom:py-[6px] shrink-0 border-t border-newBorder flex-col lg:flex-row items-start lg:items-center gap-[8px] lg:gap-0',
+            // More when width or height is constrained. When the row still
+            // does not fit (editing adds Delete Post), the publish controls
+            // wrap to a second row instead of being overlapped.
+            'select-none h-auto lg:min-h-[84px] lg:custom:min-h-[56px] py-[10px] lg:py-[20px] lg:custom:py-[6px] shrink-0 border-t border-newBorder flex-col lg:flex-row lg:flex-wrap items-start lg:items-center gap-[8px] lg:gap-x-0 lg:gap-y-[8px]',
             // Preview is a preview: no fields, no actions.
             mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'
           )}
         >
-          <div className="flex-1 flex ps-[20px] lg:custom:ps-[12px] gap-[8px] flex-wrap lg:flex-nowrap min-w-0">
+          <div className="flex-1 flex ps-[20px] lg:custom:ps-[12px] gap-[8px] flex-wrap lg:flex-nowrap min-w-0 lg:min-w-max">
             {!dummy && (
               <div className="lg:maxMedia:hidden lg:custom:hidden">
                 {renderTags('inline-tags')}
@@ -1751,7 +1753,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           </div>
           <div
             data-tour="create-post-schedule"
-            className="pe-[20px] lg:custom:pe-[12px] flex items-center justify-start lg:justify-end gap-[8px] flex-wrap lg:flex-nowrap w-full lg:w-auto"
+            className="pe-[20px] lg:custom:pe-[12px] lg:ps-[8px] lg:ms-auto flex items-center justify-start lg:justify-end gap-[8px] flex-wrap lg:flex-nowrap w-full lg:w-auto"
           >
             {(existingData?.group || existingData?.integration) && (
               <button

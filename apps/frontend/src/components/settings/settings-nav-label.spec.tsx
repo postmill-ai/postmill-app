@@ -22,6 +22,19 @@ const item = (key: string): SettingsNavItem => {
   return found;
 };
 
+// No Settings item leaves Settings today; the cue is still supported, so test
+// it with a stand-in destination.
+const externalItem: SettingsNavItem = {
+  key: 'campaigns',
+  href: '/campaigns',
+  labelKey: 'campaigns',
+  labelDefault: 'Campaigns',
+  descKey: 'campaigns_settings_description',
+  descDefault: 'Opens the Campaigns page.',
+  external: true,
+  icon: null,
+};
+
 /** Resolves the i18n key to its fallback, interpolating `{{param}}` values. */
 const t: Translator = ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
   vars
@@ -36,15 +49,15 @@ afterEach(cleanup);
 describe('settings nav label', () => {
   it('resolves an item label from its i18n key and default', () => {
     expect(settingsNavLabel(item('channels'), t)).toBe('Channels');
-    expect(settingsNavLabel(item('campaigns'), t)).toBe('Campaigns');
+    expect(settingsNavLabel(externalItem, t)).toBe('Campaigns');
   });
 
   it('leaves the accessible name untouched for destinations inside Settings', () => {
     expect(settingsNavAccessibleLabel(item('channels'), t)).toBe('Channels');
   });
 
-  it('tells assistive tech that the Campaigns shortcut leaves Settings', () => {
-    expect(settingsNavAccessibleLabel(item('campaigns'), t)).toBe(
+  it('tells assistive tech that an external shortcut leaves Settings', () => {
+    expect(settingsNavAccessibleLabel(externalItem, t)).toBe(
       'Campaigns (leaves Settings)'
     );
   });
@@ -65,10 +78,10 @@ describe('settings nav label', () => {
         : translated;
     }) as Translator;
 
-    expect(settingsNavAccessibleLabel(item('campaigns'), german)).toBe(
+    expect(settingsNavAccessibleLabel(externalItem, german)).toBe(
       'Kampagnen (verlässt die Einstellungen)'
     );
-    render(<SettingsNavExternalLabel item={item('campaigns')} t={german} />);
+    render(<SettingsNavExternalLabel item={externalItem} t={german} />);
     expect(screen.getByText('Kampagnen')).toBeTruthy();
     expect(screen.getByText('Öffnet Kampagnen')).toBeTruthy();
   });
@@ -76,7 +89,7 @@ describe('settings nav label', () => {
 
 describe('SettingsNavExternalLabel', () => {
   it('renders the label, the visible destination hint and a decorative arrow', () => {
-    const { container } = render(<SettingsNavExternalLabel item={item('campaigns')} t={t} />);
+    const { container } = render(<SettingsNavExternalLabel item={externalItem} t={t} />);
 
     expect(screen.getByText('Campaigns')).toBeTruthy();
     expect(screen.getByText('Opens Campaigns')).toBeTruthy();

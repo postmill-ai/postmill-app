@@ -52,7 +52,8 @@ describe('MemberProfile', () => {
     renderProfile();
 
     expect(await screen.findByRole('heading', { name: 'Membre de l’équipe' })).toBeTruthy();
-    expect(screen.getByText('M')).toBeTruthy();
+    // First and last initial of the translated fallback.
+    expect(screen.getByRole('img', { name: 'Membre de l’équipe' }).textContent).toBe('ML');
   });
 
   it('uses the translated fallback for the avatar alt text', async () => {

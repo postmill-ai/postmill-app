@@ -12,8 +12,6 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { useLeaveOrganization } from '@postmill-ai/frontend/components/layout/use-leave-organization';
-import { Button } from '@postmill-ai/react/form/button';
 import clsx from 'clsx';
 export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   asOpenSelect,
@@ -21,7 +19,6 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   const fetch = useFetch();
   const user = useUser();
   const t = useT();
-  const { leave, leaving } = useLeaveOrganization();
   const load = useCallback(async () => {
     return await (await fetch('/user/organizations')).json();
   }, [fetch]);
@@ -123,17 +120,13 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
     items[next]?.focus();
   };
 
-  // Keep the switcher visible for single-org members too: it now hosts the
-  // self-service "Leave organization" action (KAN-1566).
-  if (isLoading || orgs.length === 0) {
+  // Members leave an organization only when it removes them, so a single-org
+  // member has nothing to switch to and the switcher stays hidden.
+  if (isLoading || orgs.length <= 1) {
     return null;
   }
 
-  const leaveLabel = leaving
-    ? t('leaving_organization', 'Leaving organization…')
-    : t('leave_organization', 'Leave organization');
   const listVisible = asOpenSelect || open || hovered;
-  const hasOrganizationsToSwitch = orgs.length > 1;
 
   return (
     <>
@@ -143,7 +136,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
         onMouseEnter={asOpenSelect ? undefined : () => setHovered(true)}
         onMouseLeave={asOpenSelect ? undefined : () => setHovered(false)}
       >
-        {asOpenSelect && hasOrganizationsToSwitch && (
+        {asOpenSelect && (
           <div
             id={labelId}
             className="bg-btnPrimary text-white flex! relative! max-w-[500px] mx-auto py-[12px] px-[12px]"
@@ -208,60 +201,18 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
                 : 'flex absolute top-full end-0 z-50 rounded-[8px] shadow-lg',
             )}
           >
-            {hasOrganizationsToSwitch &&
-              orgs.map((org: { name: string; id: string }) => (
-                <button
-                  key={org.id}
-                  type="button"
-                  role={asOpenSelect ? undefined : 'menuitem'}
-                  tabIndex={asOpenSelect ? undefined : -1}
-                  onClick={() => changeOrg(org)}
-                  className="text-start rounded-[6px] px-[4px] py-[2px] text-textColor hover:text-textColor hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary cursor-pointer"
-                >
-                  {org.name}
-                </button>
-              ))}
-            {asOpenSelect ? (
-              <div
-                className={clsx(
-                  hasOrganizationsToSwitch && 'border-t border-newTableBorder pt-[10px]'
-                )}
+            {orgs.map((org: { name: string; id: string }) => (
+              <button
+                key={org.id}
+                type="button"
+                role={asOpenSelect ? undefined : 'menuitem'}
+                tabIndex={asOpenSelect ? undefined : -1}
+                onClick={() => changeOrg(org)}
+                className="text-start rounded-[6px] px-[4px] py-[2px] text-textColor hover:text-textColor hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary cursor-pointer"
               >
-                <Button
-                  secondary
-                  size="compact"
-                  onClick={leave}
-                  disabled={leaving}
-                  className="w-full justify-start text-dangerText"
-                  innerClassName="justify-start"
-                >
-                  {leaveLabel}
-                </Button>
-              </div>
-            ) : (
-              <>
-                {hasOrganizationsToSwitch && (
-                  <div
-                    className="h-px bg-newTableBorder my-[4px]"
-                    aria-hidden="true"
-                  />
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  disabled={leaving}
-                  onClick={() => {
-                    setOpen(false);
-                    setHovered(false);
-                    if (!leaving) leave();
-                  }}
-                  className="text-start rounded-[6px] px-[4px] py-[2px] text-dangerText hover:text-dangerText hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary cursor-pointer disabled:opacity-50"
-                >
-                  {leaveLabel}
-                </button>
-              </>
-            )}
+                {org.name}
+              </button>
+            ))}
           </div>
         )}
       </div>

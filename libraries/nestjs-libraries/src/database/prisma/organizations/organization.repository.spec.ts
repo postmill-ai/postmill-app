@@ -215,111 +215,11 @@ describe('OrganizationRepository', () => {
     });
 
     it('does not remove the membership when the digest cleanup fails', async () => {
-      digestQueueModel.deleteMany.mockRejectedValue(new Error('db down'));
+      digestQueueModel.deleteMany.mockRejectedValueOnce(new Error('db down'));
 
       await expect(
         repository.deleteTeamMember('org-1', 'u-1')
       ).rejects.toThrow('db down');
-      expect(userOrgModel.delete).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('leaveOrganization', () => {
-    beforeEach(() => {
-      appRoleModel.findMany.mockResolvedValue([{ id: 'role-owner' }]);
-      // #1882 adds a digest-cleanup failure case whose rejected implementation
-      // would otherwise survive `vi.clearAllMocks()` into this block.
-      digestQueueModel.deleteMany.mockResolvedValue({ count: 0 });
-      digestDeliveryModel.deleteMany.mockResolvedValue({ count: 0 });
-    });
-
-    it('deletes this organization’s digest rows and the membership in one transaction', async () => {
-      userOrgModel.findFirst.mockResolvedValue({
-        roleId: 'role-member',
-        disabled: false,
-      });
-      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
-
-      await expect(
-        repository.leaveOrganization('org-1', 'u-1')
-      ).resolves.toEqual({ id: 'uo-1' });
-
-      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
-      expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'u-1', organizationId: 'org-1' },
-      });
-      expect(digestDeliveryModel.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'u-1', organizationId: 'org-1' },
-      });
-      expect(userOrgModel.delete).toHaveBeenCalledWith({
-        where: {
-          userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
-        },
-      });
-    });
-
-    it('retires OAuth authorizations, federation grants, and active API keys for this org in the same transaction', async () => {
-      userOrgModel.findFirst.mockResolvedValue({
-        roleId: 'role-member',
-        disabled: false,
-      });
-      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
-
-      await expect(
-        repository.leaveOrganization('org-1', 'u-1')
-      ).resolves.toEqual({ id: 'uo-1' });
-
-      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
-      expect(oauthAuthorizationModel.deleteMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', userId: 'u-1' },
-      });
-      expect(federationGrantModel.deleteMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', userId: 'u-1' },
-      });
-      expect(apiKeyModel.updateMany).toHaveBeenCalledWith({
-        where: { userId: 'u-1', organizationId: 'org-1', revokedAt: null },
-        data: { revokedAt: expect.any(Date) },
-      });
-    });
-
-    it('refuses the last enabled owner before deleting digest rows, credentials, or membership', async () => {
-      userOrgModel.findFirst.mockResolvedValue({
-        roleId: 'role-owner',
-        disabled: false,
-      });
-      userOrgModel.count.mockResolvedValue(1);
-
-      await expect(
-        repository.leaveOrganization('org-1', 'u-1')
-      ).rejects.toThrow('Cannot remove the last owner');
-      expect(digestQueueModel.deleteMany).not.toHaveBeenCalled();
-      expect(oauthAuthorizationModel.deleteMany).not.toHaveBeenCalled();
-      expect(federationGrantModel.deleteMany).not.toHaveBeenCalled();
-      expect(apiKeyModel.updateMany).not.toHaveBeenCalled();
-      expect(userOrgModel.delete).not.toHaveBeenCalled();
-    });
-
-    it('allows an owner to leave when another enabled owner remains', async () => {
-      userOrgModel.findFirst.mockResolvedValue({
-        roleId: 'role-owner',
-        disabled: false,
-      });
-      userOrgModel.count.mockResolvedValue(2);
-      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
-
-      await expect(
-        repository.leaveOrganization('org-1', 'u-1')
-      ).resolves.toEqual({ id: 'uo-1' });
-      expect(digestQueueModel.deleteMany).toHaveBeenCalled();
-    });
-
-    it('404s when the membership disappeared before the transaction', async () => {
-      userOrgModel.findFirst.mockResolvedValue(null);
-
-      await expect(
-        repository.leaveOrganization('org-1', 'u-1')
-      ).rejects.toMatchObject({ status: 404 });
-      expect(digestQueueModel.deleteMany).not.toHaveBeenCalled();
       expect(userOrgModel.delete).not.toHaveBeenCalled();
     });
   });

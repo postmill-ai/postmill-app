@@ -425,10 +425,10 @@ one. No app route or setup is usable before that. The rule lives in:
   plan picker, not `/setup`.
 - The gate must not block logout, the organization switcher, accepting an invite
   into another organization (the proxy's `?org=` join runs before the shell),
-  leaving the organization, account deletion, email verification, or the
+  account deletion, email verification, or the
   billing/checkout routes themselves. `/billing`, `/settings/subscription`, and
-  the self-scoped `/user/me` account area are exempt from the shell gate; logout,
-  the org switcher, and leave-organization are controls inside the gate.
+  the self-scoped `/user/me` account area are exempt from the shell gate; logout
+  and the org switcher are controls inside the gate.
 - Only a member with `billing:manage` gets the plan picker/checkout. A member
   without it sees the ask-an-owner notice instead. The gate reads and clears the
   `signup_plan` localStorage handoff written by `/auth?plan=…` so the signup

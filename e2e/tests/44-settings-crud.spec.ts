@@ -28,7 +28,7 @@ import { inventory, safeClickByLabel, dismissModal } from './lib/crawl';
 const SETTINGS_SECTIONS = [
   { label: 'Subscription', href: '/settings/subscription' },
   { label: 'Team', href: '/settings/team' },
-  { label: 'Organization export', href: '/settings/data' },
+  { label: 'Organization', href: '/settings/organization' },
   { label: 'Broadcast', href: '/settings/broadcast' },
   { label: 'Channels', href: '/settings/channels' },
   { label: 'Template Store', href: '/settings/templates' },
@@ -38,7 +38,6 @@ const SETTINGS_SECTIONS = [
   { label: 'Content', href: '/settings/content' },
   { label: 'VPN', href: '/settings/vpn' },
   { label: 'File Storage', href: '/settings/storage' },
-  { label: 'Campaigns', href: '/campaigns' },
   { label: 'Webhooks', href: '/settings/webhooks' },
   { label: 'Auto Post', href: '/settings/autopost' },
   { label: 'Developers', href: '/settings/developers' },

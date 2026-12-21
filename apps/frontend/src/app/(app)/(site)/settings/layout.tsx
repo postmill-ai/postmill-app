@@ -68,9 +68,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   // without any settings permission; it must still be able to open Channels.
   // The requested section is looked up in the full nav (not just `items`) so a
   // deep link to a section the role cannot open gets the no-access state.
-  const requestedItem = SETTINGS_NAV.find(
-    (item) => item.href !== '/campaigns' && pathname.startsWith(item.href)
-  );
+  const requestedItem = SETTINGS_NAV.find((item) => pathname.startsWith(item.href));
   const settingsDenied =
     permissions.isResolved &&
     (items.length === 0 ||
