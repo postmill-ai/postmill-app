@@ -6511,7 +6511,7 @@
   "new_brand_dialog_description": "Dodaj teraz podstawowe informacje. Czcionki, głos marki i szablony możesz dodać w dowolnym momencie.",
   "new_brand_logo_preview": "Podgląd nowego logo marki",
   "new_brand_next_steps": "Następnie: Czcionki · Głos marki · Szablony · Kanały",
-  "no_brands_yet": "Nie ma jeszcze żadnych marek. Utwórz pierwszą markę, aby zdefiniować głos swojej marki.",
+  "no_brands_yet": "Utwórz pierwszą markę, aby zdefiniować głos swojej marki.",
   "no_brands_yet_title": "Nie ma jeszcze żadnych marek",
   "no_font_selected": "Nie wybrano czcionki",
   "remove_brand_color": "Usuń {{color}}",

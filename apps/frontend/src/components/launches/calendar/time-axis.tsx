@@ -9,8 +9,9 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { wallTimeDate } from './hour-date';
 
+// Match the whole-hour labels ("6:00 PM"), so a 3:40 row doesn't read "03:40 AM".
 const formatTime = (date: dayjs.Dayjs) =>
-  date.format(isUSCitizen() ? 'hh:mm A' : 'HH:mm');
+  date.format(isUSCitizen() ? 'h:mm A' : 'HH:mm');
 
 export const TimeAxisLabel = ({
   dates,

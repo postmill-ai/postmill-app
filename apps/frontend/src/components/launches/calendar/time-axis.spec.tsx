@@ -46,7 +46,7 @@ describe('TimeAxisLabel', () => {
     renderLabel(['2026-12-07']);
 
     expect(screen.getByText('9:00 AM')).toBeTruthy();
-    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
+    expect(screen.getByText('6:00 AM your time')).toBeTruthy();
   });
 
   it('hides the secondary label when zones match', () => {
@@ -64,8 +64,8 @@ describe('TimeAxisLabel', () => {
       ['2026-04-03T22:00:00Z', '2026-04-05T23:00:00Z']
     );
 
-    expect(screen.getByText('Fri: 06:00 PM')).toBeTruthy();
-    expect(screen.getByText('Sun: 07:00 PM')).toBeTruthy();
+    expect(screen.getByText('Fri: 6:00 PM')).toBeTruthy();
+    expect(screen.getByText('Sun: 7:00 PM')).toBeTruthy();
   });
 
   it('labels the spring-forward hour in wall time', () => {
@@ -80,7 +80,7 @@ describe('TimeAxisLabel', () => {
     );
 
     expect(screen.getByText('3:00 AM')).toBeTruthy();
-    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
+    expect(screen.getByText('6:00 AM your time')).toBeTruthy();
   });
 
   it('labels the repeated fall-back hours in wall time', () => {
@@ -96,7 +96,7 @@ describe('TimeAxisLabel', () => {
     );
 
     expect(screen.getByText('1:00 AM')).toBeTruthy();
-    expect(screen.getByText('05:00 PM your time')).toBeTruthy();
+    expect(screen.getByText('5:00 PM your time')).toBeTruthy();
   });
 
   it('labels every hour after the fall-back transition in wall time', () => {
@@ -111,11 +111,11 @@ describe('TimeAxisLabel', () => {
     );
 
     expect(screen.getByText('2:00 AM')).toBeTruthy();
-    expect(screen.getByText('06:00 PM your time')).toBeTruthy();
+    expect(screen.getByText('6:00 PM your time')).toBeTruthy();
   });
 
   it('converts each repeated-hour row from its own instant', () => {
-    // Both rows read 01:30 AM on the wall clock, but 08:30Z is the first
+    // Both rows read 1:30 AM on the wall clock, but 08:30Z is the first
     // occurrence and 09:30Z the second. Re-resolving the wall minutes would
     // collapse both to the second occurrence.
     const first = renderLabel(
@@ -126,8 +126,8 @@ describe('TimeAxisLabel', () => {
       ['2026-11-01T08:30:00Z']
     );
 
-    expect(first.getByText('01:30 AM')).toBeTruthy();
-    expect(first.getByText('04:30 PM your time')).toBeTruthy();
+    expect(first.getByText('1:30 AM')).toBeTruthy();
+    expect(first.getByText('4:30 PM your time')).toBeTruthy();
     first.unmount();
 
     renderLabel(
@@ -138,13 +138,13 @@ describe('TimeAxisLabel', () => {
       ['2026-11-01T09:30:00Z']
     );
 
-    expect(screen.getByText('05:30 PM your time')).toBeTruthy();
+    expect(screen.getByText('5:30 PM your time')).toBeTruthy();
   });
 
   it('keeps repeated-hour labels stable while the calendar zone is in daylight time', () => {
     // dayjs.tz resolves an ambiguous wall time from the current offset, so a
     // July clock used to make the repeated 01:00 resolve to the first
-    // occurrence (04:00 PM in Manila). The row instant is explicit.
+    // occurrence (4:00 PM in Manila). The row instant is explicit.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
     try {
@@ -157,7 +157,7 @@ describe('TimeAxisLabel', () => {
       );
 
       expect(screen.getByText('1:00 AM')).toBeTruthy();
-      expect(screen.getByText('05:00 PM your time')).toBeTruthy();
+      expect(screen.getByText('5:00 PM your time')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

@@ -16,9 +16,9 @@ export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
       await deleteDialog(
         t(
           'are_you_sure_you_want_to_logout',
-          'Are you sure you want to logout?'
+          'Are you sure you want to log out?'
         ),
-        t('yes_logout', 'Yes logout')
+        t('yes_logout', 'Yes, log out')
       )
     ) {
       // Signing out drops the no-workspace media handoff so it cannot follow a
@@ -52,7 +52,7 @@ export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
             data-tooltip-id="tooltip"
             data-tooltip-content={t(
               'logout_from_postmill',
-              'Logout from Postmill'
+              'Log out of Postmill'
             )}
           >
             <path
@@ -62,7 +62,7 @@ export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
           </svg>
         ) : (
           <span className="text-dangerText">
-            {t('logout_from_postmill', 'Logout from Postmill')}
+            {t('logout_from_postmill', 'Log out of Postmill')}
           </span>
         )}
       </button>

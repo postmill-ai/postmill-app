@@ -122,7 +122,7 @@ describe('ChannelsWidget', () => {
     render(<ChannelsWidget />);
 
     expect(screen.getByText('No channels connected')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add channel' }));
     expect(mocks.addChannel).toHaveBeenCalledTimes(1);
   });
 
@@ -200,7 +200,7 @@ describe('ChannelsWidget', () => {
 
     expect(screen.getByText('Reconnect')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '+ Add Channel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '+ Add channel' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Manage' }).getAttribute('href')).toBe(
       '/settings/channels'
     );
@@ -209,7 +209,7 @@ describe('ChannelsWidget', () => {
   it('starts adding a channel and refreshes the integration list after completion', () => {
     render(<ChannelsWidget />);
 
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add channel' }));
     expect(mocks.addChannel).toHaveBeenCalledTimes(1);
     const update = mocks.addProvider.mock.calls[0][0] as () => void;
     update();

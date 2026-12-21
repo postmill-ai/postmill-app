@@ -347,11 +347,11 @@ describe('CalendarItem card layout (C2)', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
 
-      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
-      const edit = screen.getByRole('menuitem', { name: 'Edit Post' });
-      expect(screen.getByRole('menuitem', { name: 'Duplicate Post' })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: 'Preview post' })).toBeNull();
+      const edit = screen.getByRole('menuitem', { name: 'Edit post' });
+      expect(screen.getByRole('menuitem', { name: 'Duplicate post' })).toBeTruthy();
       expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
-      expect(screen.getByRole('menuitem', { name: 'Delete Post' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Delete post' })).toBeTruthy();
 
       fireEvent.click(edit);
       expect(props.editPost).toHaveBeenCalledOnce();
@@ -366,8 +366,8 @@ describe('CalendarItem card layout (C2)', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
 
-      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
-      expect(screen.queryByRole('menuitem', { name: 'Edit Post' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Preview post' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Edit post' })).toBeNull();
       expect(
         screen.getByRole('menuitem', { name: 'Duplicate as new post' })
       ).toBeTruthy();
@@ -563,10 +563,10 @@ describe('CalendarItem card layout (C2)', () => {
       fireEvent.click(screen.getByLabelText('Post actions'));
       expect(screen.getByText('Edit tags')).toBeTruthy();
       expect(screen.getByText('Duplicate as new post')).toBeTruthy();
-      expect(screen.queryByText('Preview Post')).toBeNull();
+      expect(screen.queryByText('Preview post')).toBeNull();
       expect(screen.getByText('Statistics')).toBeTruthy();
-      expect(screen.queryByText('Edit Post')).toBeNull();
-      expect(screen.queryByText('Delete Post')).toBeNull();
+      expect(screen.queryByText('Edit post')).toBeNull();
+      expect(screen.queryByText('Delete post')).toBeNull();
       expect(screen.queryByText('Change color')).toBeNull();
     });
   });
@@ -700,7 +700,7 @@ describe('CalendarItem card layout (C2)', () => {
       render(<CalendarItem {...baseProps()} />);
       fireEvent.click(screen.getByLabelText('Post actions'));
 
-      expect(screen.queryByText('Edit Post')).toBeNull();
+      expect(screen.queryByText('Edit post')).toBeNull();
       expect(screen.getByText('Duplicate as new post')).toBeTruthy();
       expect(screen.getByText('Remove from Postmill only')).toBeTruthy();
     });

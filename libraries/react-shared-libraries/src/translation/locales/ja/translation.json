@@ -6421,7 +6421,7 @@
   "new_brand_dialog_description": "基本情報を今すぐ追加できます。フォント、ブランドボイス、テンプレートはいつでも追加できます。",
   "new_brand_logo_preview": "新しいブランドロゴのプレビュー",
   "new_brand_next_steps": "このあと：フォント · ブランドボイス · テンプレート · チャンネル",
-  "no_brands_yet": "ブランドはまだありません。最初のブランドを作成してブランドボイスを定義しましょう。",
+  "no_brands_yet": "最初のブランドを作成してブランドボイスを定義しましょう。",
   "no_brands_yet_title": "ブランドはまだありません",
   "no_font_selected": "フォントが選択されていません",
   "remove_brand_color": "{{color}}を削除",

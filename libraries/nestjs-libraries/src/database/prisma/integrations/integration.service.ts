@@ -447,8 +447,12 @@ export class IntegrationService {
     await this._notificationService.notify({
       orgId,
       category: 'channels',
-      title: `Could not refresh your ${integration.providerIdentifier} channel ${safeErr}`,
-      message: `Could not refresh your ${integration.providerIdentifier} channel ${safeErr}. Please go back to the system and connect it again ${process.env.FRONTEND_URL}/posts`,
+      // Name the channel the user knows (not the provider id), keep the error
+      // detail only when there is one, and hand the reconnect URL to `link`
+      // instead of pasting it into the sentence.
+      title: `${integration.name} needs to be reconnected`,
+      message: `We couldn't refresh ${integration.name}${safeErr ? ` (${safeErr})` : ''}. Reconnect it to keep publishing.`,
+      link: `${process.env.FRONTEND_URL}/settings/channels`,
       metadata: { integrationId: integration.id, providerIdentifier: integration.providerIdentifier },
       channels: { email: true, push: true, inApp: true },
     });

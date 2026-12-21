@@ -431,6 +431,13 @@ describe('PostDetailModal', () => {
     expect(screen.getByText('Post not found')).toBeTruthy();
   });
 
+  it('offers a way out of the not-found state (the chrome close is hidden)', () => {
+    stubData({ postData: null });
+    render(<PostDetailModal postId="post-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(mockCloseCurrentFn).toHaveBeenCalled();
+  });
+
   it('shows "Post not found" when postData is undefined', () => {
     stubData({ postData: undefined });
     render(<PostDetailModal postId="post-1" />);

@@ -171,11 +171,8 @@ const AttentionRow: FC<{
             <h3 className="text-[13px] font-medium text-textColor truncate">
               {item.title}
             </h3>
-            {typeof item.count === 'number' && item.count > 0 && (
-              <span className="shrink-0 min-w-[18px] h-[18px] px-[5px] flex items-center justify-center rounded-full bg-btnPrimary text-[10px] font-semibold text-white">
-                {item.count > 99 ? '99+' : item.count}
-              </span>
-            )}
+            {/* No count badge: the title already says it ("3 posts failed"),
+                and the section heading counts the items. */}
           </div>
           {item.description && (
             <p className="text-[12px] text-newTableText mt-[2px] line-clamp-2">

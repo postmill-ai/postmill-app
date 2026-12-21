@@ -383,7 +383,7 @@ export function RegisterAfter({
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">
-              {t('sign_up', 'Sign Up')}
+              {t('sign_up', 'Sign up')}
             </h1>
           </div>
           {nativeError && (
@@ -419,7 +419,7 @@ export function RegisterAfter({
                     translationKey="label_email"
                     {...form.register('email')}
                     type="email"
-                    placeholder={t('email_address', 'Email Address')}
+                    placeholder={t('email_address', 'Email address')}
                   />
                 )}
                 {!isAfterProvider && (
@@ -482,17 +482,17 @@ export function RegisterAfter({
                     className="flex-1 rounded-[10px] h-[52px]!"
                     loading={loading}
                   >
-                    {t('create_account', 'Create Account')}
+                    {t('create_account', 'Create account')}
                   </Button>
                 </div>
                 <p className="mt-4 text-sm">
-                  {t('already_have_an_account', 'Already Have An Account?')}
+                  {t('already_have_an_account', 'Already have an account?')}
                   &nbsp;
                   <Link
                     href="/auth/login"
                     className="underline  cursor-pointer"
                   >
-                    {t('sign_in', 'Sign In')}
+                    {t('sign_in', 'Sign in')}
                   </Link>
                 </p>
               </div>

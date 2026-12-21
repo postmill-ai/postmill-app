@@ -33,7 +33,7 @@ export const NewPost = () => {
         />
       </svg>
       <div className="flex-1 text-start text-[14px] group-[.sidebar]:hidden">
-        {t('create_new_post', 'Create Post')}
+        {t('create_new_post', 'Create post')}
       </div>
     </button>
   );

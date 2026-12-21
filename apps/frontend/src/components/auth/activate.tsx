@@ -129,7 +129,7 @@ export function Activate() {
                 translationKey="label_email"
                 {...form.register('email', { required: true })}
                 type="email"
-                placeholder={t('email_address', 'Email Address')}
+                placeholder={t('email_address', 'Email address')}
               />
               <Button
                 type="submit"
@@ -150,7 +150,7 @@ export function Activate() {
           <p className="mt-4 text-sm text-textColor">
             {t('already_activated', 'Already activated?')}&nbsp;
             <Link href="/auth/login" className="underline cursor-pointer">
-              {t('sign_in', 'Sign In')}
+              {t('sign_in', 'Sign in')}
             </Link>
           </p>
         )}

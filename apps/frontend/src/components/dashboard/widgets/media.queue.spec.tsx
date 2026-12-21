@@ -127,7 +127,8 @@ describe('MediaQueueWidget', () => {
     expect(screen.getByRole('img', { name: 'pika icon' })).toBeTruthy();
 
     expect(screen.getAllByText('video').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('text-to-video')).toBeTruthy();
+    // Operation ids read as words: "text-to-video" -> "text to video".
+    expect(screen.getByText('text to video')).toBeTruthy();
 
     expect(screen.getByText('completed')).toBeTruthy();
     expect(screen.getAllByText('processing').length).toBeGreaterThanOrEqual(2);

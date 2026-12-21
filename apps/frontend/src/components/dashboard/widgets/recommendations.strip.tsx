@@ -79,8 +79,8 @@ export const RecommendationsStrip: FC = () => {
                       ? t('priority_medium', 'Medium')
                       : t('priority_low', 'Low')}
                 </span>
-                <span className="text-[11px] text-newTableText capitalize">
-                  {item.type.replace(/_/g, ' ')}
+                <span className="inline-block text-[11px] text-newTableText first-letter:uppercase">
+                  {t(`recommendation_type_${item.type}`, item.type.replace(/_/g, ' '))}
                 </span>
               </div>
               <h3 className="text-[13px] font-semibold text-textColor line-clamp-2">

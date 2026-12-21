@@ -6421,7 +6421,7 @@
   "new_brand_dialog_description": "지금 기본 정보를 추가하세요. 폰트, 브랜드 보이스, 템플릿은 언제든 추가할 수 있습니다.",
   "new_brand_logo_preview": "새 브랜드 로고 미리보기",
   "new_brand_next_steps": "다음: 폰트 · 브랜드 보이스 · 템플릿 · 채널",
-  "no_brands_yet": "아직 브랜드가 없습니다. 첫 브랜드를 만들어 브랜드 보이스를 정의하세요.",
+  "no_brands_yet": "첫 브랜드를 만들어 브랜드 보이스를 정의하세요.",
   "no_brands_yet_title": "아직 브랜드가 없습니다",
   "no_font_selected": "선택된 폰트 없음",
   "remove_brand_color": "{{color}} 제거",

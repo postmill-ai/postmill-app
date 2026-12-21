@@ -51,8 +51,8 @@ describe('DayView current-hour label', () => {
     render(<DayView />);
 
     // The row instant is 10:00Z; its calendar wall time is 02:00, while the
-    // viewer's zone (Manila) reads 06:00 PM.
+    // viewer's zone (Manila) reads 6:00 PM.
     expect(screen.getByText('2:00 AM')).toBeTruthy();
-    expect(screen.getByText('06:00 PM your time')).toBeTruthy();
+    expect(screen.getByText('6:00 PM your time')).toBeTruthy();
   });
 });

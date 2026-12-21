@@ -165,7 +165,7 @@ describe('FirstBillingComponent gate actions', () => {
 
     const logoutIcon = await waitFor(() => {
       const icon = container.querySelector(
-        'svg[data-tooltip-content="Logout from Postmill"]'
+        'svg[data-tooltip-content="Log out of Postmill"]'
       );
       expect(icon).not.toBeNull();
       return icon;

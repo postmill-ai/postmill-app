@@ -249,7 +249,7 @@ export const FolderTree: FC<{
             <rect x="1" y="2" width="14" height="12" rx="2" stroke="currentColor" strokeWidth="1.3" />
             <path d="M1 6H15" stroke="currentColor" strokeWidth="1.3" />
           </svg>
-          <span className="flex-1 truncate">{t('all_files', 'All Files')}</span>
+          <span className="flex-1 truncate">{t('all_files', 'All files')}</span>
         </div>
 
         {folders.map((folder) => renderFolder(folder))}
@@ -286,7 +286,7 @@ export const FolderTree: FC<{
               },
             },
             {
-              label: t('new_subfolder', 'New Subfolder'),
+              label: t('new_subfolder', 'New subfolder'),
               onClick: () => {
                 setNewFolderParent(menu.target);
                 setNewFolderName('');

@@ -5,7 +5,6 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
-import { capitalize } from 'lodash';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Input } from '@postmill-ai/react/form/input';
 import { useForm, FormProvider } from 'react-hook-form';
@@ -103,6 +102,15 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
     </FormProvider>
   );
 };
+
+
+const nameFromEmail = (email: string) =>
+  email
+    .split('@')[0]
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
 
 export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
@@ -514,7 +522,10 @@ export const TeamsComponent = () => {
                   render: (m: any) => (
                     <AvatarCell
                       email={m.user.email}
-                      name={capitalize(m.user.profile?.name || m.user.email.split('@')[0]).split('.')[0]}
+                      // Show the stored name as written (lodash capitalize turned
+                      // "Maya Lindqvist" into "Maya lindqvist"); without one, read
+                      // "jordan.ellis@…" as "Jordan Ellis".
+                      name={m.user.profile?.name || nameFromEmail(m.user.email)}
                       subtitle={m.user.email}
                     />
                   ),
@@ -543,7 +554,8 @@ export const TeamsComponent = () => {
                 },
                 {
                   key: 'status',
-                  header: t('status', 'Status:'),
+                  // The shared `status` label ends in a colon for inline use.
+                  header: t('status', 'Status:').replace(/\s*[:：]\s*$/, ''),
                   render: (m: any) => {
                     const status = STATUS_DISPLAY[getTeamMemberStatus(m)];
                     return (

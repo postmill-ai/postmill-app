@@ -6421,7 +6421,7 @@
   "new_brand_dialog_description": "现在先添加基础信息。字体、品牌声音和模板可以随时添加。",
   "new_brand_logo_preview": "新品牌标志预览",
   "new_brand_next_steps": "接下来：字体 · 品牌声音 · 模板 · 渠道",
-  "no_brands_yet": "还没有品牌。创建你的第一个品牌，定义你的品牌声音。",
+  "no_brands_yet": "创建你的第一个品牌，定义你的品牌声音。",
   "no_brands_yet_title": "还没有品牌",
   "no_font_selected": "未选择字体",
   "remove_brand_color": "移除 {{color}}",

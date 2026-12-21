@@ -999,7 +999,7 @@ describe('MediaSelectorModal upload destination receipt', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
     expect(
-      await screen.findByText('Files uploaded to "All Files"')
+      await screen.findByText('Files uploaded to "All files"')
     ).toBeTruthy();
   });
 
@@ -1049,7 +1049,7 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(mockUploaderProps.current.folderId).toBe('d1');
 
     // My Files is unmounted on a stock tab, so the row would not be on screen
-    // on return (the manager starts at All Files) — matching the last folder
+    // on return (the manager starts at All files) — matching the last folder
     // is not enough to suppress the receipt.
     fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
     expect(screen.queryByTestId('my-files-refresh-key')).toBeNull();
@@ -1090,7 +1090,7 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
   });
 
-  it('names All Files when the batch landed outside the open folder', async () => {
+  it('names All files when the batch landed outside the open folder', async () => {
     renderPicker();
     fireEvent.click(screen.getByTestId('choose-folder'));
     expect(mockUploaderProps.current.folderId).toBe('folder-1');
@@ -1102,7 +1102,7 @@ describe('MediaSelectorModal upload destination receipt', () => {
       );
     });
 
-    expect(await screen.findByText('Files uploaded to "All Files"')).toBeTruthy();
+    expect(await screen.findByText('Files uploaded to "All files"')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
     expect(screen.getByTestId('folder-request').textContent).toBe('null:1');
   });

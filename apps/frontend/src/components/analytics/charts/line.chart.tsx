@@ -247,7 +247,7 @@ export const LineChart: FC<LineChartProps> = ({
             ctx2.fillStyle = hexToRgba(bandColor, 0.1);
             ctx2.fillRect(left, area.top, Math.max(right - left, 2), area.bottom - area.top);
             ctx2.fillStyle = hexToRgba(bandColor, 0.9);
-            ctx2.font = '10px sans-serif';
+            ctx2.font = `10px ${DrawChart.defaults.font?.family || 'sans-serif'}`;
             ctx2.textBaseline = 'top';
             ctx2.fillText(band.name, left + 4, area.top + 2);
             ctx2.restore();

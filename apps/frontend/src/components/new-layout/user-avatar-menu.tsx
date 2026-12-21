@@ -39,8 +39,8 @@ export const UserAvatarMenu = () => {
   const logout = useCallback(async () => {
     if (
       await deleteDialog(
-        t('are_you_sure_you_want_to_logout', 'Are you sure you want to logout?'),
-        t('yes_logout', 'Yes logout')
+        t('are_you_sure_you_want_to_logout', 'Are you sure you want to log out?'),
+        t('yes_logout', 'Yes, log out')
       )
     ) {
       setOpen(false);
@@ -191,7 +191,7 @@ export const UserAvatarMenu = () => {
             role="menuitem"
             className="block w-full text-left px-[14px] py-[8px] text-[13px] text-red-500 hover:bg-boxHover bg-transparent border-none cursor-pointer"
           >
-            {t('logout', 'Logout')}
+            {t('logout', 'Log out')}
           </button>
         </div>
       )}

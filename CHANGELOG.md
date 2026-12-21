@@ -25,10 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Page alignment:** Brand Studio fills the width like Home; Home, Campaigns, Analytics and Inbox line their content up with the page title; Settings and Media sidebar section labels line up with their items; same-row cards on Home are equal height.
 - **Repeated page titles:** Inbox, Files, the Settings overview and Settings → Template Store no longer repeat the title already shown in the top bar.
 - **Controls:** toolbar buttons on Posts and Analytics share one height; the Posts search placeholder is no longer cut off; analytics charts use the app font; the Files trash button uses the app's icon instead of an emoji; bordered tab pills have space between them; Campaigns' create button says New campaign; Brand Studio with no brands drops the extra "+ New brand" tile under the empty state.
+- **Posts calendar:** Day view lists the channels' posting slots in time order on the day shown (west of UTC it showed "-6:00 AM" first and drew post cards over the time labels); times read "3:40 AM", not "03:40 AM"; the unread-replies badge no longer covers a post's ⋮ menu; a deleted or unreachable post opens with a Close button instead of a dead end.
+- **Post editor:** the toolbar, "Add post in a thread" and the "Before you post" panel no longer draw on top of each other on shorter screens or longer threads; editing a post says "Edit post"; post text uses the app font.
+- **Brand Studio cards:** cards grow with their content instead of squeezing the font name and the "complete the basics" link into the rows above when the grid is narrow.
+- **Post text shown as HTML:** campaign "Top post", the Inbox post excerpts, Home's "Next 7 days" and the analytics post lists show plain text instead of "<p>…</p>".
+- **Inbox:** each reply shows its channel's platform logo instead of cramped initials.
+- **Team:** member names show as written ("Maya Lindqvist", not "Maya lindqvist"); members without a name read from their email ("Jordan Ellis"); the Status column has no stray colon.
+- **Campaign page:** the Share report / New post actions sit beside the campaign title on wide screens.
+- **Notifications and Profile:** both pages get a title in the top bar and the page gutter; Profile no longer calls itself "Settings". The channel-refresh notice names the channel ("Northwind Coffee needs to be reconnected") and links to Settings → Channels instead of printing the provider id and a raw URL.
+- **Smaller:** the theme toggle, create menu and Settings logout tidy-ups below; the header Create button is hidden on phones (the bottom bar has Create); Needs attention rows drop a count badge that repeated their title; Brand Studio's empty state no longer says "No brands yet" twice; the 404 page uses the app font; analytics chart labels and campaign bands use the app font; English labels use sentence case ("Log out", "Sign in", "Create account", "Create brand", "Edit post"…).
 
 ### Removed
 
 - **Settings menu:** the Campaigns shortcut is gone from Settings (there are no campaign settings; Campaigns stays in the main navigation), and Organization export moved from its own Settings entry to the **Export organization** button on Settings → Organization (Owner only).
+- **Settings menu logout:** the red "Logout from Postmill" link at the bottom of the Settings menu is gone; log out from the account menu.
 - **Self-service leave organization:** the "Leave organization" action is gone from the organization switcher, along with `POST /settings/team/leave`. A membership ends only when the organization removes the member (`DELETE /settings/team/:id`) or the user deletes their account. Members of a single organization no longer see the organization switcher.
 
 ## [2.0.0] - 2026-12-17

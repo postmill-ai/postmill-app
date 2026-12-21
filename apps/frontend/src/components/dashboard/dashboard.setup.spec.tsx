@@ -42,12 +42,12 @@ const emptySummary = () => ({
 
 const stepLabel = (key: string) =>
   ({
-    channel: 'Connect a Social Channel',
-    ai: 'Connect an AI (LLM) Provider',
-    media: 'Connect an AI Media Provider',
-    storage: 'Connect a Storage Provider',
-    team: 'Invite a Team Member',
-    post: 'Create your First Post',
+    channel: 'Connect a social channel',
+    ai: 'Connect an AI (LLM) provider',
+    media: 'Connect an AI media provider',
+    storage: 'Connect a storage provider',
+    team: 'Invite a team member',
+    post: 'Create your first post',
   }[key]!);
 
 const isStepDone = (key: string) => {

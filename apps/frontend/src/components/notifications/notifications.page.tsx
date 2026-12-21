@@ -107,12 +107,11 @@ export const NotificationsPage: FC = () => {
   const totalPages = data ? Math.ceil(total / data.limit) : 0;
 
   return (
-    <div className="flex flex-col gap-[16px]">
+    // Same page gutter as the other pages; it sat flush against the edge.
+    <div className="flex-1 min-w-0 flex flex-col gap-[16px] p-[20px] mobile:p-[16px]">
       <div className="flex items-center justify-between flex-wrap gap-[8px]">
+        {/* The top bar names the page; no second "Notifications" heading. */}
         <div className="flex flex-col gap-[4px]">
-          <h3 className="text-[18px] font-semibold text-textColor">
-            {t('notifications', 'Notifications')}
-          </h3>
           <p className="text-[13px] text-newTableText">
             {t(
               'notifications_page_description',

@@ -62,7 +62,7 @@ vi.mock('@hookform/resolvers/class-validator', () => ({
 import { Login } from './login';
 
 const submitCredentials = () => {
-  fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+  fireEvent.change(screen.getByPlaceholderText('Email address'), {
     target: { value: 'person@example.test' },
   });
   fireEvent.change(screen.getByPlaceholderText('Password'), {
@@ -208,7 +208,7 @@ describe('Login', () => {
     });
     render(<Login />);
 
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'person@example.test' },
     });
     fireEvent.change(screen.getByPlaceholderText('Password'), {

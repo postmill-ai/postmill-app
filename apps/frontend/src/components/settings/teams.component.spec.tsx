@@ -114,6 +114,18 @@ describe('TeamsComponent', () => {
 
   afterEach(cleanup);
 
+  it('shows member names as written and builds a readable one from the email', () => {
+    mocks.members = [
+      { ...member('u-1', 'maya@example.com'), user: { ...member('u-1', 'maya@example.com').user, profile: { name: 'Maya Lindqvist', pictureId: null } } },
+      { ...member('u-2', 'jordan.ellis@example.com'), user: { ...member('u-2', 'jordan.ellis@example.com').user, profile: null } },
+    ];
+    render(<TeamsComponent />);
+
+    expect(screen.getByText('Maya Lindqvist')).toBeTruthy();
+    expect(screen.getByText('Jordan Ellis')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Status' })).toBeTruthy();
+  });
+
   it('uses a native POST fallback for the new team member password form', () => {
     render(<TeamsComponent />);
     fireEvent.click(screen.getByRole('button', { name: 'Create User' }));

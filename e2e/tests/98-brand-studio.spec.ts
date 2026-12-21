@@ -656,7 +656,7 @@ test('editor manages card logos, default state, and confirmed deletion', async (
   expect(state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds).toEqual(['logo-b']);
 
   await page.getByRole('button', { name: 'Actions for Brand B', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Set as Default', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Set as default', exact: true }).click();
   await expect.poll(() => state.brands.find((brand) => brand.id === 'brand-b')?.isDefault).toBe(true);
   await expect.poll(() => state.brands.find((brand) => brand.id === 'brand-a')?.isDefault).toBe(false);
 
@@ -690,7 +690,7 @@ test('New brand dialog supports keyboard dismissal and narrow card layouts', asy
   await expect(dialog).toHaveCount(0);
   expect(state.brands).toHaveLength(2);
 
-  await page.getByRole('button', { name: 'Create Brand', exact: true }).click();
+  await page.getByRole('button', { name: 'Create brand', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Brand name (required)', exact: true }).fill('Narrow brand');
   await dialog.getByRole('button', { name: 'Create brand', exact: true }).click();
   await expect(dialog).toHaveCount(0);
@@ -699,7 +699,7 @@ test('New brand dialog supports keyboard dismissal and narrow card layouts', asy
   expect(state.brands.find((brand) => brand.name === 'Narrow brand')).toMatchObject({ name: 'Narrow brand' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  await page.getByRole('button', { name: 'Create Brand', exact: true }).click();
+  await page.getByRole('button', { name: 'Create brand', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Brand name (required)', exact: true }).fill('Rich visuals');
   await dialog.getByRole('textbox', { name: /What does this brand do/ }).fill('Rich description');
   await dialog.getByRole('button', { name: 'Add a logo', exact: true }).click();
@@ -727,7 +727,7 @@ test('member can read Brand Kits and Knowledge but cannot mutate them', async ({
 
   await page.goto('/brands');
   await expect(page.getByRole('heading', { name: 'Brand Studio', exact: true, level: 1 })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Create Brand', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Create brand', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '+ New brand', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Change logo for / })).toHaveCount(0);
   await page.getByRole('button', { name: 'Actions for Brand A', exact: true }).click();
@@ -764,7 +764,7 @@ test('legacy Knowledge remains visible and deletable without exposing brand cont
   );
 
   await page.goto('/brands/knowledge');
-  await expect(page.getByText('Unassigned Knowledge', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Unassigned knowledge', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('legacy-note', { exact: true })).toBeVisible();
   await expect(page.getByText('brand-note', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Delete', exact: true }).click();

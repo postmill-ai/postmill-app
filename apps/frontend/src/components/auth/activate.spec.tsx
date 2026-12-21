@@ -26,7 +26,7 @@ describe('Activate', () => {
     });
     render(<Activate />);
 
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'person@example.test' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Resend Activation Email' }));

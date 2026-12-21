@@ -34,7 +34,7 @@ export const ComposerNoChannelsBanner: React.FC<{ onAdded: () => void }> = ({
         }
         action={
           canCreateChannels ? (
-            <Button onClick={addChannel}>{t('add_channel', 'Add Channel')}</Button>
+            <Button onClick={addChannel}>{t('add_channel', 'Add channel')}</Button>
           ) : undefined
         }
       />

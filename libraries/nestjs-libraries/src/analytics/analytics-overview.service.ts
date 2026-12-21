@@ -58,6 +58,7 @@ import {
 } from './analytics-groups';
 import { clampWindowToCap } from './date-range.validation';
 import { campaignChannelFilter } from './analytics-scope';
+import { postPreviewText } from './post-preview';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -976,7 +977,7 @@ export class AnalyticsOverviewService {
       const metrics = postMetrics[p.id] || {};
       return {
         postId: p.id,
-        content: p.content?.substring(0, 200) || '',
+        content: postPreviewText(p.content),
         integration: {
           id: p.integration.id,
           name: p.integration.name,

@@ -2,6 +2,7 @@
 
 import { FC, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import dayjs from 'dayjs';
+import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
@@ -51,6 +52,11 @@ const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
     </button>
   );
 };
+
+
+// Post content is stored as HTML; the preview shows it as plain text.
+const postText = (content: string) =>
+  stripHtmlValidation('none', content, false, true, false);
 
 export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = [] }) => {
   const t = useT();
@@ -178,7 +184,7 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
                       type="button"
                       onClick={() => router.push(`/posts?post=${post.id}`)}
                       className="flex flex-col items-start gap-[3px] text-[11px] text-newTableText hover:text-textColor transition-colors text-start w-full min-w-0"
-                      title={post.content ?? undefined}
+                      title={post.content ? postText(post.content) : undefined}
                     >
                       <ChannelIdentity
                         variant="compact"
@@ -188,7 +194,7 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
                         size={14}
                         className="w-full text-[10px]"
                       />
-                      <span className="truncate w-full">{post.content || t('untitled', 'Untitled')}</span>
+                      <span className="truncate w-full">{(post.content && postText(post.content)) || t('untitled', 'Untitled')}</span>
                     </button>
                   ))}
                 </div>

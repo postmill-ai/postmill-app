@@ -787,7 +787,7 @@ export const FileManager: FC<{
         const folderName = !multipleFolders
           ? folderId
             ? trail.map((entry) => entry.name).join(' / ') || null
-            : t('all_files', 'All Files')
+            : t('all_files', 'All files')
           : null;
         const destination = multipleFolders
           ? t('files_uploaded_to_multiple_folders', 'Files uploaded to multiple folders')
@@ -867,7 +867,7 @@ export const FileManager: FC<{
         : [];
       const name = destination.folderId
         ? trail.map((folder) => folder.name).join(' / ') || null
-        : t('all_files', 'All Files');
+        : t('all_files', 'All files');
       return { ...destination, name };
     }
   );

@@ -50,9 +50,6 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-sidebar-collapse', () => ({
   useSidebarCollapse: () => ({ collapsed, toggle: vi.fn() }),
 }));
-vi.mock('@postmill-ai/frontend/components/layout/logout.component', () => ({
-  LogoutComponent: () => <button type="button">Logout from Postmill</button>,
-}));
 
 import SettingsLayout from './layout';
 
@@ -139,7 +136,7 @@ describe('SettingsLayout navigation overflow', () => {
     expect(firstLink.className).not.toContain('py-[10px]');
   });
 
-  it('keeps navigation order and Logout outside the scroll viewport', () => {
+  it('keeps navigation order and leaves Log out to the account menu', () => {
     renderLayout();
     const scroll = screen.getByTestId('settings-nav-scroll');
     const links = within(scroll).getAllByRole('link');
@@ -162,8 +159,8 @@ describe('SettingsLayout navigation overflow', () => {
       '/settings/approved-apps',
       '/settings/developers',
     ]);
-    expect(within(scroll).queryByRole('button', { name: 'Logout from Postmill' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Logout from Postmill' })).toBeTruthy();
+    // Log out lives in the account menu; the settings sidebar doesn't repeat it.
+    expect(screen.queryByRole('button', { name: 'Logout from Postmill' })).toBeNull();
 
     links.at(-1)?.focus();
     expect(document.activeElement).toBe(links.at(-1));

@@ -454,7 +454,7 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     ]);
   });
 
-  it('names All Files when the saved row landed at the root', async () => {
+  it('names All files when the saved row landed at the root', async () => {
     const { uppy, rerender } = rendered();
     await act(async () => {});
 
@@ -467,7 +467,7 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
 
     expect(h.toasts).toEqual([
       [
-        'The upload finished after this page closed. Your files were saved to “All Files”.',
+        'The upload finished after this page closed. Your files were saved to “All files”.',
         'success',
         '/files',
         'Open folder',
@@ -835,7 +835,7 @@ describe('useUppyUploader when the open folder changes mid-batch', () => {
     ]);
   });
 
-  it('names All Files when the off-screen rows landed at the root', async () => {
+  it('names All files when the off-screen rows landed at the root', async () => {
     const { uppy, onUploadSuccess, rerender } = rendered();
     await act(async () => {});
 
@@ -853,7 +853,7 @@ describe('useUppyUploader when the open folder changes mid-batch', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toasts).toEqual([
       [
-        'The upload finished after this page closed. Your files were saved to “All Files”.',
+        'The upload finished after this page closed. Your files were saved to “All files”.',
         'success',
         '/files',
         'Open folder',

@@ -3,6 +3,7 @@
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -579,7 +580,9 @@ export const CommentInbox: FC = () => {
                     )}
                   </div>
                   <p className="mt-[2px] text-[13px] text-textColor line-clamp-2">
-                    {group.post.content ||
+                    {/* Post content is stored as HTML; show it as text. */}
+                    {(group.post.content &&
+                      stripHtmlValidation('none', group.post.content, false, true, false)) ||
                       t('comment_inbox.untitled_post', 'Untitled post')}
                   </p>
                 </div>

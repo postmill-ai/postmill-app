@@ -17,7 +17,7 @@ export const FolderBreadcrumb: FC<{
   const trail = ancestorsOf(folders, selectedFolderId);
 
   const crumbs: { id: string | null; label: string }[] = [
-    { id: null, label: t('all_files', 'All Files') },
+    { id: null, label: t('all_files', 'All files') },
     ...trail.map((folder) => ({ id: folder.id, label: folder.name })),
   ];
 

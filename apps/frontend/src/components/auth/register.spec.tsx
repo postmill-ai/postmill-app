@@ -94,7 +94,7 @@ describe('RegisterAfter', () => {
       'post',
     );
 
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'person@example.test' },
     });
     fireEvent.change(screen.getByPlaceholderText('Password'), {
@@ -106,7 +106,7 @@ describe('RegisterAfter', () => {
     fireEvent.change(screen.getByPlaceholderText('Company'), {
       target: { value: 'Local Org' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
 
     await waitFor(() =>
       expect(mocks.fetch).toHaveBeenCalledWith(
@@ -132,7 +132,7 @@ describe('RegisterAfter', () => {
     mocks.fetch.mockRejectedValue(new Error('offline'));
     render(<RegisterAfter token="" provider="LOCAL" />);
 
-    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    fireEvent.change(screen.getByPlaceholderText('Email address'), {
       target: { value: 'person@example.test' },
     });
     fireEvent.change(screen.getByPlaceholderText('Password'), {
@@ -144,11 +144,11 @@ describe('RegisterAfter', () => {
     fireEvent.change(screen.getByPlaceholderText('Company'), {
       target: { value: 'Local Org' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
 
     await screen.findByText(/General error: Error: offline/);
     expect(
-      screen.getByRole('button', { name: 'Create Account' }).getAttribute('aria-busy')
+      screen.getByRole('button', { name: 'Create account' }).getAttribute('aria-busy')
     ).not.toBe('true');
   });
 });

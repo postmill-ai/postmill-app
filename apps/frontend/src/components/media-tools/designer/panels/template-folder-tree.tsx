@@ -341,7 +341,7 @@ export const TemplateFolderTree: FC<{
               },
             },
             {
-              label: t('new_subfolder', 'New Subfolder'),
+              label: t('new_subfolder', 'New subfolder'),
               onClick: () => {
                 setNewFolderParent(menu.target);
                 setNewFolderName('');

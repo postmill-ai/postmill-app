@@ -58,8 +58,16 @@ export const DayView = () => {
       ...createdPosts,
       ...integrations.flatMap((integration) =>
         integration.time.flatMap((slot) => {
-          const date = newDayjs(
+          // A posting slot is a daily time stored as minutes after UTC midnight.
+          // Read its wall time in the calendar zone and put it on the day being
+          // shown: as an instant it could land on the previous day (west of UTC),
+          // which labelled the row "-6:00 AM" and sorted it above earlier rows.
+          const wallTime = newDayjs(
             dayjs.utc(startDate).startOf('day').add(slot.time, 'minute'),
+            timezone
+          ).format('HH:mm');
+          const date = newDayjs(
+            `${currentDay.format('YYYY-MM-DD')} ${wallTime}`,
             timezone
           );
           return {
@@ -115,7 +123,9 @@ export const DayView = () => {
             newDayjs(currentDay.valueOf() + option[0].time * 60_000, timezone);
           return (
             <Fragment key={option[0].time}>
-              <div className="text-center text-[14px] min-h-[21px]">
+              {/* shrink-0: in this scrolling column a row must keep its
+                  content's height; shrinking let post cards cover the label. */}
+              <div className="text-center text-[14px] min-h-[21px] shrink-0">
                 <TimeAxisLabel
                   dates={[currentDay]}
                   minutes={wallMinutesFrom(rowDate, currentDay)}
@@ -124,7 +134,7 @@ export const DayView = () => {
               </div>
               <div
                 key={option[0].time}
-                className="relative min-h-[60px] rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
+                className="relative min-h-[60px] shrink-0 rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
               >
                 {isToday && option[0].time === currentHourStart && (
                   <NowLine now={now} />

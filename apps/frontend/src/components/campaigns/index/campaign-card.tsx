@@ -1,5 +1,6 @@
 'use client';
 
+import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { FC } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
@@ -126,7 +127,10 @@ export const CampaignCard: FC<CampaignCardProps> = ({
         )}
         {engagement?.topPost && (
           <div className="text-[11px] text-newTableText">
-            {t('top_post', 'Top Post')}: {engagement.topPost.title} ({engagement.topPost.integration})
+            {t('top_post', 'Top post')}:{' '}
+            {/* Untitled posts fall back to their content, which is stored as HTML. */}
+            {stripHtmlValidation('none', engagement.topPost.title, false, true, false)}{' '}
+            ({engagement.topPost.integration})
             {engagement.topPost.lastLikes ? ` — ${Math.round(engagement.topPost.lastLikes)} likes` : ''}
           </div>
         )}

@@ -359,8 +359,9 @@ const CreateMenu = () => {
 
   if (!canCreateAny) return null;
 
+  // Phones get Create from the bottom tab bar, so the header doesn't repeat it.
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative mobile:hidden" ref={ref}>
       <button
         type="button"
         ref={triggerRef}

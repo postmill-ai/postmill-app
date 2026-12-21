@@ -429,7 +429,7 @@ describe('EditPostPage', () => {
       expect.objectContaining({ date: undefined, integrations: [] })
     );
     expect(screen.getByText('No channels connected')).toBeTruthy();
-    expect(screen.getByText('Add Channel')).toBeTruthy();
+    expect(screen.getByText('Add channel')).toBeTruthy();
   });
 
   it('renders Post not found for a non-OK group response', async () => {

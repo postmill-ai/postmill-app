@@ -102,7 +102,7 @@ describe('UserAvatarMenu', () => {
     expect(screen.getByRole('menu')).toBeDefined();
     expect(screen.getByText('Profile')).toBeDefined();
     expect(screen.getByText('Settings')).toBeDefined();
-    expect(screen.getByText('Logout')).toBeDefined();
+    expect(screen.getByText('Log out')).toBeDefined();
     expect(
       screen.getByRole('button', { name: 'Help & report a problem' })
     ).toBeDefined();

@@ -204,8 +204,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   );
 
   return (
-    <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-      <div className="flex flex-wrap items-center justify-end gap-[8px]">
+    // Wide screens: actions sit beside the title instead of on a row of their own.
+    <div className="relative flex flex-col lg:flex-row-reverse lg:items-start lg:justify-between gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
+      <div className="flex flex-wrap items-center justify-end gap-[8px] lg:shrink-0">
         {(canUpdate || (shareEnabled && publicUrl)) && (
           <Button
             secondary
@@ -249,7 +250,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
           ]}
         />
       </div>
-      <div className="flex flex-col gap-[12px]">
+      <div className="flex flex-col gap-[12px] min-w-0 lg:flex-1">
         <div className="flex flex-col gap-[8px]">
           <div className="flex items-center gap-[12px]">
             <div
