@@ -138,7 +138,7 @@ export const NoteCard: FC<NoteCardProps> = ({
       )}
     >
       <div className="flex items-start gap-[10px]">
-        <UserAvatar src={note.author?.avatarUrl} name={authorName} size={32} />
+        <UserAvatar src={note.author?.avatarUrl} name={authorName} alt={authorName} size={32} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-[8px] flex-wrap">
             <span className="text-[13px] font-semibold text-textColor">

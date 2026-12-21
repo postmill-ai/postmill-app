@@ -77,6 +77,7 @@ const QueuePreview: FC<{ kind: 'image' | 'video'; url: string }> = ({ kind, url 
     <img
       src={url}
       alt=""
+      role="presentation"
       onError={() => setFailedUrl(url)}
       className="w-full aspect-video object-cover bg-black"
     />

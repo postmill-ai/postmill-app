@@ -290,7 +290,7 @@ describe('visibleSettingsNav', () => {
     const expected: Record<string, string | null> = {
       subscription: 'billing:read',
       team: 'members:read',
-      data: 'organization:manage',
+      organization: 'organization:read',
       broadcast: 'notifications:manage',
       channels: 'channels:manage',
       'template-store': 'media:read',
@@ -300,7 +300,6 @@ describe('visibleSettingsNav', () => {
       content: 'media-config:read',
       vpn: 'settings:read',
       storage: 'storage-config:manage',
-      campaigns: 'posts:read',
       webhooks: 'webhooks:read',
       autopost: 'autopost:read',
       developers: null,

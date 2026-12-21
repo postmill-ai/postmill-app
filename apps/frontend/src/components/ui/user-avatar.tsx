@@ -46,7 +46,9 @@ export const UserAvatar: FC<{
   email?: string | null;
   size?: number;
   className?: string;
-}> = ({ src, name, email, size = 28, className }) => {
+  /** Accessible name; omit when the avatar sits inside an already-labelled control. */
+  alt?: string;
+}> = ({ src, name, email, size = 28, className, alt }) => {
   // Gravatar URLs are stored with d=404, so an email without a Gravatar
   // returns an error instead of an image: fall back to the initials.
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -54,10 +56,10 @@ export const UserAvatar: FC<{
 
   if (src && failedSrc !== src) {
     return (
-      // eslint-disable-next-line @next/next/no-img-element -- arbitrary avatar URLs
+      // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/no-noninteractive-element-interactions -- arbitrary avatar URLs; onError is a load event, not a user interaction
       <img
         src={src}
-        alt=""
+        alt={alt || ''}
         onError={() => setFailedSrc(src)}
         className={clsx('rounded-full object-cover shrink-0', className)}
         style={style}
@@ -67,7 +69,7 @@ export const UserAvatar: FC<{
 
   return (
     <span
-      aria-hidden="true"
+      {...(alt ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true })}
       className={clsx(
         'rounded-full shrink-0 inline-flex items-center justify-center font-[600] text-white select-none',
         className

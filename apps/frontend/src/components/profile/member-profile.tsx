@@ -53,7 +53,7 @@ export const MemberProfile: FC = () => {
     <div className="p-[24px]">
       <div className="max-w-[640px] mx-auto flex flex-col gap-[24px]">
         <div className="flex items-center gap-[16px] p-[24px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-          <UserAvatar src={data.avatarUrl} name={displayName} size={72} />
+          <UserAvatar src={data.avatarUrl} name={displayName} alt={displayName} size={72} />
           <div className="flex flex-col gap-[4px] min-w-0">
             <h1 className="text-[22px] font-semibold text-textColor truncate">{displayName}</h1>
             <div className="flex flex-wrap items-center gap-[8px] mt-[4px]">

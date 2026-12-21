@@ -1826,6 +1826,29 @@ paths:
           description: ""
       tags:
         - Settings
+  /settings/organization:
+    get:
+      operationId: SettingsController_getOrganizationProfile
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Settings
+    put:
+      operationId: SettingsController_updateOrganizationProfile
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationProfileDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Settings
   /settings/shortlink:
     get:
       operationId: SettingsController_getShortlinkPreference
@@ -12544,6 +12567,51 @@ components:
         - email
         - password
         - role
+    OrganizationProfileDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        addressLine1:
+          type: string
+          nullable: true
+          maxLength: 200
+        addressLine2:
+          type: string
+          nullable: true
+          maxLength: 200
+        city:
+          type: string
+          nullable: true
+          maxLength: 100
+        region:
+          type: string
+          nullable: true
+          maxLength: 100
+        postalCode:
+          type: string
+          nullable: true
+          maxLength: 20
+        country:
+          type: string
+          nullable: true
+          maxLength: 100
+        phone:
+          type: string
+          nullable: true
+          maxLength: 40
+        primaryContactName:
+          type: string
+          nullable: true
+          maxLength: 120
+        primaryContactEmail:
+          type: string
+          nullable: true
+          maxLength: 254
+          format: email
+      required:
+        - name
     ShortlinkPreferenceDto:
       type: object
       properties:
