@@ -49,10 +49,18 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/media.service', () => ({
       image: 'https://cdn/image.png',
       storedFile: { id: 'file-1', path: 'https://cdn/image.png', name: 'image.png' },
     });
-    getStoredLibraryFile = vi.fn().mockResolvedValue({
-      id: 'file-1',
-      path: 'https://cdn/image.png',
-      name: 'image.png',
+    assertHostedStorageHeadroom = vi.fn().mockResolvedValue(undefined);
+    upscaleImageResult = vi.fn().mockResolvedValue({
+      url: 'https://cdn/upscaled.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/upscaled.png', name: 'upscaled.png' },
+    });
+    removeBackgroundResult = vi.fn().mockResolvedValue({
+      url: 'https://cdn/nobg.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/nobg.png', name: 'nobg.png' },
+    });
+    inpaintImageResult = vi.fn().mockResolvedValue({
+      url: 'https://cdn/inpainted.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/inpainted.png', name: 'inpainted.png' },
     });
     // Video is async: the service returns a media-job id, not a playable URL.
     generateVideo = vi.fn().mockResolvedValue('job-video-123');
@@ -299,6 +307,7 @@ describe('AiUserController', () => {
         userId: 'user-1',
         storeArtifact: true,
       });
+      expect(mediaService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('video → generateVideo returns jobId', async () => {
@@ -319,11 +328,12 @@ describe('AiUserController', () => {
         imageUrl: 'https://cdn/in.png',
       });
       expect(result).toEqual({ url: 'https://cdn/upscaled.png', fileId: 'file-1' });
-      expect(mediaService.upscaleImage).toHaveBeenCalledWith('https://cdn/in.png', {
+      expect(mediaService.upscaleImageResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
         storeArtifact: true,
       });
+      expect(mediaService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('bg-remove → removeBackground returns url', async () => {
@@ -332,11 +342,12 @@ describe('AiUserController', () => {
         imageUrl: 'https://cdn/in.png',
       });
       expect(result).toEqual({ url: 'https://cdn/nobg.png', fileId: 'file-1' });
-      expect(mediaService.removeBackground).toHaveBeenCalledWith('https://cdn/in.png', {
+      expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
         storeArtifact: true,
       });
+      expect(mediaService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('inpaint → inpaintImage returns url', async () => {
@@ -347,12 +358,13 @@ describe('AiUserController', () => {
         prompt: 'add a hat',
       });
       expect(result).toEqual({ url: 'https://cdn/inpainted.png', fileId: 'file-1' });
-      expect(mediaService.inpaintImage).toHaveBeenCalledWith(
+      expect(mediaService.inpaintImageResult).toHaveBeenCalledWith(
         'https://cdn/in.png',
         'https://cdn/mask.png',
         'add a hat',
         { orgId: 'org-1', userId: 'user-1', storeArtifact: true },
       );
+      expect(mediaService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
 
     it('tts → textToSpeech returns base64 audio', async () => {

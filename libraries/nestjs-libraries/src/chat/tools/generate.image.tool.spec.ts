@@ -172,6 +172,27 @@ describe('GenerateImageTool', () => {
     );
   });
 
+  it('returns the centralized stored file when its saved notice fails', async () => {
+    const storedFile = {
+      id: 'stored-file',
+      name: 'ai-image-1.png',
+      path: 'http://localhost/uploads/stored.png',
+    };
+    aiDefaults.textToImageResult.mockResolvedValue({
+      multi: false,
+      image: storedFile.path,
+      images: [storedFile.path],
+      storedFile,
+    });
+    notificationService.notifyGeneratedImageSaved.mockRejectedValue(
+      new Error('notifications down'),
+    );
+
+    await expect(run()).resolves.toEqual({ id: storedFile.id, path: storedFile.path });
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+  });
+
   it('decodes and saves an inline data:image/png;base64 result without calling safeFetch', async () => {
     const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
     const artifact = `data:image/png;base64,${bytes.toString('base64')}`;

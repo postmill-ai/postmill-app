@@ -137,6 +137,11 @@ export interface ImageGenerationResult extends MediaGenerationResult {
   storedFiles?: StoredImageFile[];
 }
 
+export interface ImageEditResult {
+  url: string;
+  storedFile?: StoredImageFile;
+}
+
 export interface ImageGenerationOptions {
   size?: string;
   aspect?: 'square' | 'wide' | 'tall';
@@ -145,7 +150,7 @@ export interface ImageGenerationOptions {
   isVertical?: boolean;
   sourceUrl?: string;
   signal?: AbortSignal;
-  /** Also expose the job's durable artifact as a visible library File. */
+  /** Create a visible library File for the primary result. */
   storeArtifact?: boolean;
 }
 
@@ -849,11 +854,11 @@ export class AiMediaService {
     }
   }
 
-  async getStoredLibraryFile(url: string, orgId: string): Promise<StoredImageFile | null> {
-    const file = await this._fileService?.getFileByPath(orgId, url).catch(() => null);
-    const metadata = file?.metadata as { internal?: string } | null | undefined;
-    if (!file || metadata?.internal) return null;
-    return { id: file.id, path: file.path, name: file.name };
+  async assertHostedStorageHeadroom(orgId: string): Promise<void> {
+    if (!this._storageService) {
+      throw new Error('Storage service is not available');
+    }
+    await this._storageService.assertHostedStorageHeadroom(orgId, null);
   }
 
   async urlToBase64Image(url: string, orgId?: string): Promise<string> {
@@ -957,15 +962,19 @@ export class AiMediaService {
   ): Promise<Array<StoredImageFile | null>> {
     if (!this._storageService || !this._fileService) return artifacts.map(() => null);
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
-    const sources = await Promise.all(artifacts.map(async (artifact) => {
-      if (!artifact.url) return null;
+    const sources: Array<Awaited<ReturnType<typeof readValidatedImageSource>> | null> = [];
+    for (const artifact of artifacts) {
+      if (!artifact.url) {
+        sources.push(null);
+        continue;
+      }
       try {
-        return await readValidatedImageSource(artifact.url, options.maxBytes);
+        sources.push(await readValidatedImageSource(artifact.url, options.maxBytes));
       } catch (err) {
         this._logger.warn(`Generated artifact validation failed: ${redactErrorForTelemetry(err, 500)}`);
-        return null;
+        sources.push(null);
       }
-    }));
+    }
     const totalBytes = sources.reduce((total, source) => total + (source?.bytes.length || 0), 0);
     if (totalBytes > 0) {
       try {
@@ -1490,12 +1499,10 @@ export class AiMediaService {
     artifactUrls: Array<string | undefined>;
     internal?: 'design-asset';
     storeArtifact?: boolean;
-    persistJobArtifact?: boolean;
   }): Promise<Array<{ artifactUrl?: string; storedFile?: StoredImageFile }>> {
     if (
-      params.persistJobArtifact === false ||
+      params.storeArtifact !== true ||
       !params.orgId ||
-      (!params.jobId && params.storeArtifact !== true) ||
       !this._storageService ||
       !this._fileService ||
       !SYNCHRONOUS_IMAGE_OPERATIONS.has(params.operation)
@@ -1504,28 +1511,26 @@ export class AiMediaService {
     }
 
     try {
-      const storedFiles = await this._saveImageBatchToFiles(
+      // Callers that return a single storedFile only need the primary visible
+      // File. Extra provider artifacts stay on the job without creating
+      // unreported library entries.
+      const [storedFile] = await this._saveImageBatchToFiles(
         params.orgId,
-        params.artifactUrls.map((url, index) => ({
+        params.artifactUrls.slice(0, 1).map((url) => ({
           url,
-          namePrefix: `ai-${params.operation}${index > 0 ? `-${index + 1}` : ''}`,
+          namePrefix: `ai-${params.operation}`,
         })),
         {
           source: 'ai-media',
           maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
-          ...(params.storeArtifact === true
-            ? params.internal ? { internal: params.internal } : {}
-            : { internal: 'design-asset' as const }),
+          ...(params.internal ? { internal: params.internal } : {}),
           ...(params.jobId ? { jobId: params.jobId } : {}),
         },
       );
-      return params.artifactUrls.map((artifactUrl, index) => {
-        const storedFile = storedFiles[index];
-        return {
-          artifactUrl: storedFile?.path || artifactUrl,
-          ...(params.storeArtifact === true && storedFile ? { storedFile } : {}),
-        };
-      });
+      return params.artifactUrls.map((artifactUrl, index) => ({
+        artifactUrl: index === 0 ? storedFile?.path || artifactUrl : artifactUrl,
+        ...(index === 0 && storedFile ? { storedFile } : {}),
+      }));
     } catch (err) {
       this._logger.warn(
         `Synchronous ${params.operation} artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
@@ -1546,10 +1551,8 @@ export class AiMediaService {
     artifactUrl?: string;
     artifactUrls?: string[];
     internal?: 'design-asset';
-    /** Visible library copy; the queue artifact is retained independently. */
+    /** Create a visible library File for the primary result. */
     storeArtifact?: boolean;
-    /** Skip only short-lived internal intermediates that are not queue deliverables. */
-    persistJobArtifact?: boolean;
     status?: string;
     error?: string;
     reservationId?: string;
@@ -1744,6 +1747,7 @@ export class AiMediaService {
   };
 
   private async _facadeImageArtifact(image: string): Promise<string> {
+    if (!image?.trim()) throw new Error('Image provider returned an empty image');
     if (/^(?:data:|https?:\/\/|\/uploads\/)/i.test(image)) return image;
     const detected = await fromBuffer(Buffer.from(image, 'base64')).catch(() => undefined);
     const mime = detected?.mime === 'image/jpeg' || detected?.mime === 'image/webp'
@@ -2513,6 +2517,13 @@ export class AiMediaService {
     imageUrl: string,
     options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean },
   ): Promise<string> {
+    return (await this.upscaleImageResult(imageUrl, options)).url;
+  }
+
+  async upscaleImageResult(
+    imageUrl: string,
+    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean },
+  ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2523,7 +2534,7 @@ export class AiMediaService {
       );
       if (!resolvedUrl) {
         this._logger.warn('Upscale image URL unreadable — returning original');
-        return imageUrl;
+        return { url: imageUrl };
       }
       const candidates = await this._resolveForOperation(options?.orgId, 'upscale');
 
@@ -2555,7 +2566,10 @@ export class AiMediaService {
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
-          return persisted.artifactUrl || result;
+          return {
+            url: persisted.artifactUrl || result,
+            ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+          };
         } catch (err) {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
@@ -2568,7 +2582,7 @@ export class AiMediaService {
       }
 
       this._logger.warn('Upscale not available — returning original');
-      return imageUrl;
+      return { url: imageUrl };
     } finally {
       await this._cleanupTransientInputs(transientInputs);
     }
@@ -2578,6 +2592,13 @@ export class AiMediaService {
     imageUrl: string,
     options?: { orgId?: string; userId?: string; storeArtifact?: boolean },
   ): Promise<string> {
+    return (await this.removeBackgroundResult(imageUrl, options)).url;
+  }
+
+  async removeBackgroundResult(
+    imageUrl: string,
+    options?: { orgId?: string; userId?: string; storeArtifact?: boolean },
+  ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2623,7 +2644,10 @@ export class AiMediaService {
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
-          return persisted.artifactUrl || result;
+          return {
+            url: persisted.artifactUrl || result,
+            ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+          };
         } catch (err) {
           lastError = err;
           this._logger.warn(
@@ -2657,9 +2681,24 @@ export class AiMediaService {
       modelByProvider?: Record<string, string>;
       internal?: 'design-asset';
       storeArtifact?: boolean;
-      persistJobArtifact?: boolean;
     },
   ): Promise<string> {
+    return (await this.inpaintImageResult(imageUrl, maskUrl, prompt, options)).url;
+  }
+
+  async inpaintImageResult(
+    imageUrl: string,
+    maskUrl: string,
+    prompt: string,
+    options?: {
+      orgId?: string;
+      userId?: string;
+      input?: MediaGenerateOptions['input'];
+      modelByProvider?: Record<string, string>;
+      internal?: 'design-asset';
+      storeArtifact?: boolean;
+    },
+  ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2709,11 +2748,13 @@ export class AiMediaService {
             artifactUrl: result,
             internal: options?.internal,
             storeArtifact: options?.storeArtifact,
-            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
-          return persisted.artifactUrl || result;
+          return {
+            url: persisted.artifactUrl || result,
+            ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+          };
         } catch (err) {
           lastError = err;
           this._logger.warn(
@@ -2831,7 +2872,7 @@ export class AiMediaService {
         {
           ...options,
           internal: 'design-asset',
-          persistJobArtifact: false,
+          storeArtifact: false,
           modelByProvider: { replicate: 'bria/eraser' },
           input: {
             negative_prompt: 'foreground subject, person, people, human, animal, pet, product, furniture, chair, sofa, foreground object, silhouette, cutout, duplicated foreground, new scene',

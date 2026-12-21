@@ -456,13 +456,13 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: RemoveBackgroundDto
   ) {
-    const url = await this._aiMediaService.removeBackground(body.imageUrl, {
+    if (body.storeArtifact !== false) {
+      await this._storageService.assertHostedStorageHeadroom(org.id, null);
+    }
+    const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(body.imageUrl, {
       orgId: org.id,
       storeArtifact: body.storeArtifact !== false,
     });
-    const storedFile = body.storeArtifact === false
-      ? null
-      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
@@ -473,15 +473,15 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: InpaintImageDto
   ) {
-    const url = await this._aiMediaService.inpaintImage(
+    if (body.storeArtifact !== false) {
+      await this._storageService.assertHostedStorageHeadroom(org.id, null);
+    }
+    const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
       body.imageUrl,
       body.maskUrl,
       body.prompt,
       { orgId: org.id, storeArtifact: body.storeArtifact !== false }
     );
-    const storedFile = body.storeArtifact === false
-      ? null
-      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
@@ -564,25 +564,29 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: UpscaleImageDto
   ) {
-    const url = await this._aiMediaService.upscaleImage(body.imageUrl, {
+    if (body.storeArtifact !== false) {
+      await this._storageService.assertHostedStorageHeadroom(org.id, null);
+    }
+    const { url, storedFile } = await this._aiMediaService.upscaleImageResult(body.imageUrl, {
       orgId: org.id,
       scale: body.scale,
       storeArtifact: body.storeArtifact !== false,
     });
-    const storedFile = body.storeArtifact === false
-      ? null
-      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
   @Post('/image-to-image')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   async imageToImage(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
+    await this._storageService.assertHostedStorageHeadroom(org.id, null);
     try {
       const generated = await this._aiDefaults.imageToImageResult(org.id, body.prompt, body.imageUrl, {
         userId: user.id,

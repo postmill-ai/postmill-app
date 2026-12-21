@@ -390,6 +390,7 @@ export class AiUserController {
     try {
       switch (body.operation) {
         case 'image': {
+          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
           const generated = await this._aiMediaService.generateImageResult(
             body.prompt || '',
             { size: body.size, orgId, userId, storeArtifact: true },
@@ -423,29 +424,29 @@ export class AiUserController {
           return { jobId };
         }
         case 'upscale': {
-          const url = await this._aiMediaService.upscaleImage(
+          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.upscaleImageResult(
             body.imageUrl || '',
             { orgId, userId, storeArtifact: true },
           );
-          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'bg-remove': {
-          const url = await this._aiMediaService.removeBackground(
+          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(
             body.imageUrl || '',
             { orgId, userId, storeArtifact: true },
           );
-          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'inpaint': {
-          const url = await this._aiMediaService.inpaintImage(
+          await this._aiMediaService.assertHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
             { orgId, userId, storeArtifact: true },
           );
-          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'tts': {

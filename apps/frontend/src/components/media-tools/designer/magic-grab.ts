@@ -145,7 +145,7 @@ export const prepareClipMagicGrab = async ({
   store: Store;
   target: ClipMediaTarget;
 }): Promise<ClipMagicGrabCandidate | null> => {
-  const candidate = await removeClipImageBackground({ fetch, store, target });
+  const candidate = await removeClipImageBackground({ fetch, store, target, storeArtifact: false });
   if (!candidate) return null;
   return completeMagicGrab(fetch, candidate);
 };

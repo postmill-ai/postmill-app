@@ -1922,31 +1922,37 @@ describe('AiMediaService', () => {
       );
     });
 
-    it('stores a hidden queue artifact without creating a visible library file by default', async () => {
+    it('rejects an empty facade image instead of storing zero bytes', async () => {
+      mockImageModelGenerateWithMetadata.mockResolvedValue({
+        image: '',
+        providerId: 'openai',
+        modelId: 'gpt-image-1',
+      });
+      const service = bareService();
+      const save = mockArtifactStorage(service);
+
+      await expect(service.generateImageResult('a cat', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      })).rejects.toThrow('Image provider returned an empty image');
+      expect(save).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('does not create a hidden queue or library copy by default', async () => {
       const adapter = makeAdapter('replicate', { image: true });
       const { service } = setup([adapter]);
       const save = mockArtifactStorage(service);
 
       const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
 
-      expect(save).toHaveBeenCalledWith(
-        'org-1',
-        [{ url: 'https://provider.example.com/replicate.png', namePrefix: 'ai-image' }],
-        {
-          source: 'ai-media',
-          maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
-          internal: 'design-asset',
-          jobId: 'job-1',
-        },
-      );
-      expect(result.image).toBe(stored.path);
+      expect(save).not.toHaveBeenCalled();
+      expect(result.image).toBe('https://provider.example.com/replicate.png');
       expect(result.storedFile).toBeUndefined();
-      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
-        artifactUrl: stored.path,
-      });
+      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
     });
 
-    it('keeps the provider primary and reports every stored image on the job', async () => {
+    it('keeps the provider primary and stores only that image visibly', async () => {
       const adapter = makeAdapter('replicate', { image: true }, {
         generateImage: vi.fn().mockResolvedValue({
           multi: true,
@@ -1958,68 +1964,64 @@ describe('AiMediaService', () => {
         }),
       });
       const { service } = setup([adapter]);
-      const storedBatch = [
-        { id: 'primary-id', path: '/uploads/org-1/primary.png', name: 'primary.png' },
-        { id: 'second-id', path: '/uploads/org-1/second.png', name: 'second.png' },
-      ];
-      const save = mockArtifactStorage(service).mockResolvedValue(storedBatch);
+      const storedPrimary = { id: 'primary-id', path: '/uploads/org-1/primary.png', name: 'primary.png' };
+      const save = mockArtifactStorage(service).mockResolvedValue([storedPrimary]);
 
       const result = await service.generateImageResult('two cats', { orgId: 'org-1', storeArtifact: true });
 
       expect(save).toHaveBeenCalledWith(
         'org-1',
-        [
-          { url: 'https://replicate.delivery/not-in-the-image-list.png', namePrefix: 'ai-image' },
-          { url: 'https://replicate.delivery/second.png', namePrefix: 'ai-image-2' },
-        ],
+        [{ url: 'https://replicate.delivery/not-in-the-image-list.png', namePrefix: 'ai-image' }],
         { source: 'ai-media', maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES, jobId: 'job-1' },
       );
-      expect(result.image).toBe('/uploads/org-1/primary.png');
+      expect(result.image).toBe(storedPrimary.path);
       expect(result.images).toEqual([
-        '/uploads/org-1/primary.png',
-        '/uploads/org-1/second.png',
+        storedPrimary.path,
+        'https://replicate.delivery/second.png',
       ]);
-      expect(result.storedFiles).toEqual(storedBatch);
+      expect(result.storedFiles).toEqual([storedPrimary]);
       expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
-        artifactUrl: '/uploads/org-1/primary.png',
+        artifactUrl: storedPrimary.path,
         extraArtifactsJson: JSON.stringify({
-          urls: ['/uploads/org-1/second.png'],
+          urls: ['https://replicate.delivery/second.png'],
           total: 1,
         }),
       });
     });
 
-    it('admits the whole multi-image batch before writing any object', async () => {
+    it('admits combined batch bytes and writes each image sequentially', async () => {
+      const service = bareService();
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-      const first = `data:image/png;base64,${png.toString('base64')}`;
-      const adapter = makeAdapter('replicate', { image: true }, {
-        generateImage: vi.fn().mockResolvedValue({
-          multi: true,
-          image: first,
-          images: [first, first],
-        }),
-      });
-      const { service } = setup([adapter]);
+      const url = `data:image/png;base64,${png.toString('base64')}`;
       const assertWithinQuota = vi.fn().mockResolvedValue(undefined);
       const writeBuffer = vi.fn().mockResolvedValue('/uploads/org-1/object.png');
       (service as any)._storageService = {
         getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
         assertWithinQuota,
       };
-      const saveFile = vi.fn().mockImplementation(async (_orgId, name) => ({
-        id: `${name}-id`,
-        path: `/uploads/org-1/${name}`,
-        name,
-      }));
+      let releaseFirst!: () => void;
+      const firstSave = new Promise<void>((resolve) => { releaseFirst = resolve; });
+      const saveFile = vi.fn()
+        .mockImplementationOnce(async (_orgId, name) => {
+          await firstSave;
+          return { id: 'first-id', path: `/uploads/org-1/${name}`, name };
+        })
+        .mockImplementationOnce(async (_orgId, name) => ({
+          id: 'second-id', path: `/uploads/org-1/${name}`, name,
+        }));
       (service as any)._fileService = {
         saveFile,
         findBySaveAttemptKey: vi.fn().mockResolvedValue(null),
       };
 
-      const result = await service.generateImageResult('two cats', {
-        orgId: 'org-1',
-        storeArtifact: true,
-      });
+      const pending = (service as any)._saveImageBatchToFiles('org-1', [
+        { url, namePrefix: 'ai-image' },
+        { url, namePrefix: 'ai-image-2' },
+      ], { maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES });
+      await vi.waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+      expect(writeBuffer).toHaveBeenCalledTimes(1);
+      releaseFirst();
+      const result = await pending;
 
       expect(assertWithinQuota).toHaveBeenCalledWith('org-1', png.length * 2);
       expect(assertWithinQuota.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2027,9 +2029,7 @@ describe('AiMediaService', () => {
       );
       expect(writeBuffer).toHaveBeenCalledTimes(2);
       expect(saveFile).toHaveBeenCalledTimes(2);
-      expect(result.storedFiles).toHaveLength(2);
-      expect(result.storedFiles?.[0].path).toContain('ai-image-');
-      expect(result.storedFiles?.[1].path).toContain('ai-image-2-');
+      expect(result.map((file) => file?.id)).toEqual(['first-id', 'second-id']);
     });
 
     it('signs provenance from the provider artifact before replacing it with a storage path', async () => {
@@ -2127,14 +2127,14 @@ describe('AiMediaService', () => {
         capabilities: { upscale: true },
         method: 'upscaleImage',
         run: (service: AiMediaService) =>
-          service.upscaleImage('https://x/source.png', { orgId: 'org-1' }),
+          service.upscaleImage('https://x/source.png', { orgId: 'org-1', storeArtifact: true }),
       },
       {
         operation: 'bg-remove',
         capabilities: { bgRemove: true },
         method: 'removeBackground',
         run: (service: AiMediaService) =>
-          service.removeBackground('https://x/source.png', { orgId: 'org-1' }),
+          service.removeBackground('https://x/source.png', { orgId: 'org-1', storeArtifact: true }),
       },
       {
         operation: 'inpaint',
@@ -2143,6 +2143,7 @@ describe('AiMediaService', () => {
         run: (service: AiMediaService) =>
           service.inpaintImage('https://x/source.png', 'https://x/mask.png', 'fill sky', {
             orgId: 'org-1',
+            storeArtifact: true,
           }),
       },
       {
@@ -2152,6 +2153,7 @@ describe('AiMediaService', () => {
         run: (service: AiMediaService) =>
           service.outpaintImage('https://x/source.png', 'left', 'more ocean', {
             orgId: 'org-1',
+            storeArtifact: true,
           }),
       },
     ] as const;
@@ -2175,7 +2177,6 @@ describe('AiMediaService', () => {
         {
           source: 'ai-media',
           maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
-          internal: 'design-asset',
           jobId: 'job-1',
         },
       );
@@ -2193,7 +2194,7 @@ describe('AiMediaService', () => {
       });
     });
 
-    it('keeps caller-owned outpaint artifacts hidden from the library', async () => {
+    it('does not store caller-owned outpaint artifacts', async () => {
       const adapter = makeAdapter('replicate', { outpaint: true, inpaint: true }, {
         outpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/element.png'),
         inpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/page.png'),
@@ -2204,22 +2205,12 @@ describe('AiMediaService', () => {
       await expect(service.outpaintImage('https://x/source.png', 'left', 'more ocean', {
         orgId: 'org-1',
         storeArtifact: false,
-      })).resolves.toBe(stored.path);
+      })).resolves.toBe('https://replicate.delivery/element.png');
       await expect(service.outpaintPage('https://x/page.png', 'https://x/mask.png', undefined, {
         orgId: 'org-1',
-      })).resolves.toBe(stored.path);
+      })).resolves.toBe('https://replicate.delivery/page.png');
 
-      expect(save).toHaveBeenCalledTimes(2);
-      expect(save).toHaveBeenCalledWith(
-        'org-1',
-        [{ url: 'https://replicate.delivery/element.png', namePrefix: 'ai-outpaint' }],
-        expect.objectContaining({ internal: 'design-asset', jobId: 'job-1' }),
-      );
-      expect(save).toHaveBeenCalledWith(
-        'org-1',
-        [{ url: 'https://replicate.delivery/page.png', namePrefix: 'ai-inpaint' }],
-        expect.objectContaining({ internal: 'design-asset', jobId: 'job-1' }),
-      );
+      expect(save).not.toHaveBeenCalled();
       expect(mockCreateMediaJob).toHaveBeenCalledTimes(2);
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ artifactUrl: 'https://replicate.delivery/element.png' }),
@@ -2239,6 +2230,7 @@ describe('AiMediaService', () => {
       await service.inpaintImage('https://x/source.png', 'https://x/mask.png', 'fill sky', {
         orgId: 'org-1',
         internal: 'design-asset',
+        storeArtifact: true,
       });
 
       expect(save).toHaveBeenCalledWith(
@@ -2264,7 +2256,7 @@ describe('AiMediaService', () => {
         'https://x/source.png',
         'https://x/mask.png',
         'fill sky',
-        { orgId: 'org-1', internal: 'design-asset', persistJobArtifact: false },
+        { orgId: 'org-1', internal: 'design-asset', storeArtifact: false },
       )).resolves.toBe('https://replicate.delivery/inpaint.png');
 
       expect(save).not.toHaveBeenCalled();
@@ -2284,7 +2276,7 @@ describe('AiMediaService', () => {
       mockArtifactStorage(service).mockRejectedValue(storageError);
 
       await expect(
-        service.removeBackground('https://x/source.png', { orgId: 'org-1' }),
+        service.removeBackground('https://x/source.png', { orgId: 'org-1', storeArtifact: true }),
       ).resolves.toBe('https://replicate.delivery/first.png');
 
       expect(firstEdit).toHaveBeenCalledOnce();
@@ -2307,6 +2299,10 @@ describe('AiMediaService', () => {
       const url = 'https://cdn.example.com/low-res.png';
       expect(await service.upscaleImage(url)).toBe(url);
       expect(await service.upscaleImage(url, { orgId: 'org-1' })).toBe(url);
+      await expect(service.upscaleImageResult(url, {
+        orgId: 'org-1',
+        storeArtifact: true,
+      })).resolves.toEqual({ url });
     });
 
     it('uses an upscale-capable adapter', async () => {
@@ -3344,7 +3340,7 @@ describe('AiMediaService', () => {
         {
           orgId: 'org-1',
           internal: 'design-asset',
-          persistJobArtifact: false,
+          storeArtifact: false,
           modelByProvider: { replicate: 'bria/eraser' },
           input: { negative_prompt: expect.stringContaining('chair') },
         },

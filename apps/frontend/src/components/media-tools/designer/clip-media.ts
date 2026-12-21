@@ -143,11 +143,13 @@ export const removeClipImageBackground = async ({
   fetch,
   store,
   target,
+  storeArtifact,
   probe = probeImageNaturalSize,
 }: {
   fetch: Fetch;
   store: Store;
   target: ClipMediaTarget;
+  storeArtifact?: boolean;
   probe?: (src: string) => Promise<{ width: number; height: number } | null>;
 }): Promise<ClipBackgroundRemovalCandidate | null> => {
   const before = clipAt(store, target);
@@ -156,7 +158,10 @@ export const removeClipImageBackground = async ({
   const response = await fetch('/media/remove-background', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageUrl: before.src }),
+    body: JSON.stringify({
+      imageUrl: before.src,
+      ...(storeArtifact === false ? { storeArtifact: false } : {}),
+    }),
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, 'Background removal failed'));

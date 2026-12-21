@@ -70,10 +70,17 @@ function build(
     upscaleImage: vi.fn().mockResolvedValue('https://cdn/upscaled.png'),
     removeBackground: vi.fn().mockResolvedValue('https://cdn/nobg.png'),
     inpaintImage: vi.fn().mockResolvedValue('https://cdn/inpainted.png'),
-    getStoredLibraryFile: vi.fn().mockResolvedValue({
-      id: 'file-1',
-      path: 'https://cdn/out.png',
-      name: 'out.png',
+    upscaleImageResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/upscaled.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/upscaled.png', name: 'upscaled.png' },
+    }),
+    removeBackgroundResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/nobg.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/nobg.png', name: 'nobg.png' },
+    }),
+    inpaintImageResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/inpainted.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/inpainted.png', name: 'inpainted.png' },
     }),
     saveUrlToFile: vi.fn().mockResolvedValue({
       id: 'file-1',
@@ -126,17 +133,18 @@ afterEach(() => {
 describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
     it('image-to-image stores and returns the visible artifact id', async () => {
-      const { controller, aiDefaults } = build();
+      const { controller, aiDefaults, storageService } = build();
       const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
       expect(aiDefaults.imageToImageResult).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', {
         userId: 'user-1',
         storeArtifact: true,
       });
       expect(res).toEqual({ url: 'https://cdn/out.png', fileId: 'file-1' });
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
     });
 
     it('returns visible file ids for direct image edits', async () => {
-      const { controller, aiMediaService } = build();
+      const { controller, aiMediaService, storageService } = build();
 
       await expect(controller.upscale(org, { imageUrl: '/source.png', scale: 4 } as any))
         .resolves.toEqual({ url: 'https://cdn/upscaled.png', fileId: 'file-1' });
@@ -148,34 +156,60 @@ describe('MediaController — Designer AI-media routes', () => {
         prompt: 'fill sky',
       } as any)).resolves.toEqual({ url: 'https://cdn/inpainted.png', fileId: 'file-1' });
 
-      expect(aiMediaService.upscaleImage).toHaveBeenCalledWith('/source.png', {
+      expect(aiMediaService.upscaleImageResult).toHaveBeenCalledWith('/source.png', {
         orgId: 'org-1',
         scale: 4,
         storeArtifact: true,
       });
-      expect(aiMediaService.removeBackground).toHaveBeenCalledWith('/source.png', {
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
         orgId: 'org-1',
         storeArtifact: true,
       });
-      expect(aiMediaService.inpaintImage).toHaveBeenCalledWith('/source.png', '/mask.png', 'fill sky', {
+      expect(aiMediaService.inpaintImageResult).toHaveBeenCalledWith('/source.png', '/mask.png', 'fill sky', {
         orgId: 'org-1',
         storeArtifact: true,
       });
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledTimes(3);
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
     });
 
     it('keeps intermediate edit results out of the library', async () => {
-      const { controller, aiMediaService } = build();
+      const { controller, aiMediaService, storageService } = build({}, {
+        removeBackgroundResult: vi.fn().mockResolvedValue({ url: 'https://cdn/nobg.png' }),
+      } as any);
       const res = await controller.removeBackground(org, {
         imageUrl: '/source.png',
         storeArtifact: false,
       } as any);
 
       expect(res).toEqual({ url: 'https://cdn/nobg.png' });
-      expect(aiMediaService.removeBackground).toHaveBeenCalledWith('/source.png', {
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
         orgId: 'org-1',
         storeArtifact: false,
       });
-      expect(aiMediaService.getStoredLibraryFile).not.toHaveBeenCalled();
+      expect(storageService.assertHostedStorageHeadroom).not.toHaveBeenCalled();
+    });
+
+    it('refuses visible edits before billing when hosted storage is full', async () => {
+      const { controller, aiMediaService, storageService } = build();
+      storageService.assertHostedStorageHeadroom.mockRejectedValue(
+        new HttpException('Hosted storage limit reached', HttpStatus.PAYMENT_REQUIRED),
+      );
+
+      await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
+        .rejects.toMatchObject({ status: HttpStatus.PAYMENT_REQUIRED });
+      expect(aiMediaService.removeBackgroundResult).not.toHaveBeenCalled();
+    });
+
+    it('does not report the source file when upscale falls back to its input', async () => {
+      const { controller } = build({}, {
+        upscaleImageResult: vi.fn().mockResolvedValue({ url: '/source.png' }),
+      } as any);
+
+      await expect(controller.upscale(org, {
+        imageUrl: '/source.png',
+        storeArtifact: true,
+      } as any)).resolves.toEqual({ url: '/source.png' });
     });
 
     it('upscale-video delegates (org, videoUrl) and returns { id, status:pending }', async () => {
