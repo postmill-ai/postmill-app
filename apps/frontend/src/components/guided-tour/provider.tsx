@@ -99,10 +99,21 @@ export const GuidedTourProvider: FC<{ children: ReactNode }> = ({ children }) =>
   useEffect(() => {
     if (previousPath.current === pathname) return;
     previousPath.current = pathname;
+    // Drop only a tour that belongs to another page. This runs a frame after
+    // the navigation, so the new page's tour may already have started; an
+    // unconditional reset wiped it before it was seen, and nothing restarted
+    // it until the next navigation.
     const frame = requestAnimationFrame(() => {
-      if (active?.replay) active.registration.onReplayClose?.();
-      setActive(null);
-      setPendingReplay(null);
+      const stale = (path: string) => path !== pathname;
+      if (active?.replay && stale(active.registration.definition.path)) {
+        active.registration.onReplayClose?.();
+      }
+      setActive((current) =>
+        current && stale(current.registration.definition.path) ? null : current
+      );
+      setPendingReplay((current) =>
+        current && stale(current.definition.path) ? null : current
+      );
     });
     return () => cancelAnimationFrame(frame);
   }, [active, pathname]);
