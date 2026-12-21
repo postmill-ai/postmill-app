@@ -390,11 +390,14 @@ export class AiUserController {
     try {
       switch (body.operation) {
         case 'image': {
-          const url = await this._aiMediaService.generateImage(
+          const generated = await this._aiMediaService.generateImageResult(
             body.prompt || '',
-            { size: body.size, orgId, userId, storeArtifact: false },
+            { size: body.size, orgId, userId, storeArtifact: true },
           );
-          return { url };
+          return {
+            url: generated.image || '',
+            ...(generated.storedFile ? { fileId: generated.storedFile.id } : {}),
+          };
         }
         case 'video': {
           // Async like audio/avatar: generateVideo returns a job id, not a URL —
@@ -422,25 +425,28 @@ export class AiUserController {
         case 'upscale': {
           const url = await this._aiMediaService.upscaleImage(
             body.imageUrl || '',
-            { orgId, storeArtifact: false },
+            { orgId, userId, storeArtifact: true },
           );
-          return { url };
+          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'bg-remove': {
           const url = await this._aiMediaService.removeBackground(
             body.imageUrl || '',
-            { orgId, storeArtifact: false },
+            { orgId, userId, storeArtifact: true },
           );
-          return { url };
+          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'inpaint': {
           const url = await this._aiMediaService.inpaintImage(
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
-            { orgId, storeArtifact: false },
+            { orgId, userId, storeArtifact: true },
           );
-          return { url };
+          const storedFile = await this._aiMediaService.getStoredLibraryFile(url, orgId);
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'tts': {
           const buffer = await this._aiMediaService.textToSpeech(

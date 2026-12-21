@@ -123,8 +123,18 @@ export interface StoredImageFile {
   name: string;
 }
 
+interface SaveUrlToFileOptions {
+  internal?: 'design-asset';
+  source?: string;
+  jobId?: string;
+  maxBytes?: number;
+  /** Run the paid storage write + File insert under the caller's fence/lease. */
+  writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
+}
+
 export interface ImageGenerationResult extends MediaGenerationResult {
   storedFile?: StoredImageFile;
+  storedFiles?: StoredImageFile[];
 }
 
 export interface ImageGenerationOptions {
@@ -135,6 +145,7 @@ export interface ImageGenerationOptions {
   isVertical?: boolean;
   sourceUrl?: string;
   signal?: AbortSignal;
+  /** Also expose the job's durable artifact as a visible library File. */
   storeArtifact?: boolean;
 }
 
@@ -838,6 +849,13 @@ export class AiMediaService {
     }
   }
 
+  async getStoredLibraryFile(url: string, orgId: string): Promise<StoredImageFile | null> {
+    const file = await this._fileService?.getFileByPath(orgId, url).catch(() => null);
+    const metadata = file?.metadata as { internal?: string } | null | undefined;
+    if (!file || metadata?.internal) return null;
+    return { id: file.id, path: file.path, name: file.name };
+  }
+
   async urlToBase64Image(url: string, orgId?: string): Promise<string> {
     if (url.startsWith('data:image/')) return url;
     const stored = orgId ? await this.readStoredImage(url, orgId) : null;
@@ -865,27 +883,36 @@ export class AiMediaService {
     orgId: string,
     url: string,
     namePrefix: string,
-    options: {
-      internal?: 'design-asset';
-      source?: string;
-      jobId?: string;
-      maxBytes?: number;
-      /** Run the paid storage write + File insert under the caller's fence/lease. */
-      writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
-    } = {},
-  ): Promise<{ id: string; path: string; name: string }> {
+    options: SaveUrlToFileOptions = {},
+  ): Promise<StoredImageFile> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
     }
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
-    const { bytes, ext, mime } = await readValidatedImageSource(url, options.maxBytes);
+    const source = await readValidatedImageSource(url, options.maxBytes);
     // Check the hosted quota against the real byte count BEFORE writing. The
     // file save below checks again with the same bytes; passing them also lets
     // the row carry a size for cloud URLs, which cannot be stat()-ed.
-    await this._storageService.assertWithinQuota(orgId, bytes.length);
-    const fileName = `${namePrefix}-${Date.now()}.${ext}`;
+    await this._storageService.assertWithinQuota(orgId, source.bytes.length);
+    return this._writeImageSourceToFile(
+      orgId,
+      adapter,
+      source,
+      `${namePrefix}-${Date.now()}.${source.ext}`,
+      options,
+    );
+  }
+
+  private async _writeImageSourceToFile(
+    orgId: string,
+    adapter: IStorageAdapter,
+    source: Awaited<ReturnType<typeof readValidatedImageSource>>,
+    fileName: string,
+    options: SaveUrlToFileOptions,
+  ): Promise<StoredImageFile> {
+    const saveAttemptKey = randomUUID();
     const persist = async () => {
-      const path = await adapter.writeBuffer(bytes, mime);
+      const path = await adapter.writeBuffer(source.bytes, source.mime);
       try {
         const saved = await this._fileService!.saveFile(
           orgId,
@@ -893,22 +920,82 @@ export class AiMediaService {
           path,
           fileName,
           undefined,
-          bytes.length,
+          source.bytes.length,
           {
             internal: options.internal,
             ...(options.source ? { source: options.source } : {}),
             ...(options.jobId ? { jobId: options.jobId } : {}),
+            saveAttemptKey,
           },
         );
         return { id: saved.id, path: saved.path, name: saved.name };
       } catch (err) {
-        // The object is already written; a failed row save must not leave it orphaned.
-        // Cleanup is warn-only and never masks the original refusal.
-        await this._discardOrphanedObject(adapter, path);
+        let committed: StoredImageFile | null | undefined;
+        try {
+          committed = await this._fileService!.findBySaveAttemptKey(orgId, saveAttemptKey);
+        } catch {
+          committed = undefined;
+        }
+        if (committed) {
+          return { id: committed.id, path: committed.path, name: committed.name };
+        }
+        // Only a successful miss proves the object is orphaned. If the lookup
+        // failed, preserve the bytes because the insert may have committed.
+        if (committed === null) {
+          await this._discardOrphanedObject(adapter, path);
+        }
         throw err;
       }
     };
     return options.writeGuard ? options.writeGuard(persist) : persist();
+  }
+
+  private async _saveImageBatchToFiles(
+    orgId: string,
+    artifacts: Array<{ url?: string; namePrefix: string }>,
+    options: SaveUrlToFileOptions,
+  ): Promise<Array<StoredImageFile | null>> {
+    if (!this._storageService || !this._fileService) return artifacts.map(() => null);
+    const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    const sources = await Promise.all(artifacts.map(async (artifact) => {
+      if (!artifact.url) return null;
+      try {
+        return await readValidatedImageSource(artifact.url, options.maxBytes);
+      } catch (err) {
+        this._logger.warn(`Generated artifact validation failed: ${redactErrorForTelemetry(err, 500)}`);
+        return null;
+      }
+    }));
+    const totalBytes = sources.reduce((total, source) => total + (source?.bytes.length || 0), 0);
+    if (totalBytes > 0) {
+      try {
+        await this._storageService.assertWithinQuota(orgId, totalBytes);
+      } catch (err) {
+        this._logger.warn(`Generated artifact batch exceeded storage admission: ${redactErrorForTelemetry(err, 500)}`);
+        return artifacts.map(() => null);
+      }
+    }
+
+    const stored: Array<StoredImageFile | null> = [];
+    for (const [index, source] of sources.entries()) {
+      if (!source) {
+        stored.push(null);
+        continue;
+      }
+      try {
+        stored.push(await this._writeImageSourceToFile(
+          orgId,
+          adapter,
+          source,
+          `${artifacts[index].namePrefix}-${Date.now()}.${source.ext}`,
+          options,
+        ));
+      } catch (err) {
+        this._logger.warn(`Generated artifact save failed: ${redactErrorForTelemetry(err, 500)}`);
+        stored.push(null);
+      }
+    }
+    return stored;
   }
 
   private async _discardOrphanedObject(adapter: IStorageAdapter, path: string): Promise<void> {
@@ -1396,42 +1483,54 @@ export class AiMediaService {
     }
   }
 
-  private async _storeSynchronousImageArtifact(params: {
+  private async _storeSynchronousImageArtifacts(params: {
     operation: MediaOperation;
     orgId?: string;
-    artifactUrl?: string;
+    jobId?: string;
+    artifactUrls: Array<string | undefined>;
     internal?: 'design-asset';
-    namePrefix?: string;
     storeArtifact?: boolean;
-  }): Promise<{ artifactUrl?: string; storedFile?: StoredImageFile }> {
+    persistJobArtifact?: boolean;
+  }): Promise<Array<{ artifactUrl?: string; storedFile?: StoredImageFile }>> {
     if (
-      params.storeArtifact === false ||
-      !params.artifactUrl ||
+      params.persistJobArtifact === false ||
       !params.orgId ||
+      (!params.jobId && params.storeArtifact !== true) ||
       !this._storageService ||
       !this._fileService ||
       !SYNCHRONOUS_IMAGE_OPERATIONS.has(params.operation)
     ) {
-      return { artifactUrl: params.artifactUrl };
+      return params.artifactUrls.map((artifactUrl) => ({ artifactUrl }));
     }
 
     try {
-      const storedFile = await this.saveUrlToFile(
+      const storedFiles = await this._saveImageBatchToFiles(
         params.orgId,
-        params.artifactUrl,
-        params.namePrefix || `ai-${params.operation}`,
+        params.artifactUrls.map((url, index) => ({
+          url,
+          namePrefix: `ai-${params.operation}${index > 0 ? `-${index + 1}` : ''}`,
+        })),
         {
           source: 'ai-media',
           maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
-          ...(params.internal ? { internal: params.internal } : {}),
+          ...(params.storeArtifact === true
+            ? params.internal ? { internal: params.internal } : {}
+            : { internal: 'design-asset' as const }),
+          ...(params.jobId ? { jobId: params.jobId } : {}),
         },
       );
-      return { artifactUrl: storedFile.path, storedFile };
+      return params.artifactUrls.map((artifactUrl, index) => {
+        const storedFile = storedFiles[index];
+        return {
+          artifactUrl: storedFile?.path || artifactUrl,
+          ...(params.storeArtifact === true && storedFile ? { storedFile } : {}),
+        };
+      });
     } catch (err) {
       this._logger.warn(
         `Synchronous ${params.operation} artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
       );
-      return { artifactUrl: params.artifactUrl };
+      return params.artifactUrls.map((artifactUrl) => ({ artifactUrl }));
     }
   }
 
@@ -1447,7 +1546,10 @@ export class AiMediaService {
     artifactUrl?: string;
     artifactUrls?: string[];
     internal?: 'design-asset';
+    /** Visible library copy; the queue artifact is retained independently. */
     storeArtifact?: boolean;
+    /** Skip only short-lived internal intermediates that are not queue deliverables. */
+    persistJobArtifact?: boolean;
     status?: string;
     error?: string;
     reservationId?: string;
@@ -1462,6 +1564,7 @@ export class AiMediaService {
     artifactUrl?: string;
     artifactUrls?: string[];
     storedFile?: StoredImageFile;
+    storedFiles?: StoredImageFile[];
     provenance?: string;
     costUsd: number;
     jobId?: string;
@@ -1478,26 +1581,17 @@ export class AiMediaService {
     const sourceArtifacts = params.artifactUrls?.length
       ? params.artifactUrls
       : [params.artifactUrl];
-    const storedArtifacts = await Promise.all(
-      sourceArtifacts.map((sourceArtifact, index) => this._storeSynchronousImageArtifact({
-        ...params,
-        artifactUrl: sourceArtifact,
-        namePrefix: `ai-${params.operation}${index > 0 ? `-${index + 1}` : ''}`,
-      })),
-    );
-    const [{ artifactUrl, storedFile } = {}] = storedArtifacts;
     const provenance = await this._signProvenance(
       params.operation,
       params.provider,
       model,
-      artifactUrl,
+      params.artifactUrl,
     );
 
     let jobId: string | undefined;
     if (params.orgId) {
-      // The provider has already produced (and been charged for) this result. A
-      // history-row write failure must not escape to the caller's fallback catch:
-      // that would discard the result, submit a second provider, and charge again.
+      // Create the queue row before copying so the paid provider result remains
+      // recorded even when storage fails, and the File rows can name their job.
       try {
         const job = await this._aiSettings.createMediaJob({
           organizationId: params.orgId,
@@ -1505,7 +1599,7 @@ export class AiMediaService {
           provider: params.provider,
           operation: params.operation,
           status: params.status ?? 'done',
-          artifactUrl: artifactUrl || undefined,
+          artifactUrl: params.artifactUrl || undefined,
           provenance,
           // Mirror the charge on the job only if the spend row landed
           // (KAN-1549); a failed spend write stays uncharged on the job.
@@ -1523,20 +1617,53 @@ export class AiMediaService {
           `Media job history write failed (non-fatal) provider=${params.provider} operation=${params.operation}: ${(err as Error).message}`,
         );
       }
-      if (params.signal?.aborted) {
-        await this._notifyAbandonedGeneration({
-          jobId,
-          orgId: params.orgId,
-          userId: params.userId,
-          operation: params.operation,
+    }
+
+    const storedArtifacts = await this._storeSynchronousImageArtifacts({
+      ...params,
+      jobId,
+      artifactUrls: sourceArtifacts,
+    });
+    const [{ artifactUrl } = {}] = storedArtifacts;
+    const artifactUrls = storedArtifacts.map((artifact) => artifact.artifactUrl);
+    const storedFiles = storedArtifacts
+      .map((artifact) => artifact.storedFile)
+      .filter((file): file is StoredImageFile => !!file);
+
+    if (jobId && params.orgId && (artifactUrl !== params.artifactUrl || artifactUrls.length > 1)) {
+      try {
+        await this._aiSettings.updateMediaJob(params.orgId, jobId, {
+          artifactUrl: artifactUrl || null,
+          ...(artifactUrls.length > 1
+            ? {
+                extraArtifactsJson: JSON.stringify({
+                  urls: artifactUrls.slice(1).filter((url): url is string => !!url),
+                  total: artifactUrls.length - 1,
+                }),
+              }
+            : {}),
         });
+      } catch (err) {
+        this._logger.warn(
+          `Media job artifact update failed (non-fatal) job=${jobId}: ${redactErrorForTelemetry(err, 500)}`,
+        );
       }
+    }
+
+    if (params.orgId && params.signal?.aborted) {
+      await this._notifyAbandonedGeneration({
+        jobId,
+        orgId: params.orgId,
+        userId: params.userId,
+        operation: params.operation,
+      });
     }
 
     return {
       artifactUrl,
-      artifactUrls: storedArtifacts.map((artifact) => artifact.artifactUrl),
-      storedFile,
+      artifactUrls,
+      storedFile: storedFiles[0],
+      storedFiles,
       provenance,
       costUsd,
       jobId,
@@ -1704,14 +1831,14 @@ export class AiMediaService {
         providerAccepted = true;
         const first = result.image || result.images?.[0];
         if (!first) throw new Error('adapter returned no image');
-        const sourceArtifacts = result.images?.length ? result.images : [first];
+        const sourceArtifacts = [first, ...(result.images?.slice(1) || [])];
         const persisted = await this._persistJob({
           operation: 'image',
           provider: candidate.adapter.identifier,
           model: result.metadata?.model,
           orgId: options?.orgId,
           userId: options?.userId,
-          artifactUrl: sourceArtifacts[0],
+          artifactUrl: first,
           artifactUrls: sourceArtifacts,
           storeArtifact: options?.storeArtifact === true,
           reservationId,
@@ -1727,6 +1854,7 @@ export class AiMediaService {
           images: storedImages,
           metadata: result.metadata,
           ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+          ...(persisted.storedFiles?.length ? { storedFiles: persisted.storedFiles } : {}),
         };
       } catch (err) {
         this._logger.warn(
@@ -1778,6 +1906,7 @@ export class AiMediaService {
       image: artifactUrl,
       images: [artifactUrl],
       ...(persisted.storedFile ? { storedFile: persisted.storedFile } : {}),
+      ...(persisted.storedFiles?.length ? { storedFiles: persisted.storedFiles } : {}),
     };
   }
 
@@ -2528,6 +2657,7 @@ export class AiMediaService {
       modelByProvider?: Record<string, string>;
       internal?: 'design-asset';
       storeArtifact?: boolean;
+      persistJobArtifact?: boolean;
     },
   ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
@@ -2579,6 +2709,7 @@ export class AiMediaService {
             artifactUrl: result,
             internal: options?.internal,
             storeArtifact: options?.storeArtifact,
+            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2700,6 +2831,7 @@ export class AiMediaService {
         {
           ...options,
           internal: 'design-asset',
+          persistJobArtifact: false,
           modelByProvider: { replicate: 'bria/eraser' },
           input: {
             negative_prompt: 'foreground subject, person, people, human, animal, pet, product, furniture, chair, sofa, foreground object, silhouette, cutout, duplicated foreground, new scene',

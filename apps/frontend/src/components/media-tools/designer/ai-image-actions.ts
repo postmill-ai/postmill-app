@@ -27,6 +27,7 @@ interface AiActionArgs {
   fetch: FetchLike;
   store: StoreApi;
   elementId: string;
+  storeArtifact?: boolean;
   probe?: (src: string) => Promise<{ width: number; height: number } | null>;
 }
 
@@ -80,6 +81,7 @@ export const aiRemoveBackground = async ({
   fetch,
   store,
   elementId,
+  storeArtifact,
   probe = probeImageNaturalSize,
 }: AiActionArgs): Promise<StaticBackgroundRemovalCandidate | null> => {
   const before = getElement(store, elementId);
@@ -88,7 +90,10 @@ export const aiRemoveBackground = async ({
   const res = await fetch('/media/remove-background', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageUrl: before.src }),
+    body: JSON.stringify({
+      imageUrl: before.src,
+      ...(storeArtifact === false ? { storeArtifact: false } : {}),
+    }),
   });
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Background removal failed'));
   const data = await res.json() as { url?: string; fileId?: string };

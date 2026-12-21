@@ -742,7 +742,7 @@ export const usePaintTools = ({ store, stageRef, output, fetchFn }: UsePaintTool
       const res = await fetchFn('/media/remove-background', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl: el.src }),
+        body: JSON.stringify({ imageUrl: el.src, storeArtifact: false }),
       });
       if (!res.ok) {
         toaster.show(

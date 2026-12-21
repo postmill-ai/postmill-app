@@ -1,4 +1,4 @@
-import { IsString } from 'class-validator';
+import { IsBoolean, IsOptional, IsString } from 'class-validator';
 import { IsImageSource } from '@postmill-ai/nestjs-libraries/dtos/ai/image-source.validator';
 
 export class InpaintImageDto {
@@ -12,4 +12,8 @@ export class InpaintImageDto {
 
   @IsString()
   prompt: string;
+
+  @IsOptional()
+  @IsBoolean()
+  storeArtifact?: boolean;
 }

@@ -512,7 +512,7 @@ export class AiDefaultsService {
 
   // ── Media utilities (pending new pipelines) ─────────────────────────────────
 
-  async imageToImage(
+  async imageToImageResult(
     orgId: string,
     prompt: string,
     imageUrl: string,
@@ -520,13 +520,22 @@ export class AiDefaultsService {
   ) {
     await this._requireMedia(orgId, 'image-to-image');
     const options = typeof opts === 'string' ? { userId: opts } : opts;
-    return this._aiMediaService.generateImage(prompt, {
+    return this._aiMediaService.generateImageResult(prompt, {
       orgId,
       sourceUrl: imageUrl,
       ...(options?.storeArtifact !== undefined ? { storeArtifact: options.storeArtifact } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
       ...(options?.userId ? { userId: options.userId } : {}),
     });
+  }
+
+  async imageToImage(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean } | string,
+  ) {
+    return (await this.imageToImageResult(orgId, prompt, imageUrl, opts)).image || '';
   }
 
   async imageToVideoResult(

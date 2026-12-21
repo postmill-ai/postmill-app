@@ -131,7 +131,7 @@ export const prepareStaticMagicGrab = async ({
   store: Store;
   elementId: string;
 }): Promise<StaticMagicGrabCandidate | null> => {
-  const candidate = await aiRemoveBackground({ fetch, store, elementId });
+  const candidate = await aiRemoveBackground({ fetch, store, elementId, storeArtifact: false });
   if (!candidate) return null;
   return completeMagicGrab(fetch, candidate);
 };

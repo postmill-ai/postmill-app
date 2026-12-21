@@ -13482,6 +13482,8 @@ components:
       properties:
         imageUrl:
           type: string
+        storeArtifact:
+          type: boolean
       required:
         - imageUrl
     InpaintImageDto:
@@ -13493,6 +13495,8 @@ components:
           type: string
         prompt:
           type: string
+        storeArtifact:
+          type: boolean
       required:
         - imageUrl
         - maskUrl
@@ -13567,6 +13571,8 @@ components:
           type: number
           minimum: 1
           maximum: 8
+        storeArtifact:
+          type: boolean
       required:
         - imageUrl
     ImageToImageDto:

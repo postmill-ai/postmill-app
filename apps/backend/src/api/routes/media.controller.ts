@@ -456,7 +456,14 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: RemoveBackgroundDto
   ) {
-    return { url: await this._aiMediaService.removeBackground(body.imageUrl, { orgId: org.id }) };
+    const url = await this._aiMediaService.removeBackground(body.imageUrl, {
+      orgId: org.id,
+      storeArtifact: body.storeArtifact !== false,
+    });
+    const storedFile = body.storeArtifact === false
+      ? null
+      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
+    return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
   @Post('/inpaint')
@@ -466,14 +473,16 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: InpaintImageDto
   ) {
-    return {
-      url: await this._aiMediaService.inpaintImage(
-        body.imageUrl,
-        body.maskUrl,
-        body.prompt,
-        { orgId: org.id }
-      ),
-    };
+    const url = await this._aiMediaService.inpaintImage(
+      body.imageUrl,
+      body.maskUrl,
+      body.prompt,
+      { orgId: org.id, storeArtifact: body.storeArtifact !== false }
+    );
+    const storedFile = body.storeArtifact === false
+      ? null
+      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
+    return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
   @Post('/magic-grab')
@@ -555,7 +564,15 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: UpscaleImageDto
   ) {
-    return { url: await this._aiMediaService.upscaleImage(body.imageUrl, { orgId: org.id, scale: body.scale }) };
+    const url = await this._aiMediaService.upscaleImage(body.imageUrl, {
+      orgId: org.id,
+      scale: body.scale,
+      storeArtifact: body.storeArtifact !== false,
+    });
+    const storedFile = body.storeArtifact === false
+      ? null
+      : await this._aiMediaService.getStoredLibraryFile(url, org.id);
+    return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
 
   @Post('/image-to-image')
@@ -567,7 +584,14 @@ export class MediaController {
     @Body() body: ImageToImageDto
   ) {
     try {
-      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl, user.id) };
+      const generated = await this._aiDefaults.imageToImageResult(org.id, body.prompt, body.imageUrl, {
+        userId: user.id,
+        storeArtifact: true,
+      });
+      return {
+        url: generated.image || '',
+        ...(generated.storedFile ? { fileId: generated.storedFile.id } : {}),
+      };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);

@@ -43,6 +43,10 @@ function build(
 ) {
   const aiDefaults = {
     imageToImage: vi.fn().mockResolvedValue('https://cdn/out.png'),
+    imageToImageResult: vi.fn().mockResolvedValue({
+      image: 'https://cdn/out.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/out.png', name: 'out.png' },
+    }),
     textToImageResult: vi.fn().mockResolvedValue({
       multi: false,
       image: 'https://cdn/gen.png',
@@ -63,6 +67,14 @@ function build(
     urlToBase64Image: vi.fn().mockResolvedValue('data:image/png;base64,abc'),
     outpaintImage: vi.fn().mockResolvedValue('https://cdn/expanded.png'),
     outpaintPage: vi.fn().mockResolvedValue('https://cdn/expanded-page.png'),
+    upscaleImage: vi.fn().mockResolvedValue('https://cdn/upscaled.png'),
+    removeBackground: vi.fn().mockResolvedValue('https://cdn/nobg.png'),
+    inpaintImage: vi.fn().mockResolvedValue('https://cdn/inpainted.png'),
+    getStoredLibraryFile: vi.fn().mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn/out.png',
+      name: 'out.png',
+    }),
     saveUrlToFile: vi.fn().mockResolvedValue({
       id: 'file-1',
       path: 'http://localhost/uploads/file-1.png',
@@ -113,11 +125,57 @@ afterEach(() => {
 
 describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
-    it('image-to-image delegates (org, prompt, imageUrl) and returns { url }', async () => {
+    it('image-to-image stores and returns the visible artifact id', async () => {
       const { controller, aiDefaults } = build();
       const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
-      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', 'user-1');
-      expect(res).toEqual({ url: 'https://cdn/out.png' });
+      expect(aiDefaults.imageToImageResult).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', {
+        userId: 'user-1',
+        storeArtifact: true,
+      });
+      expect(res).toEqual({ url: 'https://cdn/out.png', fileId: 'file-1' });
+    });
+
+    it('returns visible file ids for direct image edits', async () => {
+      const { controller, aiMediaService } = build();
+
+      await expect(controller.upscale(org, { imageUrl: '/source.png', scale: 4 } as any))
+        .resolves.toEqual({ url: 'https://cdn/upscaled.png', fileId: 'file-1' });
+      await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
+        .resolves.toEqual({ url: 'https://cdn/nobg.png', fileId: 'file-1' });
+      await expect(controller.inpaint(org, {
+        imageUrl: '/source.png',
+        maskUrl: '/mask.png',
+        prompt: 'fill sky',
+      } as any)).resolves.toEqual({ url: 'https://cdn/inpainted.png', fileId: 'file-1' });
+
+      expect(aiMediaService.upscaleImage).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        scale: 4,
+        storeArtifact: true,
+      });
+      expect(aiMediaService.removeBackground).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+      expect(aiMediaService.inpaintImage).toHaveBeenCalledWith('/source.png', '/mask.png', 'fill sky', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+    });
+
+    it('keeps intermediate edit results out of the library', async () => {
+      const { controller, aiMediaService } = build();
+      const res = await controller.removeBackground(org, {
+        imageUrl: '/source.png',
+        storeArtifact: false,
+      } as any);
+
+      expect(res).toEqual({ url: 'https://cdn/nobg.png' });
+      expect(aiMediaService.removeBackground).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      });
+      expect(aiMediaService.getStoredLibraryFile).not.toHaveBeenCalled();
     });
 
     it('upscale-video delegates (org, videoUrl) and returns { id, status:pending }', async () => {
