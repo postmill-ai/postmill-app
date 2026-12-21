@@ -396,7 +396,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       <div className="bg-newBgColorInner border-newTableBorder border rounded-[12px] p-[24px] flex flex-col gap-[24px]">
         <div className="flex items-center justify-between">
           <div className="flex flex-col">
-            <div className="text-[14px]">{legacy ? t('legacy_knowledge', 'Unassigned Knowledge') : t('knowledge_base', 'What the AI knows about you')}</div>
+            <div className="text-[14px]">{legacy ? t('legacy_knowledge', 'Unassigned knowledge') : t('knowledge_base', 'What the AI knows about you')}</div>
             <div className="text-[12px] text-newTableText max-w-[560px] leading-relaxed">
               {legacy
                 ? t('legacy_knowledge_description', 'Content not assigned to a Brand Kit, including legacy and org-wide auto-indexed content. Review or delete it here; re-add it to a Brand Kit for brand-scoped retrieval.')

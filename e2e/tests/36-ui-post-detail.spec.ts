@@ -424,8 +424,10 @@ test('published posts retain analytics, replies, and support IDs', async ({
   await expect(
     dialog.getByText('Looks delicious!', { exact: true }),
   ).toBeVisible();
-  await expect(dialog.getByText('Post ID', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('Group', { exact: true })).toBeVisible();
+  // Internal ids stay out of Details; support copies the post id from the ⋮ menu.
+  await expect(dialog.getByText('Created', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Post ID', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Group', { exact: true })).toHaveCount(0);
   await expect(dialog.getByTestId('draft-task-rail')).toHaveCount(0);
   expect(state.analyticsRequests.length).toBeGreaterThan(0);
   expect(state.statisticsRequests.length).toBeGreaterThan(0);

@@ -107,7 +107,8 @@ async function installMocks(page: Page) {
 test('File Library combines folder, search, type tabs, usage sorts, and server pagination', async ({ page }) => {
   const state = await installMocks(page);
   await page.goto('/files');
-  await expect(page.getByRole('heading', { name: 'File Library' })).toBeVisible();
+  // The top bar names the page "Files"; the library no longer repeats a title.
+  await expect(page.getByText('Manage your images, videos, and files', { exact: true })).toBeVisible();
 
   for (const [label, type] of [['Videos', 'video'], ['Documents', 'document'], ['Audio', 'audio'], ['Photos', 'image']] as const) {
     await page.getByRole('group', { name: 'Filter by file type' }).getByRole('button', { name: label, exact: true }).click();
