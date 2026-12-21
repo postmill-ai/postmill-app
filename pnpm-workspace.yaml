@@ -142,6 +142,11 @@ overrides:
   # (GHSA-f27v-pv5m-c5g6), pulled by got/cacheable-request under @swc/cli's binary
   # downloader (build tooling only). Bump to patched 4.3.x (same major).
   'http-cache-semantics@<4.3.0': '>=4.3.0 <5'
+  # parse5 >=7.0.0 <8.1.1: high (GHSA-wp8c-jm64-5g84), pulled by jsdom (frontend tests)
+  # and cheerio under @copilotkit/runtime -> @langchain/community. 7.x has no patched
+  # release, so both move to 8.1.x; cheerio's require() loads the ESM-only parse5 8
+  # through Node 24's require(esm).
+  'parse5@>=7.0.0 <8.1.1': '>=8.1.1 <9'
   # langsmith <0.6.0: high public prompt pull deserializes untrusted manifests
   # (GHSA-3644-q5cj-c5c7), pulled by older @langchain/core paths. Bump to patched 0.6+.
   langsmith: '>=0.6.0'
