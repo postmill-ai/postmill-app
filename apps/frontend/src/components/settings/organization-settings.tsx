@@ -7,7 +7,6 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
-import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { DataExportTab } from '@postmill-ai/frontend/components/settings/data-export.tab';
@@ -77,8 +76,9 @@ export const OrganizationSettings: FC = () => {
     setForm((current) => ({ ...current, [field]: event.target.value }));
 
   const openExport = useCallback(() => {
+    // The export view brings its own heading, so the modal only needs a name.
     modals.openModal({
-      title: t('data_export', 'Organization export'),
+      ariaLabel: t('data_export', 'Organization export'),
       withCloseButton: true,
       size: '900px',
       children: <DataExportTab />,
@@ -121,20 +121,14 @@ export const OrganizationSettings: FC = () => {
 
   return (
     <div className="flex flex-col">
-      <PageHeader
-        title={t('organization', 'Organization')}
-        description={t(
-          'organization_settings_description',
-          'Your organization’s name, address, phone and primary contact.'
-        )}
-        action={
-          canExport ? (
-            <Button secondary onClick={openExport}>
-              {t('export_organization', 'Export organization')}
-            </Button>
-          ) : undefined
-        }
-      />
+      {/* The Settings layout already shows this section's title and description. */}
+      {canExport && (
+        <div className="flex items-center justify-end gap-[8px] mb-[16px]">
+          <Button secondary onClick={openExport}>
+            {t('export_organization', 'Export organization')}
+          </Button>
+        </div>
+      )}
       {isLoading ? (
         <div className="h-[240px] rounded-[12px] bg-newTableHeader animate-pulse" />
       ) : (
