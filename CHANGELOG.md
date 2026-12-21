@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Home layout:** the dashboard fills the full width of large screens.
 - **Dark-mode navigation:** sidebar icons and labels stay readable on hover.
 - **Avatars without a photo:** members whose email has no Gravatar get a coloured circle with their initials instead of a broken image (user menu, member profile, team list, campaign notes). The team list no longer sends member names to ui-avatars.com.
+- **Composer footer:** when editing a post, Delete Post no longer overlaps the Repeat control; if the footer does not fit on one row, the publish controls move to a second row.
 - **Render queue previews:** finished jobs preview as what they produced; design-export ZIPs get a Download button and images show as images instead of broken 0:00 video players.
 
 ### Removed
