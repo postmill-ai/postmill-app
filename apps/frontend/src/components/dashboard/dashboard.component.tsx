@@ -163,7 +163,7 @@ export const DashboardComponent = () => {
   );
 
   return (
-    <div className="p-[16px] mobile:p-[24px] overflow-x-hidden">
+    <div className="flex-1 min-w-0 p-[16px] mobile:p-[24px] overflow-x-hidden">
       <DashboardHeader
         sections={DASHBOARD_SECTIONS}
         showBriefButton={aiActive === true}

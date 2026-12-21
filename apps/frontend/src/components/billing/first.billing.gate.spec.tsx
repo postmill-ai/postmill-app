@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -131,9 +131,6 @@ beforeEach(() => {
         { id: 'org-2', name: 'Beta Studio' },
       ]);
     }
-    if (path === '/settings/team/leave') {
-      return jsonResponse({ nextOrgId: 'org-2' });
-    }
     return jsonResponse({});
   });
 });
@@ -161,25 +158,6 @@ describe('FirstBillingComponent gate actions', () => {
       })
     );
     expect(locationMock.reload).toHaveBeenCalled();
-  });
-
-  it('leaves the organization from the gate', async () => {
-    renderGate();
-
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Select organization' })
-    );
-    const menu = screen.getByRole('menu');
-    fireEvent.click(
-      within(menu).getByRole('menuitem', { name: 'Leave organization' })
-    );
-
-    await waitFor(() =>
-      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/leave', {
-        method: 'POST',
-      })
-    );
-    await waitFor(() => expect(locationMock.href).toBe('/dashboard'));
   });
 
   it('logs out from the gate', async () => {

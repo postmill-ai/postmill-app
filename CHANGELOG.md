@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Self-service leave organization:** the "Leave organization" action is gone from the organization switcher, along with `POST /settings/team/leave`. A membership ends only when the organization removes the member (`DELETE /settings/team/:id`) or the user deletes their account. Members of a single organization no longer see the organization switcher.
+
 ## [2.0.0] - 2026-12-17
 
 v2.0.0 includes the v1.7.0 work recorded below plus the additional changes in this section.

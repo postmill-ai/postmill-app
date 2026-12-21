@@ -1079,66 +1079,6 @@ export class OrganizationRepository {
     });
   }
 
-  /**
-   * Self-service leave: remove the caller's own membership, retire every
-   * credential that acted for it (OAuth authorizations, federation grants,
-   * active API keys), and drop the digest rows queued for this organization in
-   * one transaction, under the shared owner lock so a concurrent
-   * removal/demotion cannot leave the org ownerless. Other organizations' rows
-   * and credentials are untouched (KAN-1566, KAN-2290).
-   */
-  async leaveOrganization(orgId: string, userId: string) {
-    return this._transaction.model.$transaction(async (tx) => {
-      await lockOwnerMembershipChanges(tx, orgId);
-
-      const membership = await tx.userOrganization.findFirst({
-        where: { userId, organizationId: orgId },
-        select: { roleId: true, disabled: true },
-      });
-      if (!membership) {
-        throw new NotFoundException('User is not part of this organization');
-      }
-
-      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
-      if (
-        membership.roleId &&
-        ownerRoleIds.includes(membership.roleId) &&
-        !membership.disabled
-      ) {
-        await assertAnotherEnabledOwnerRemains(tx, orgId);
-      }
-
-      // Same credential retirement as deleteTeamMember: a later re-invite must
-      // not resurrect old org credentials that outlived the membership.
-      await tx.oAuthAuthorization.deleteMany({
-        where: { organizationId: orgId, userId },
-      });
-      await tx.federationGrant.deleteMany({
-        where: { organizationId: orgId, userId },
-      });
-      await tx.apiKey.updateMany({
-        where: { userId, organizationId: orgId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-
-      await tx.notificationDigestQueue.deleteMany({
-        where: { userId, organizationId: orgId },
-      });
-      await tx.notificationDigestDelivery.deleteMany({
-        where: { userId, organizationId: orgId },
-      });
-
-      return tx.userOrganization.delete({
-        where: {
-          userId_organizationId: {
-            userId,
-            organizationId: orgId,
-          },
-        },
-      });
-    });
-  }
-
   async changeTeamMemberRole(
     orgId: string,
     userId: string,

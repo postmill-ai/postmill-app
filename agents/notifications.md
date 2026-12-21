@@ -500,11 +500,10 @@ inside either critical section.
   (`digest rows for placeholder recipients`) that removes queued and staged rows for
   placeholder login addresses left over from before enqueue-side filtering.
 - Queue rows are membership-scoped. Removing a member
-  (`OrganizationRepository.deleteTeamMember`) and self-service leave
-  (`OrganizationRepository.leaveOrganization`) both delete the member's
+  (`OrganizationRepository.deleteTeamMember`) deletes the member's
   `notificationDigestQueue` and staged `notificationDigestDelivery` rows for that
   organization in the same transaction as the membership, so re-inviting or
-  re-joining cannot deliver items queued before the removal or leave. Rows for the
+  re-joining cannot deliver items queued before the removal. Rows for the
   user's other organizations are kept.
 
 ## Email delivery path
