@@ -401,13 +401,14 @@ export class AiDefaultsService {
   async textToImageResult(
     orgId: string,
     prompt: string,
-    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string },
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean },
   ) {
     await this._requireMedia(orgId, 'text-to-image');
     return this._aiMediaService.generateImageResult(prompt, {
       orgId,
       aspect: opts?.aspect,
       signal: opts?.signal,
+      storeArtifact: opts?.storeArtifact,
       ...(opts?.userId ? { userId: opts.userId } : {}),
     });
   }
@@ -415,13 +416,14 @@ export class AiDefaultsService {
   async textToImage(
     orgId: string,
     prompt: string,
-    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string },
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean },
   ) {
     await this._requireMedia(orgId, 'text-to-image');
     return this._aiMediaService.generateImage(prompt, {
       orgId,
       aspect: opts?.aspect,
       signal: opts?.signal,
+      ...(opts?.storeArtifact !== undefined ? { storeArtifact: opts.storeArtifact } : {}),
       ...(opts?.userId ? { userId: opts.userId } : {}),
     });
   }
@@ -475,10 +477,18 @@ export class AiDefaultsService {
     });
   }
 
-  async imageBgRemove(orgId: string, imageUrl: string, userId?: string) {
+  async imageBgRemove(
+    orgId: string,
+    imageUrl: string,
+    userId?: string,
+    options?: { storeArtifact?: boolean },
+  ) {
     await this._requireMedia(orgId, 'image-bg-remove');
     return this._aiMediaService.removeBackground(imageUrl, {
       orgId,
+      ...(options?.storeArtifact !== undefined
+        ? { storeArtifact: options.storeArtifact }
+        : {}),
       ...(userId ? { userId } : {}),
     });
   }
@@ -506,13 +516,14 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrl: string,
-    opts?: { signal?: AbortSignal; userId?: string } | string,
+    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean } | string,
   ) {
     await this._requireMedia(orgId, 'image-to-image');
     const options = typeof opts === 'string' ? { userId: opts } : opts;
     return this._aiMediaService.generateImage(prompt, {
       orgId,
       sourceUrl: imageUrl,
+      ...(options?.storeArtifact !== undefined ? { storeArtifact: options.storeArtifact } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
       ...(options?.userId ? { userId: options.userId } : {}),
     });

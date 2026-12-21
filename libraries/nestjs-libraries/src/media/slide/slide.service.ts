@@ -237,7 +237,7 @@ export class SlideService {
       fs.writeFileSync(destPath, dataUrl.buffer);
       return;
     }
-    const stored = await this._aiMediaService.readStoredImage(url, orgId);
+    const stored = await this._aiMediaService.readStoredImage(url, orgId, MAX_SLIDE_IMAGE_BYTES);
     if (stored) {
       if (stored.length > MAX_SLIDE_IMAGE_BYTES) {
         throw new Error(SLIDE_IMAGE_TOO_LARGE_MESSAGE);

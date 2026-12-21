@@ -97,6 +97,7 @@ export class GenerateImageTool implements AgentToolInterface {
         // silent paid loss.
         const generated = await this._aiDefaults.textToImageResult(org.id, inputData.prompt, {
           userId: user.id,
+          storeArtifact: true,
         });
         if (generated.storedFile) {
           await this._notifySaved(org.id, user.id, generated.storedFile);

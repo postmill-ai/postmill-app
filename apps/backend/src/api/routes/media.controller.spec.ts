@@ -361,7 +361,7 @@ describe('MediaController — Designer AI-media routes', () => {
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
 
-    it('outpaint delegates (imageUrl, mode, prompt, { orgId }) and returns { url }', async () => {
+    it('outpaint opts out of central storage for the caller-owned canvas flow', async () => {
       const { controller, aiMediaService } = build();
       const res = await controller.outpaint(org, {
         imageUrl: 'https://x/a.png',
@@ -372,7 +372,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'https://x/a.png',
         'zoom-2x',
         'more sky',
-        { orgId: 'org-1' }
+        { orgId: 'org-1', storeArtifact: false }
       );
       expect(res).toEqual({ url: 'https://cdn/expanded.png' });
     });
@@ -592,7 +592,7 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
         'org-1',
         'a vivid cat\nOriginal request: a cat',
-        { userId: 'user-1' },
+        { userId: 'user-1', storeArtifact: true },
       );
     });
 
@@ -604,7 +604,11 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
+        'org-1',
+        detailed,
+        { userId: 'user-1', storeArtifact: true },
+      );
     });
 
     it('falls back to the original prompt when the rewrite fails', async () => {
@@ -614,7 +618,11 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
+        'org-1',
+        'a cat',
+        { userId: 'user-1', storeArtifact: true },
+      );
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );

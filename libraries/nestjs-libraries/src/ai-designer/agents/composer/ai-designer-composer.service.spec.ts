@@ -7858,13 +7858,43 @@ describe('AiDesignerComposerService subject knockouts', () => {
     });
     expect(aiDefaults.imageBgRemove).toHaveBeenCalledWith(
       'org-1',
-      'https://cdn.example.test/photo.jpg'
+      'https://cdn.example.test/photo.jpg',
+      undefined,
+      { storeArtifact: false },
     );
     expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
       url: 'https://provider.test/cut.png',
       name: 'subject-knockout',
       aiDesigner: 'asset',
       aiDesignerSessionId: 'session-1',
+    });
+  });
+
+  it('reuses a localhost stored cut-out without importing it again', async () => {
+    const stored = {
+      id: 'stored-cut',
+      path: 'http://localhost:4200/uploads/org-1/cut.png',
+    };
+    const getFileByPath = vi.fn(async () => stored);
+    const importFromUrl = vi.fn();
+    const { service } = makeService({
+      aiDefaults: { imageBgRemove: vi.fn(async () => stored.path) },
+      fileService: { getFileByPath, importFromUrl },
+    });
+
+    const out = await (service as any)._applySubjectKnockouts(
+      knockoutDoc(),
+      knockoutPlan(),
+      'org-1',
+      'session-1'
+    );
+
+    expect(getFileByPath).toHaveBeenCalledWith('org-1', stored.path);
+    expect(importFromUrl).not.toHaveBeenCalled();
+    expect(out.outputs[0].children[0]).toMatchObject({
+      src: stored.path,
+      fileId: 'stored-cut',
+      fitMode: 'contain',
     });
   });
 
@@ -7952,7 +7982,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
     expect(resolve).toHaveBeenCalledWith('media', 'image-bg-remove', 'org-1');
     expect(removeBackground).toHaveBeenCalledWith(
       'https://cdn.example.test/photo.jpg',
-      { orgId: 'org-1' }
+      { orgId: 'org-1', storeArtifact: false }
     );
     expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
       url: 'https://provider.test/cut.png',
@@ -8050,7 +8080,12 @@ describe('AiDesignerComposerService subject knockouts', () => {
     });
 
     expect(imageBgRemove).toHaveBeenCalledTimes(1);
-    expect(imageBgRemove).toHaveBeenCalledWith('o1', 'https://example.com/i.png');
+    expect(imageBgRemove).toHaveBeenCalledWith(
+      'o1',
+      'https://example.com/i.png',
+      undefined,
+      { storeArtifact: false },
+    );
     expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
     expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {
       url: 'https://provider.test/cut.png',
@@ -8177,7 +8212,9 @@ describe('AiDesignerComposerService subject knockouts', () => {
     expect(imageBgRemove).toHaveBeenCalledTimes(1);
     expect(imageBgRemove).toHaveBeenCalledWith(
       'o1',
-      'https://example.com/i.png'
+      'https://example.com/i.png',
+      undefined,
+      { storeArtifact: false },
     );
     expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
     expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {

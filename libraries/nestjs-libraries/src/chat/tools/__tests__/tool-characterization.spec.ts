@@ -283,7 +283,11 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(org.id, 'a red apple', { userId: user.id });
+    expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
+      org.id,
+      'a red apple',
+      { userId: user.id, storeArtifact: true },
+    );
     expect(result).toMatchObject({ id: 'file-1', path: '/uploads/image.png' });
   });
 

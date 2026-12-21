@@ -74,6 +74,24 @@ describe('applyKnockouts', () => {
     expect(d.removeBackground).toHaveBeenCalledWith('https://example.test/photo.jpg', 'org-1');
   });
 
+  it('routes a localhost stored cut-out through the org-aware import seam', async () => {
+    const d = deps({
+      removeBackground: vi.fn(async () => 'http://localhost:4200/uploads/org-1/cut.png'),
+      importFromUrl: vi.fn(async () => ({
+        path: 'http://localhost:4200/uploads/org-1/cut.png',
+        id: 'stored-cut',
+      })),
+    });
+
+    const patches = await applyKnockouts(requests(), d, 'org-1');
+
+    expect(d.importFromUrl).toHaveBeenCalledWith(
+      'http://localhost:4200/uploads/org-1/cut.png',
+      'org-1',
+    );
+    expect(patches.get('hero')).toMatchObject({ fileId: 'stored-cut', fitMode: 'contain' });
+  });
+
   it('switches to contain, since a cut-out no longer fills its box', async () => {
     // `cover` would crop the subject to fill a box the transparency vacated.
     const patches = await applyKnockouts(requests(), deps());

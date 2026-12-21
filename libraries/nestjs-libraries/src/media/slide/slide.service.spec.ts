@@ -253,6 +253,7 @@ describe('SlideService', () => {
     expect(mocks.aiMediaService.readStoredImage).toHaveBeenCalledWith(
       'http://localhost:4200/uploads/org/slide.png',
       'org-1',
+      25 * 1024 * 1024,
     );
     expect(mockSafeFetch).not.toHaveBeenCalled();
     expect(mockWriteFileSync.mock.calls.some(

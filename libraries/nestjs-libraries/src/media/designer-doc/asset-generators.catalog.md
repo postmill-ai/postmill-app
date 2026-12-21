@@ -7,7 +7,7 @@
 | Capability | Surface | Sync / Async | Input | Output |
 | --- | --- | --- | --- | --- |
 | Text → image (persisted) | `POST /media/generate-image-with-prompt` | Sync (provider call is async, response waits) | `{ prompt: string }` | `{ id: string, path: string, name: string }` — a `/files` row whose `path` is a usable image `src`. |
-| Text → image (raw base64) | `POST /media/generate-image` | Sync | `{ prompt: string }` | `{ output: <base64 dataUrl> }` — the generated image is stored in Files; use `-with-prompt` when the caller needs its File id and path for placement. |
+| Text → image (raw base64) | `POST /media/generate-image` | Sync | `{ prompt: string }` | `{ output: <base64 dataUrl> }` — use `-with-prompt` when the caller needs a managed File id and path for placement. |
 | Remove background | `AiMediaService.removeBackground` (`ai/governance/media.service.ts:200`) | Sync | `{ url: string }` | `{ url: string }` to a processed image; ingest via `FileService.importFromUrl`. |
 | Upscale image | `AiMediaService.upscaleImage` | Sync | `{ url: string }` | `{ url: string }` |
 | Inpaint image | `AiMediaService.inpaintImage` | Sync | `{ url: string, mask: string, prompt: string }` | `{ url: string }` |

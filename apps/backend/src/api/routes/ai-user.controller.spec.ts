@@ -288,6 +288,7 @@ describe('AiUserController', () => {
         size: '1024x1024',
         orgId: 'org-1',
         userId: 'user-1',
+        storeArtifact: false,
       });
     });
 
@@ -311,6 +312,7 @@ describe('AiUserController', () => {
       expect(result).toEqual({ url: 'https://cdn/upscaled.png' });
       expect(mediaService.upscaleImage).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
+        storeArtifact: false,
       });
     });
 
@@ -322,6 +324,7 @@ describe('AiUserController', () => {
       expect(result).toEqual({ url: 'https://cdn/nobg.png' });
       expect(mediaService.removeBackground).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
+        storeArtifact: false,
       });
     });
 
@@ -337,7 +340,7 @@ describe('AiUserController', () => {
         'https://cdn/in.png',
         'https://cdn/mask.png',
         'add a hat',
-        { orgId: 'org-1' },
+        { orgId: 'org-1', storeArtifact: false },
       );
     });
 

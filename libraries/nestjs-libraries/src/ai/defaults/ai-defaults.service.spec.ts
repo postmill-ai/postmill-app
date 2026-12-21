@@ -236,11 +236,13 @@ describe('AiDefaultsService', () => {
       };
       vi.mocked(mockMediaService.generateImageResult).mockResolvedValue(generated);
 
-      await expect(service.textToImageResult('org-1', 'a cat', { userId: 'user-1' }))
-        .resolves.toEqual(generated);
+      await expect(service.textToImageResult('org-1', 'a cat', {
+        userId: 'user-1',
+        storeArtifact: true,
+      })).resolves.toEqual(generated);
       expect(mockMediaService.generateImageResult).toHaveBeenCalledWith(
         'a cat',
-        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', storeArtifact: true }),
       );
     });
 

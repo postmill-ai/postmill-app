@@ -127,6 +127,17 @@ export interface ImageGenerationResult extends MediaGenerationResult {
   storedFile?: StoredImageFile;
 }
 
+export interface ImageGenerationOptions {
+  size?: string;
+  aspect?: 'square' | 'wide' | 'tall';
+  orgId?: string;
+  userId?: string;
+  isVertical?: boolean;
+  sourceUrl?: string;
+  signal?: AbortSignal;
+  storeArtifact?: boolean;
+}
+
 export interface VideoGenerationResult {
   artifact: string;
   /**
@@ -810,12 +821,21 @@ export class AiMediaService {
     return options;
   }
 
-  async readStoredImage(url: string, orgId: string): Promise<Buffer | null> {
+  async readStoredImage(
+    url: string,
+    orgId: string,
+    maxBytes = IMAGE_SOURCE_MAX_BYTES,
+  ): Promise<Buffer | null> {
     if (!this._storageService || !this._fileService || url.startsWith('data:')) return null;
     const file = await this._fileService.getFileByPath(orgId, url).catch(() => null);
-    if (!file) return null;
-    const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
-    return adapter.readFile(file.path);
+    if (!file || Number(file.fileSize || 0) > maxBytes) return null;
+    try {
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
+      const bytes = await adapter.readFile(file.path);
+      return bytes.length > maxBytes ? null : bytes;
+    } catch {
+      return null;
+    }
   }
 
   async urlToBase64Image(url: string, orgId?: string): Promise<string> {
@@ -1382,8 +1402,10 @@ export class AiMediaService {
     artifactUrl?: string;
     internal?: 'design-asset';
     namePrefix?: string;
+    storeArtifact?: boolean;
   }): Promise<{ artifactUrl?: string; storedFile?: StoredImageFile }> {
     if (
+      params.storeArtifact === false ||
       !params.artifactUrl ||
       !params.orgId ||
       !this._storageService ||
@@ -1425,6 +1447,7 @@ export class AiMediaService {
     artifactUrl?: string;
     artifactUrls?: string[];
     internal?: 'design-asset';
+    storeArtifact?: boolean;
     status?: string;
     error?: string;
     reservationId?: string;
@@ -1455,14 +1478,13 @@ export class AiMediaService {
     const sourceArtifacts = params.artifactUrls?.length
       ? params.artifactUrls
       : [params.artifactUrl];
-    const storedArtifacts: Array<{ artifactUrl?: string; storedFile?: StoredImageFile }> = [];
-    for (const [index, sourceArtifact] of sourceArtifacts.entries()) {
-      storedArtifacts.push(await this._storeSynchronousImageArtifact({
+    const storedArtifacts = await Promise.all(
+      sourceArtifacts.map((sourceArtifact, index) => this._storeSynchronousImageArtifact({
         ...params,
         artifactUrl: sourceArtifact,
         namePrefix: `ai-${params.operation}${index > 0 ? `-${index + 1}` : ''}`,
-      }));
-    }
+      })),
+    );
     const [{ artifactUrl, storedFile } = {}] = storedArtifacts;
     const provenance = await this._signProvenance(
       params.operation,
@@ -1594,6 +1616,15 @@ export class AiMediaService {
     tall: '1024x1536',
   };
 
+  private async _facadeImageArtifact(image: string): Promise<string> {
+    if (/^(?:data:|https?:\/\/|\/uploads\/)/i.test(image)) return image;
+    const detected = await fromBuffer(Buffer.from(image, 'base64')).catch(() => undefined);
+    const mime = detected?.mime === 'image/jpeg' || detected?.mime === 'image/webp'
+      ? detected.mime
+      : 'image/png';
+    return `data:${mime};base64,${image}`;
+  }
+
   // Filter stored org default settings to the image-bucket keys before they are
   // spread into an image adapter input (image path only — other operations pass
   // their settings through unchanged).
@@ -1611,7 +1642,7 @@ export class AiMediaService {
   // behaviour-preserving fallback for orgs with no image-capable media provider.
   async generateImageResult(
     prompt: string,
-    options?: { size?: string; aspect?: 'square' | 'wide' | 'tall'; orgId?: string; userId?: string; isVertical?: boolean; sourceUrl?: string; signal?: AbortSignal },
+    options?: ImageGenerationOptions,
   ): Promise<ImageGenerationResult> {
     const size = options?.size || (options?.isVertical ? '1024x1536' : undefined);
     // A data: URI source (image-to-image from a pasted/unsaved image) is
@@ -1639,7 +1670,7 @@ export class AiMediaService {
 
   private async _generateImageResultWithSource(
     prompt: string,
-    options: { size?: string; aspect?: 'square' | 'wide' | 'tall'; orgId?: string; userId?: string; isVertical?: boolean; sourceUrl?: string; signal?: AbortSignal } | undefined,
+    options: ImageGenerationOptions | undefined,
     size: string | undefined,
     sourceUrl: string | undefined,
   ): Promise<ImageGenerationResult> {
@@ -1673,21 +1704,23 @@ export class AiMediaService {
         providerAccepted = true;
         const first = result.image || result.images?.[0];
         if (!first) throw new Error('adapter returned no image');
+        const sourceArtifacts = result.images?.length ? result.images : [first];
         const persisted = await this._persistJob({
           operation: 'image',
           provider: candidate.adapter.identifier,
           model: result.metadata?.model,
           orgId: options?.orgId,
           userId: options?.userId,
-          artifactUrl: first,
-          artifactUrls: [first, ...(result.images?.slice(1) || [])],
+          artifactUrl: sourceArtifacts[0],
+          artifactUrls: sourceArtifacts,
+          storeArtifact: options?.storeArtifact === true,
           reservationId,
           signal: options?.signal,
         });
         spendRecorded = persisted.spendRecorded;
         const storedImages = persisted.artifactUrls?.length
           ? persisted.artifactUrls.filter((artifact): artifact is string => !!artifact)
-          : [persisted.artifactUrl || first];
+          : [persisted.artifactUrl || sourceArtifacts[0]];
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
           image: storedImages[0],
@@ -1727,9 +1760,7 @@ export class AiMediaService {
     // provider/model that actually generated the image — the facade may have
     // served it from the configured image fallback rather than the org's
     // active provider, so re-resolving the active config here would mislabel it.
-    const generatedArtifact = /^(?:data:|https?:\/\/|\/)/i.test(generated.image)
-      ? generated.image
-      : `data:image/png;base64,${generated.image}`;
+    const generatedArtifact = await this._facadeImageArtifact(generated.image);
     const persisted = await this._persistJob({
       operation: 'image',
       provider: generated.providerId,
@@ -1737,6 +1768,7 @@ export class AiMediaService {
       orgId: options?.orgId,
       userId: options?.userId,
       artifactUrl: generatedArtifact,
+      storeArtifact: options?.storeArtifact === true,
       signal: options?.signal,
     });
 
@@ -1751,7 +1783,7 @@ export class AiMediaService {
 
   async generateImage(
     prompt: string,
-    options?: { size?: string; aspect?: 'square' | 'wide' | 'tall'; orgId?: string; userId?: string; isVertical?: boolean; sourceUrl?: string; signal?: AbortSignal },
+    options?: ImageGenerationOptions,
   ): Promise<string> {
     const result = await this.generateImageResult(prompt, options);
     return result.image || '';
@@ -2348,7 +2380,10 @@ export class AiMediaService {
     );
   }
 
-  async upscaleImage(imageUrl: string, options?: { orgId?: string; userId?: string; scale?: number }): Promise<string> {
+  async upscaleImage(
+    imageUrl: string,
+    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean },
+  ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2387,6 +2422,7 @@ export class AiMediaService {
             orgId: options?.orgId,
             userId: options?.userId,
             artifactUrl: result,
+            storeArtifact: options?.storeArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2409,7 +2445,10 @@ export class AiMediaService {
     }
   }
 
-  async removeBackground(imageUrl: string, options?: { orgId?: string; userId?: string }): Promise<string> {
+  async removeBackground(
+    imageUrl: string,
+    options?: { orgId?: string; userId?: string; storeArtifact?: boolean },
+  ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2451,6 +2490,7 @@ export class AiMediaService {
             orgId: options?.orgId,
             userId: options?.userId,
             artifactUrl: result,
+            storeArtifact: options?.storeArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2487,6 +2527,7 @@ export class AiMediaService {
       input?: MediaGenerateOptions['input'];
       modelByProvider?: Record<string, string>;
       internal?: 'design-asset';
+      storeArtifact?: boolean;
     },
   ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
@@ -2537,6 +2578,7 @@ export class AiMediaService {
             userId: options?.userId,
             artifactUrl: result,
             internal: options?.internal,
+            storeArtifact: options?.storeArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2746,11 +2788,11 @@ export class AiMediaService {
     imageUrl: string,
     maskUrl: string,
     prompt: string | undefined,
-    options?: { orgId?: string },
+    options?: { orgId?: string; storeArtifact?: boolean },
   ): Promise<string> {
     return this.inpaintImage(imageUrl, maskUrl, buildOutpaintPrompt(prompt), {
       ...options,
-      internal: 'design-asset',
+      storeArtifact: false,
       modelByProvider: { replicate: 'black-forest-labs/flux-fill-pro' },
       input: { prompt_upsampling: false },
     });
@@ -2760,7 +2802,7 @@ export class AiMediaService {
     imageUrl: string,
     mode: OutpaintMode,
     prompt?: string,
-    options?: { orgId?: string },
+    options?: { orgId?: string; storeArtifact?: boolean },
   ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
@@ -2801,6 +2843,7 @@ export class AiMediaService {
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
             artifactUrl: result,
+            storeArtifact: options?.storeArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;

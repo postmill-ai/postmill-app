@@ -6620,8 +6620,15 @@ export class AiDesignerComposerService implements OnModuleInit {
       const patches = await applyKnockouts(
         toResolve,
         {
-          removeBackground: (url, org) => media.imageBgRemove(org ?? orgId, url),
+          removeBackground: (url, org) => media.imageBgRemove(
+            org ?? orgId,
+            url,
+            undefined,
+            { storeArtifact: false },
+          ),
           importFromUrl: async (url) => {
+            const stored = await fileService.getFileByPath?.(orgId, url).catch(() => null);
+            if (stored) return stored;
             const file = await fileService.importFromUrl(orgId, {
               url,
               name: 'subject-knockout',

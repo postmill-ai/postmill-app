@@ -485,7 +485,7 @@ describe('AiMediaService', () => {
       });
       const { service } = setup([adapter]);
 
-      const result = await service.generateImageResult('two cats', { orgId: 'org-1' });
+      const result = await service.generateImageResult('two cats', { orgId: 'org-1', storeArtifact: true });
       expect(result).toEqual({
         multi: true,
         image: 'https://x/1.png',
@@ -1829,7 +1829,7 @@ describe('AiMediaService', () => {
       const { service } = setup([adapter]);
       const save = mockArtifactStorage(service);
 
-      const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
+      const result = await service.generateImageResult('a cat', { orgId: 'org-1', storeArtifact: true });
 
       expect(save).toHaveBeenCalledWith(
         'org-1',
@@ -1851,7 +1851,7 @@ describe('AiMediaService', () => {
       const service = bareService();
       const save = mockArtifactStorage(service);
 
-      const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
+      const result = await service.generateImageResult('a cat', { orgId: 'org-1', storeArtifact: true });
 
       expect(save).toHaveBeenCalledWith(
         'org-1',
@@ -1882,7 +1882,7 @@ describe('AiMediaService', () => {
       const service = bareService();
       const save = mockArtifactStorage(service);
 
-      await service.generateImageResult('a cat', { orgId: 'org-1' });
+      await service.generateImageResult('a cat', { orgId: 'org-1', storeArtifact: true });
 
       expect(save).toHaveBeenCalledWith(
         'org-1',
@@ -1892,11 +1892,56 @@ describe('AiMediaService', () => {
       );
     });
 
+    it('detects raw JPEG facade base64 instead of treating it as a storage path', async () => {
+      const sharp = (await import('sharp')).default;
+      const jpeg = await sharp({
+        create: {
+          width: 1,
+          height: 1,
+          channels: 3,
+          background: { r: 20, g: 40, b: 60 },
+        },
+      }).jpeg().toBuffer();
+      const image = jpeg.toString('base64');
+      expect(image.startsWith('/9j/')).toBe(true);
+      mockImageModelGenerateWithMetadata.mockResolvedValue({
+        image,
+        providerId: 'openai',
+        modelId: 'gpt-image-1',
+      });
+      const service = bareService();
+      const save = mockArtifactStorage(service);
+
+      await service.generateImageResult('a cat', { orgId: 'org-1', storeArtifact: true });
+
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        `data:image/jpeg;base64,${image}`,
+        'ai-image',
+        { source: 'ai-media', maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES },
+      );
+    });
+
+    it('does not store generation artifacts unless the caller opts in', async () => {
+      const adapter = makeAdapter('replicate', { image: true });
+      const { service } = setup([adapter]);
+      const save = mockArtifactStorage(service);
+
+      const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
+
+      expect(save).not.toHaveBeenCalled();
+      expect(result.image).toBe('https://provider.example.com/replicate.png');
+      expect(result.storedFile).toBeUndefined();
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ artifactUrl: 'https://provider.example.com/replicate.png' }),
+      );
+    });
+
     it('stores every image in a multi-image result', async () => {
       const adapter = makeAdapter('replicate', { image: true }, {
         generateImage: vi.fn().mockResolvedValue({
           multi: true,
-          image: 'https://replicate.delivery/first.png',
+          image: 'https://replicate.delivery/not-in-the-image-list.png',
           images: [
             'https://replicate.delivery/first.png',
             'https://replicate.delivery/second.png',
@@ -1914,9 +1959,14 @@ describe('AiMediaService', () => {
         }),
       );
 
-      const result = await service.generateImageResult('two cats', { orgId: 'org-1' });
+      const result = await service.generateImageResult('two cats', { orgId: 'org-1', storeArtifact: true });
 
       expect(save).toHaveBeenCalledTimes(2);
+      expect(save.mock.calls[0].slice(0, 3)).toEqual([
+        'org-1',
+        'https://replicate.delivery/first.png',
+        'ai-image',
+      ]);
       expect(save.mock.calls[1].slice(0, 3)).toEqual([
         'org-1',
         'https://replicate.delivery/second.png',
@@ -1957,7 +2007,7 @@ describe('AiMediaService', () => {
         }),
       };
 
-      const result = await service.generateImageResult('a large image', { orgId: 'org-1' });
+      const result = await service.generateImageResult('a large image', { orgId: 'org-1', storeArtifact: true });
 
       expect(result.image).toBe('/uploads/org-1/large.png');
       expect(writeBuffer.mock.calls[0][0]).toHaveLength(largePng.length);
@@ -1989,6 +2039,7 @@ describe('AiMediaService', () => {
       const result = await service.generateImageResult('a cat', {
         orgId: 'org-1',
         userId: 'user-1',
+        storeArtifact: true,
         signal: controller.signal,
       });
 
@@ -2063,6 +2114,32 @@ describe('AiMediaService', () => {
           operation: testCase.operation,
           artifactUrl: stored.path,
         }),
+      );
+    });
+
+    it('does not leave intermediate files for caller-owned outpaint flows', async () => {
+      const adapter = makeAdapter('replicate', { outpaint: true, inpaint: true }, {
+        outpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/element.png'),
+        inpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/page.png'),
+      });
+      const { service } = setup([adapter]);
+      const save = mockArtifactStorage(service);
+
+      await expect(service.outpaintImage('https://x/source.png', 'left', 'more ocean', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      })).resolves.toBe('https://replicate.delivery/element.png');
+      await expect(service.outpaintPage('https://x/page.png', 'https://x/mask.png', undefined, {
+        orgId: 'org-1',
+      })).resolves.toBe('https://replicate.delivery/page.png');
+
+      expect(save).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).toHaveBeenCalledTimes(2);
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ artifactUrl: 'https://replicate.delivery/element.png' }),
+      );
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ artifactUrl: 'https://replicate.delivery/page.png' }),
       );
     });
 
@@ -2469,6 +2546,39 @@ describe('AiMediaService', () => {
 
       expect(result).toBe(`data:image/png;base64,${png.toString('base64')}`);
       expect(readFile).toHaveBeenCalledWith('/uploads/org/image.png');
+    });
+
+    it('falls back when the storage adapter cannot resolve or read a file', async () => {
+      const service = bareService();
+      const file = { id: 'file-1', path: '/uploads/org/image.png', fileSize: 100 };
+      (service as any)._fileService = {
+        getFileByPath: vi.fn().mockResolvedValue(file),
+      };
+      (service as any)._storageService = {
+        resolveAdapterForFile: vi.fn().mockRejectedValue(new Error('rotated config')),
+      };
+
+      await expect(service.readStoredImage(
+        'http://localhost:4200/uploads/org/image.png',
+        'org-1',
+      )).resolves.toBeNull();
+    });
+
+    it('uses the recorded file size to avoid reading an oversized object', async () => {
+      const service = bareService();
+      const resolveAdapterForFile = vi.fn();
+      (service as any)._fileService = {
+        getFileByPath: vi.fn().mockResolvedValue({
+          id: 'file-1',
+          path: '/uploads/org/image.png',
+          fileSize: IMAGE_SOURCE_MAX_BYTES + 1,
+        }),
+      };
+      (service as any)._storageService = { resolveAdapterForFile };
+
+      await expect(service.readStoredImage('/uploads/org/image.png', 'org-1'))
+        .resolves.toBeNull();
+      expect(resolveAdapterForFile).not.toHaveBeenCalled();
     });
   });
 
@@ -3427,7 +3537,7 @@ describe('AiMediaService', () => {
         expect.stringMatching(/^Extend only the existing background[\s\S]*Additional guidance for the new background only: more burgundy gradient$/),
         {
           orgId: 'org-1',
-          internal: 'design-asset',
+          storeArtifact: false,
           modelByProvider: { replicate: 'black-forest-labs/flux-fill-pro' },
           input: { prompt_upsampling: false },
         },

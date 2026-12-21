@@ -26,6 +26,7 @@ const makeService = () => {
     textToImage: vi.fn().mockResolvedValue('https://example.com/img.png'),
   };
   const fileService = {
+    getFileByPath: vi.fn().mockResolvedValue(null),
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
     saveGeneratedMedia: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
   };
@@ -80,6 +81,24 @@ describe('AiDesignerAssetService', () => {
       expect.any(String),
       expect.any(Object)
     );
+  });
+
+  it('reuses a generated localhost file instead of importing it again', async () => {
+    const { service, aiDefaults, fileService, stockMedia } = makeService();
+    const stored = {
+      id: 'stored-file',
+      path: 'http://localhost:4200/uploads/org-1/generated.png',
+    };
+    aiDefaults.textToImage.mockResolvedValue(stored.path);
+    fileService.getFileByPath.mockResolvedValue(stored);
+
+    const response = await (service as any)._handler(makeContext());
+    const parsed = JSON.parse(response.content);
+
+    expect(parsed.assets.s1).toMatchObject({ fileId: 'stored-file', source: 'generate' });
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
+    expect(stockMedia.searchPhotos).not.toHaveBeenCalled();
+    expect(aiDefaults.textToImage.mock.calls[0][2].storeArtifact).toBe(false);
   });
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
@@ -1117,6 +1136,7 @@ describe('AiDesignerAssetService intrinsic size analysis (round 7 workstream D)'
       path: `http://localhost:4200/uploads/${uploadPath}`,
     };
     const fileService = {
+      getFileByPath: vi.fn().mockResolvedValue(null),
       importFromUrl: vi.fn().mockResolvedValue(file),
       saveGeneratedMedia: vi.fn().mockResolvedValue(file),
     };

@@ -392,7 +392,7 @@ export class AiUserController {
         case 'image': {
           const url = await this._aiMediaService.generateImage(
             body.prompt || '',
-            { size: body.size, orgId, userId },
+            { size: body.size, orgId, userId, storeArtifact: false },
           );
           return { url };
         }
@@ -422,14 +422,14 @@ export class AiUserController {
         case 'upscale': {
           const url = await this._aiMediaService.upscaleImage(
             body.imageUrl || '',
-            { orgId },
+            { orgId, storeArtifact: false },
           );
           return { url };
         }
         case 'bg-remove': {
           const url = await this._aiMediaService.removeBackground(
             body.imageUrl || '',
-            { orgId },
+            { orgId, storeArtifact: false },
           );
           return { url };
         }
@@ -438,7 +438,7 @@ export class AiUserController {
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
-            { orgId },
+            { orgId, storeArtifact: false },
           );
           return { url };
         }

@@ -397,14 +397,18 @@ export class AiDesignerAssetService implements OnModuleInit {
           // (MediaGenerateOptions carries no signal), so a cancel lands here:
           // skip importing/writing the result and stop the resolve path.
           throwIfAborted(signal);
-          if (url.startsWith('https:')) {
-            const file = await this._fileService.importFromUrl(orgId, {
-              url,
-              name: need.brief.slice(0, 40),
-              aiDesigner: 'asset',
-              aiDesignerSessionId: sessionId,
-            });
-            return await this._toResult(need, file, 'generate');
+          if (url.startsWith('https:') || url.startsWith('http:') || url.startsWith('/')) {
+            const stored = await this._fileService.getFileByPath(orgId, url).catch(() => null);
+            if (stored) return await this._toResult(need, stored, 'generate');
+            if (url.startsWith('https:')) {
+              const file = await this._fileService.importFromUrl(orgId, {
+                url,
+                name: need.brief.slice(0, 40),
+                aiDesigner: 'asset',
+                aiDesignerSessionId: sessionId,
+              });
+              return await this._toResult(need, file, 'generate');
+            }
           }
           if (url.startsWith('data:')) {
             const file = await this._importDataUrl(orgId, url, need.brief, sessionId);
@@ -533,6 +537,7 @@ export class AiDesignerAssetService implements OnModuleInit {
           this._aiDefaults.imageToImage(orgId, prompt, sourceUrl, {
             signal: attempt.signal,
             userId,
+            storeArtifact: false,
           }),
           timeoutMs,
           {
@@ -563,6 +568,7 @@ export class AiDesignerAssetService implements OnModuleInit {
           aspect: need.aspect,
           signal: attempt.signal,
           userId,
+          storeArtifact: false,
         }),
         timeoutMs,
         {

@@ -320,7 +320,8 @@ export class MediaController {
     org: Organization,
     prompt: string,
     isPicturePrompt: boolean,
-    userId?: string
+    userId?: string,
+    storeArtifact = false
   ): Promise<ImageGenerationResult> {
     try {
       if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -347,7 +348,13 @@ export class MediaController {
           );
         }
       }
-      return await this._aiDefaults.textToImageResult(org.id, finalPrompt, userId ? { userId } : undefined);
+      return await this._aiDefaults.textToImageResult(
+        org.id,
+        finalPrompt,
+        userId || storeArtifact
+          ? { ...(userId ? { userId } : {}), ...(storeArtifact ? { storeArtifact: true } : {}) }
+          : undefined,
+      );
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -388,7 +395,7 @@ export class MediaController {
     // `_generateImageResult` is the billing boundary: once it resolves, the org
     // has paid for an image and every later failure must leave a durable
     // record for the requester instead of only a transient error.
-    const generated = await this._generateImageResult(org, prompt, true, user?.id);
+    const generated = await this._generateImageResult(org, prompt, true, user?.id, true);
     let saved: { id: string; path: string; name: string } | undefined = generated.storedFile;
     if (!saved) {
       const url = generated.image || '';
@@ -525,7 +532,7 @@ export class MediaController {
         body.imageUrl,
         body.mode,
         body.prompt,
-        { orgId: org.id }
+        { orgId: org.id, storeArtifact: false }
       ),
     };
   }
