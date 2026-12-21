@@ -5,7 +5,7 @@ import { CommentInbox } from '@postmill-ai/frontend/components/comments/comment.
 
 const RepliesPage: FC = () => {
   return (
-    <div className="flex-1 flex flex-col min-h-0 min-w-0 p-[24px] mobile:p-[16px]">
+    <div className="flex-1 flex flex-col min-h-0 min-w-0 p-[20px] mobile:p-[16px]">
       <CommentInbox />
     </div>
   );

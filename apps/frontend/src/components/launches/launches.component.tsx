@@ -233,7 +233,7 @@ export const LaunchesComponent = () => {
       <CalendarWeekProvider integrations={sortedIntegrations}>
         <LaunchesAgentContext />
         <PostDeepLink />
-        <div className="bg-newBgColorInner flex-1 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
+        <div className="bg-newBgColorInner flex-1 min-w-0 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
           <UndatedDraftsTray />
           {error ? (
             <div className="flex-1 flex items-center justify-center">

@@ -315,7 +315,11 @@ describe('FileManager sidebar', () => {
   it('keeps page chrome on the standalone /files page', async () => {
     renderManager();
 
-    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Manage your images, videos, and files')).toBeTruthy()
+    );
+    // The app header already names the page "Files"; no second title here.
+    expect(screen.queryByText('File Library')).toBeNull();
     expect(screen.getByText(/Trash/)).toBeTruthy();
   });
 
@@ -323,7 +327,9 @@ describe('FileManager sidebar', () => {
     mockPermissionAllowed = false;
     renderManager();
 
-    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Manage your images, videos, and files')).toBeTruthy()
+    );
     expect(screen.queryByTestId('uploader')).toBeNull();
   });
 

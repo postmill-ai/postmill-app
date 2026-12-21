@@ -119,7 +119,7 @@ export const ChannelFilterSelect: FC<{
           onClick={() => setOpen((v) => !v)}
           aria-haspopup="listbox"
           aria-expanded={open}
-          className="flex w-full items-center gap-[10px] px-[12px] py-[6px] rounded-full border border-newColColor bg-newBgColor hover:bg-boxHover transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
+          className="flex w-full items-center gap-[10px] px-[12px] h-[38px] rounded-full border border-newColColor bg-newBgColor hover:bg-boxHover transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
         >
           <div className="flex space-x-[-10px]">
             {selectedList.slice(0, 4).map((integration) => (
@@ -136,7 +136,7 @@ export const ChannelFilterSelect: FC<{
               </div>
             )}
             {selectedList.length === 0 && (
-              <div className="text-[13px] text-newTableText">
+              <div className="text-[13px] text-textColor">
                 {t('all_channels', 'All channels')}
               </div>
             )}

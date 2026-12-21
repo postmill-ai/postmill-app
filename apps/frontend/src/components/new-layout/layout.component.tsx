@@ -9,6 +9,8 @@ const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
   {
     ssr: false,
+    // Hold the toggle's slot while the chunk loads so the header icons don't shift.
+    loading: () => <div className="w-[36px] h-[36px]" aria-hidden="true" />,
   }
 );
 
@@ -233,7 +235,8 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
                       <div
                         id="left-menu"
                         className={clsx(
-                          'fixed h-full w-[64px] inset-s-[17px] flex flex-1 top-0'
+                          // Centred in the 80px rail (which starts 12px in): 4px either side.
+                          'fixed h-full w-[72px] inset-s-[16px] flex flex-1 top-0'
                         )}
                       >
                         <div className="flex flex-col h-full gap-[32px] flex-1 py-[12px]">
@@ -279,12 +282,13 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
                         <div className="flex gap-[20px] text-textItemBlur items-center">
                           {/* Secondary utilities collapse into the avatar menu on mobile. */}
                           <div className="contents mobile:hidden">
-                            <div className="flex items-center justify-center w-[36px] h-[36px]">
+                            {/* No streak: drop the empty slot and the divider after it. */}
+                            <div className="flex items-center justify-center w-[36px] h-[36px] empty:hidden">
                               <StreakComponent />
                             </div>
-                            <div className="w-px h-[20px] bg-blockSeparator" />
+                            <div className="w-px h-[20px] bg-blockSeparator [:empty+&]:hidden" />
                             <OrganizationSelector />
-                            <div className="hover:text-newTextColor flex items-center justify-center w-[36px] h-[36px]">
+                            <div className="flex items-center justify-center w-[36px] h-[36px]">
                               <ModeComponent />
                             </div>
                             <div className="flex items-center justify-center w-[36px] h-[36px] empty:hidden">
@@ -365,7 +369,7 @@ const CreateMenu = () => {
         aria-haspopup={true}
         aria-label={t('create_new', 'Create new')}
         title={t('create_new', 'Create new')}
-        className="flex items-center gap-[4px] h-[32px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+        className="flex items-center gap-[4px] h-[36px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         <svg
           width="18"

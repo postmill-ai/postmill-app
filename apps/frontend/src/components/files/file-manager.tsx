@@ -33,7 +33,7 @@ import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
-import { FilterIcon, MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { FilterIcon, MediaIcon, TrashIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 
@@ -1163,10 +1163,10 @@ export const FileManager: FC<{
         {/* Page chrome belongs to the /files page, not to a picker. Embedded in
             the media picker this rendered a "File Library" heading and a second
             Upload button inside the dialog, on top of the picker's own header
-            and drop zone. */}
+            and drop zone. The app header already names the page "Files", so
+            no title here either. */}
         {standalone && (
           <PageHeader
-            title={t('file_library', 'File Library')}
             description={t('manage_your_images_videos_and_files', 'Manage your images, videos, and files')}
             action={
               canCreateMedia ? (
@@ -1352,9 +1352,10 @@ export const FileManager: FC<{
               {standalone && (
                 <button
                   onClick={() => setShowTrash(!showTrash)}
-                  className="px-[12px] h-[44px] rounded-[8px] border border-newColColor text-[13px] text-textColor hover:bg-boxHover transition-colors"
+                  className="px-[12px] h-[44px] rounded-[8px] border border-newColColor text-[13px] text-textColor hover:bg-boxHover transition-colors flex items-center gap-[6px]"
                 >
-                  🗑️ {t('trash', 'Trash')}
+                  <TrashIcon size={16} aria-hidden="true" />
+                  {t('trash', 'Trash')}
                 </button>
               )}
             </div>

@@ -332,7 +332,9 @@ describe('BrandList', () => {
     brandsState = { data: [], isLoading: false, mutate: refetchBrandsMock };
     rerender(<BrandList />);
     expect(screen.getByText('No brands yet', { exact: true })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '+ New brand' })).toBeTruthy();
+    // The empty state carries the create action; no second "+ New brand" tile.
+    expect(screen.getByRole('button', { name: 'Create your first brand' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '+ New brand' })).toBeNull();
 
     brandsState = {
       data: undefined,

@@ -4,7 +4,6 @@ import React, { useEffect } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -71,7 +70,6 @@ export const TemplateStoreTab = () => {
   if (error || !data) {
     return (
       <div className="max-w-[760px]">
-        <PageHeader title={t('template_store', 'Template Store')} />
         <div role="alert" className="rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[24px]">
           <div className="text-[16px] font-[600] text-textColor">{t('template_store_status_error_title', 'Could not load the store connection')}</div>
           <p className="mt-[6px] text-[13px] text-newTableText">{t('template_store_status_error_description', 'Check your connection and try again.')}</p>
@@ -87,12 +85,8 @@ export const TemplateStoreTab = () => {
   const repair = data.pairing?.needsRepair;
 
   return (
+    // The settings layout already shows this page's title and description.
     <div className="max-w-[900px] flex flex-col gap-[22px]">
-      <PageHeader
-        title={t('template_store', 'Template Store')}
-        description={t('template_store_settings_description', 'Connect this workspace to sell Designer templates and follow their review status.')}
-      />
-
       {(wrongOrganization || denied) && (
         <section className="rounded-[12px] border border-priorityMedium/40 bg-priorityMedium/5 p-[18px]" aria-live="polite">
           <h2 className="text-[15px] font-[600] text-textColor">

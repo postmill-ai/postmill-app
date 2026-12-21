@@ -2,7 +2,7 @@
 
 import { FC, useEffect, useMemo, useRef, useState } from 'react';
 import DrawChart from 'chart.js/auto';
-import { resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { resolveCSSVar, useCSSToken, applyChartFont } from '../kit/chart-theme';
 
 function resolveChartColors(): string[] {
   return [
@@ -72,6 +72,8 @@ export const PieChart: FC<PieChartProps> = ({
 
   useEffect(() => {
     if (!ref.current || !processed.length) return;
+
+    applyChartFont(DrawChart);
 
     chartRef.current = new DrawChart(ref.current, {
       type: 'doughnut',

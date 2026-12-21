@@ -202,7 +202,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                     <div
                       key={`section-${item.section}`}
                       className={clsx(
-                        'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[4px] mt-[8px] mb-[2px]',
+                        'text-[10px] font-semibold text-newTableText uppercase tracking-wider px-[10px] mt-[8px] mb-[2px]',
                         collapsed && 'hidden'
                       )}
                     >

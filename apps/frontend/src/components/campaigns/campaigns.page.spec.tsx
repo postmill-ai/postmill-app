@@ -106,19 +106,19 @@ beforeEach(() => {
 });
 
 describe('CampaignsPage RBAC', () => {
-  it('hides New and does not open creation from ?new=1 for a viewer', async () => {
+  it('hides New campaign and does not open creation from ?new=1 for a viewer', async () => {
     permissions = {};
     searchParams = new URLSearchParams('new=1');
     render(<CampaignsPage />);
 
-    expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New campaign' })).toBeNull();
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/campaigns'));
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
   it('opens the existing create modal when posts:create is allowed', () => {
     render(<CampaignsPage />);
-    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
     expect(mockOpenModal).toHaveBeenCalledTimes(1);
   });
 

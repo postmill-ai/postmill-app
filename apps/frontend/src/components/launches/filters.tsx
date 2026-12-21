@@ -278,7 +278,7 @@ export const Filters = () => {
   const viewToggle = (
     <div
       data-tour="posts-views"
-      className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]"
+      className="flex flex-row items-center h-[42px] px-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500]"
     >
       <button type="button"
         onClick={setCalendarView}
@@ -689,7 +689,7 @@ export const Filters = () => {
   return (
     <>
       {/* Header — navigation stays visible on desktop; mobile retains the compact controls. */}
-      <div className="text-textColor flex flex-row gap-[8px] items-center select-none">
+      <div className="text-textColor flex flex-row flex-wrap gap-[8px] items-center select-none">
         <div className="flex items-center gap-[4px] mobile:hidden">
           <button
             type="button"
@@ -745,14 +745,25 @@ export const Filters = () => {
             {t('today', 'Today')}
           </button>
         </div>
-        <div className="flex-1 min-w-0 flex items-baseline gap-[8px]">
-          <span className="text-[14px] font-[600] text-textColor shrink-0">
+        {/* Laptop widths: the Day/Week/Month switch beside it already names the
+            window, so drop the word and let the dates wrap instead of truncating.
+            Phones hide that switch, so they keep the word and give the label its
+            own row above the actions. */}
+        <div className="flex-1 min-w-0 mobile:basis-full flex items-baseline gap-[8px]">
+          <span
+            className={clsx(
+              'text-[14px] font-[600] text-textColor shrink-0',
+              !calendar.customRange &&
+                '[@media(min-width:1026px)_and_(max-width:1400px)]:hidden'
+            )}
+          >
             {calendar.customRange
               ? t('custom', 'Custom')
               : t(rangeMode, rangeMode.charAt(0).toUpperCase() + rangeMode.slice(1))}
           </span>
-          <span className="text-[13px] text-newTableText truncate">
-            {getDisplayText()}
+          <span className="min-w-0 text-[13px] leading-[1.25] text-newTableText">
+            {/* Keep each date whole so a wrapped range breaks at the dash. */}
+            {getDisplayText().replace(/(\w{3}) (\d{1,2}), (\d{4})/g, '$1\u00a0$2,\u00a0$3')}
           </span>
         </div>
         <OverflowTabs
@@ -798,7 +809,11 @@ export const Filters = () => {
             onChange={(e) => calendar.setContentSearch(e.target.value)}
             placeholder={t('search_posts', 'Search posts...')}
             aria-label={t('search_posts', 'Search posts')}
-            className="w-[190px] h-[42px] ps-[32px] pe-[26px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary placeholder:text-newTableText"
+            className={clsx(
+              'w-[240px] maxMedia:w-[220px] h-[42px] ps-[32px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary placeholder:text-newTableText',
+              // Room for the clear button only once there is something to clear.
+              calendar.contentSearch ? 'pe-[26px]' : 'pe-[10px]'
+            )}
           />
           {!!calendar.contentSearch && (
             <button

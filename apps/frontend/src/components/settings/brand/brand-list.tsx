@@ -318,7 +318,8 @@ export const BrandList = () => {
                 </article>
               );
             })}
-            {canCreate ? (
+            {/* With no brands the empty state above already offers "Create your first brand". */}
+            {canCreate && brands?.length ? (
               <div role="listitem" className="min-w-0">
                 <Button
                   secondary

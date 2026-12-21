@@ -290,7 +290,7 @@ const NotificationComponent = () => {
         type="button"
         aria-label={t('notifications', 'Notifications')}
         onClick={changeShow}
-        className="relative cursor-pointer"
+        className="relative flex items-center justify-center cursor-pointer"
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"

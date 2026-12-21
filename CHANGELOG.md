@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Avatars without a photo:** members whose email has no Gravatar get a coloured circle with their initials instead of a broken image (user menu, member profile, team list, campaign notes). The team list no longer sends member names to ui-avatars.com.
 - **Composer footer:** when editing a post, Delete Post no longer overlaps the Repeat control; if the footer does not fit on one row, the publish controls move to a second row.
 - **Render queue previews:** finished jobs preview as what they produced; design-export ZIPs get a Download button and images show as images instead of broken 0:00 video players.
+- **Top bar:** the theme toggle, create menu, notifications bell and avatar share one height and centre line; the empty streak slot and its stray divider no longer show when there is no streak; the theme toggle is a labelled button keyboard and screen-reader users can reach.
+- **Posts page on laptops and phones:** the toolbar wraps instead of pushing the view switch, filter button, Sunday column and post cards off the right edge (1280px laptops and phones); the calendar tour's highlight follows its control once the page settles.
+- **Page alignment:** Brand Studio fills the width like Home; Home, Campaigns, Analytics and Inbox line their content up with the page title; Settings and Media sidebar section labels line up with their items; same-row cards on Home are equal height.
+- **Repeated page titles:** Inbox, Files, the Settings overview and Settings → Template Store no longer repeat the title already shown in the top bar.
+- **Controls:** toolbar buttons on Posts and Analytics share one height; the Posts search placeholder is no longer cut off; analytics charts use the app font; the Files trash button uses the app's icon instead of an emoji; bordered tab pills have space between them; Campaigns' create button says New campaign; Brand Studio with no brands drops the extra "+ New brand" tile under the empty state.
 
 ### Removed
 

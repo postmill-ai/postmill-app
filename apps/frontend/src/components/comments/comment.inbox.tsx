@@ -314,7 +314,7 @@ export const CommentInbox: FC = () => {
         <button
           onClick={handleSyncNow}
           disabled={syncing}
-          className="px-[12px] py-[6px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="h-[36px] px-[14px] bg-btnPrimary text-white text-[13px] font-medium rounded-[8px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {syncing
             ? t('comment_inbox.syncing', 'Syncing...')
@@ -486,8 +486,8 @@ export const CommentInbox: FC = () => {
 
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
+      {/* The app header already names the page "Inbox". */}
       <PageHeader
-        title={t('inbox', 'Inbox')}
         description={t(
           'inbox_description',
           'Comments and replies on your posts from every channel, in one place.'

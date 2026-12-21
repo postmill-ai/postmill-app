@@ -488,7 +488,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
                   hideErrors
                   value={mainMetric.metric}
                   onChange={(event) => setChartMetric(event.target.value)}
-                  className="h-[36px] px-[10px] text-[13px]"
+                  className="h-[36px]! px-[10px]! text-[13px]!"
                 >
                   {groups.map((group) => (
                     <option key={group.metric} value={group.metric}>{group.label}</option>

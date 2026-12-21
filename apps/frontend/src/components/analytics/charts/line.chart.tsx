@@ -5,7 +5,7 @@ import DrawChart from 'chart.js/auto';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SeriesPoint } from '../utils';
-import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { hexToRgba, resolveCSSVar, useCSSToken, applyChartFont } from '../kit/chart-theme';
 import { formatAnalyticsDate } from '../date-range';
 import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
@@ -254,6 +254,8 @@ export const LineChart: FC<LineChartProps> = ({
           });
         },
       };
+
+      applyChartFont(DrawChart);
 
       chartRef.current = new DrawChart(ref.current, {
         type: 'line',
