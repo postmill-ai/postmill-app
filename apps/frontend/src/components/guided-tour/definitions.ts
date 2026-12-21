@@ -44,6 +44,57 @@ export const CREATE_POST_TOUR: GuidedTourDefinition = {
   ],
 };
 
+export const DASHBOARD_TOUR: GuidedTourDefinition = {
+  id: 'dashboard',
+  path: '/dashboard',
+  version: 1,
+  steps: [
+    {
+      id: 'actions',
+      target: 'dashboard-actions',
+      titleKey: 'guided_tour_dashboard_actions_title',
+      title: 'Start something new',
+      descriptionKey: 'guided_tour_dashboard_actions_description',
+      description: 'Create a post, a campaign, or a design right from Home.',
+    },
+    {
+      id: 'attention',
+      target: 'dashboard-attention',
+      titleKey: 'guided_tour_dashboard_attention_title',
+      title: 'See what needs you',
+      descriptionKey: 'guided_tour_dashboard_attention_description',
+      description:
+        'Failed posts, pending approvals, channels to reconnect, and unread replies collect here so nothing slips.',
+    },
+    {
+      id: 'schedule',
+      target: 'dashboard-schedule',
+      titleKey: 'guided_tour_dashboard_schedule_title',
+      title: 'Your next 7 days',
+      descriptionKey: 'guided_tour_dashboard_schedule_description',
+      description:
+        'See what goes out this week. Use Fill on an empty day to plan a post for it.',
+    },
+    {
+      id: 'performance',
+      target: 'dashboard-performance',
+      titleKey: 'guided_tour_dashboard_performance_title',
+      title: 'Your week in numbers',
+      descriptionKey: 'guided_tour_dashboard_performance_description',
+      description:
+        'Engagement, published and scheduled posts, and unread replies at a glance. View all opens Analytics.',
+    },
+    {
+      id: 'customize',
+      target: 'dashboard-customize',
+      titleKey: 'guided_tour_dashboard_customize_title',
+      title: 'Make Home yours',
+      descriptionKey: 'guided_tour_dashboard_customize_description',
+      description: 'Choose which sections Home shows.',
+    },
+  ],
+};
+
 export const POSTS_TOUR: GuidedTourDefinition = {
   id: 'posts-calendar',
   path: '/posts',
@@ -124,6 +175,7 @@ export const DESIGNER_START_TOUR: GuidedTourDefinition = {
 };
 
 export const GUIDED_TOUR_DEFINITIONS = [
+  DASHBOARD_TOUR,
   CREATE_POST_TOUR,
   POSTS_TOUR,
   DESIGNER_START_TOUR,

@@ -131,7 +131,7 @@ export const CustomizePopover: FC<CustomizePopoverProps> = ({ sections }) => {
   }, [open]);
 
   return (
-    <div className="relative inline-flex">
+    <div data-tour="dashboard-customize" className="relative inline-flex">
       <span ref={buttonRef} className="inline-flex">
         <Button
           secondary

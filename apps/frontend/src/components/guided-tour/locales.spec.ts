@@ -37,6 +37,7 @@ const english = readCatalog('en');
 describe('guided tour definitions and locale catalogs', () => {
   it('defines 3–5 ordered steps with unique ids and targets', () => {
     expect(GUIDED_TOUR_DEFINITIONS.map((definition) => definition.id)).toEqual([
+      'dashboard',
       'create-post',
       'posts-calendar',
       'designer-start',

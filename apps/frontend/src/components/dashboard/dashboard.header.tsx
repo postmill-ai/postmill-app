@@ -60,7 +60,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-[8px]">
+      <div data-tour="dashboard-actions" className="flex flex-wrap items-center gap-[8px]">
         {showBriefButton && (
           <Button
             secondary

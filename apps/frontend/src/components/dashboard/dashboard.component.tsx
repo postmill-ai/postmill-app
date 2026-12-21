@@ -36,6 +36,8 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { HelpCircleIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ANALYTICS_USAGE_HREF, MEDIA_QUEUE_HREF } from './destinations';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { DASHBOARD_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 
 dayjs.extend(localizedFormat);
 
@@ -43,6 +45,7 @@ export { greetingForUser };
 
 export const DashboardComponent = () => {
   const [briefOpen, setBriefOpen] = useState(false);
+  useGuidedTourRegistration({ definition: DASHBOARD_TOUR, enabled: true });
   const aiActive = useAiActive();
   const t = useT();
   const { data: summary, isLoading: summaryLoading } = useDashboardSummary();
@@ -192,7 +195,7 @@ export const DashboardComponent = () => {
           <DashboardSetup />
         </div>
 
-        <div className="lg:col-span-12 order-1 lg:order-2">
+        <div data-tour="dashboard-attention" className="lg:col-span-12 order-1 lg:order-2">
           <SectionCard
             id="attention"
             title={t('needs_attention', 'Needs attention')}
@@ -212,7 +215,7 @@ export const DashboardComponent = () => {
           </SectionCard>
         </div>
 
-        <div className="lg:col-span-12 order-2 lg:order-5">
+        <div data-tour="dashboard-schedule" className="lg:col-span-12 order-2 lg:order-5">
           <SectionCard
             id="schedule"
             title={t('next_7_days', 'Next 7 days')}
@@ -227,7 +230,7 @@ export const DashboardComponent = () => {
           </SectionCard>
         </div>
 
-        <div className="lg:col-span-4 order-3 lg:order-4">
+        <div data-tour="dashboard-performance" className="lg:col-span-4 order-3 lg:order-4">
           <SectionCard
             id="kpi"
             title={t('kpi_at_a_glance', 'At a glance')}

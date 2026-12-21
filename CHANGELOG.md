@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Home guided tour:** the first visit to Home walks through quick actions, Needs attention, the next 7 days, the week's numbers and Customize. Replay it from Help.
+
+### Fixed
+
+- **First-visit guided tours:** the Posts calendar and Create Post tours now start on the first visit to their page instead of only after a later navigation back to it.
+- **Home layout:** the dashboard fills the full width of large screens.
+- **Dark-mode navigation:** sidebar icons and labels stay readable on hover.
+
 ### Removed
 
 - **Self-service leave organization:** the "Leave organization" action is gone from the organization switcher, along with `POST /settings/team/leave`. A membership ends only when the organization removes the member (`DELETE /settings/team/:id`) or the user deletes their account. Members of a single organization no longer see the organization switcher.
