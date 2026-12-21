@@ -398,6 +398,20 @@ export class AiDefaultsService {
   // The success path (a default IS configured) is unchanged — `AiMediaService` still
   // re-resolves internally for the actual provider/model.
 
+  async textToImageResult(
+    orgId: string,
+    prompt: string,
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string },
+  ) {
+    await this._requireMedia(orgId, 'text-to-image');
+    return this._aiMediaService.generateImageResult(prompt, {
+      orgId,
+      aspect: opts?.aspect,
+      signal: opts?.signal,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
+    });
+  }
+
   async textToImage(
     orgId: string,
     prompt: string,

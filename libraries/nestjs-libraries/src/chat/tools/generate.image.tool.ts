@@ -95,9 +95,14 @@ export class GenerateImageTool implements AgentToolInterface {
         // (download, storage admission, filing), so the catch below turns any
         // such failure into a durable notice for the requester instead of a
         // silent paid loss.
-        const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt, {
+        const generated = await this._aiDefaults.textToImageResult(org.id, inputData.prompt, {
           userId: user.id,
         });
+        if (generated.storedFile) {
+          await this._notifySaved(org.id, user.id, generated.storedFile);
+          return generated.storedFile;
+        }
+        const imageUrl = generated.image || '';
         // Durable identity for the File row this attempt may commit. If
         // saveFile rejects after commit, the row can still be reconciled and
         // its bytes preserved instead of being deleted out from under it.

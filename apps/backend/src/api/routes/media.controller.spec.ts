@@ -43,7 +43,11 @@ function build(
 ) {
   const aiDefaults = {
     imageToImage: vi.fn().mockResolvedValue('https://cdn/out.png'),
-    textToImage: vi.fn().mockResolvedValue('https://cdn/gen.png'),
+    textToImageResult: vi.fn().mockResolvedValue({
+      multi: false,
+      image: 'https://cdn/gen.png',
+      images: ['https://cdn/gen.png'],
+    }),
     lowReasoningText: vi.fn().mockResolvedValue('a vivid cat'),
     textToVideo: vi.fn().mockResolvedValue('job-t2v'),
     imageToVideo: vi.fn().mockResolvedValue('job-i2v'),
@@ -432,8 +436,8 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImage(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
-      expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png');
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
+      expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png', 'org-1');
       expect(res).toEqual({ output: 'data:image/png;base64,abc' });
     });
 
@@ -453,6 +457,33 @@ describe('MediaController — Designer AI-media routes', () => {
         path: 'http://localhost/uploads/file-1.png',
         name: 'generated-123.png',
       });
+    });
+
+    it('reuses the file stored by the media service without downloading or saving twice', async () => {
+      const storedFile = {
+        id: 'stored-file',
+        path: 'http://localhost/uploads/stored.png',
+        name: 'ai-image-1.png',
+      };
+      const { controller, aiMediaService, notificationService } = build({
+        textToImageResult: vi.fn().mockResolvedValue({
+          multi: false,
+          image: storedFile.path,
+          images: [storedFile.path],
+          storedFile,
+        }),
+      });
+
+      const res = await controller.generateImageFromText(org, user, 'a cat');
+
+      expect(res).toEqual(storedFile);
+      expect(aiMediaService.urlToBase64Image).not.toHaveBeenCalled();
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        storedFile,
+      );
     });
 
     it('leaves a persistent in-app notification linking to the saved image', async () => {
@@ -542,7 +573,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('records no loss notice when generation is refused before it is billed', async () => {
       const { controller, notificationService } = build();
-      vi.spyOn(controller as any, '_generateImageUrl').mockRejectedValue(
+      vi.spyOn(controller as any, '_generateImageResult').mockRejectedValue(
         new Error('refused before billing')
       );
 
@@ -558,7 +589,7 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiDefaults.lowReasoningText).toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith(
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
         'org-1',
         'a vivid cat\nOriginal request: a cat',
         { userId: 'user-1' },
@@ -573,7 +604,7 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
     });
 
     it('falls back to the original prompt when the rewrite fails', async () => {
@@ -583,7 +614,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
@@ -635,7 +666,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('does not record a loss notice when the provider call fails before billing', async () => {
       const { controller, notificationService } = build({
-        textToImage: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
+        textToImageResult: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
       });
 
       await expect(
@@ -682,7 +713,7 @@ describe('MediaController — Designer AI-media routes', () => {
         null
       );
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+      expect(aiDefaults.textToImageResult).not.toHaveBeenCalled();
       expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
@@ -696,7 +727,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'org-1',
         null
       );
-      expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -245,7 +245,11 @@ describe('agent tool characterization', () => {
 
   it('GenerateImageTool generates an image and returns file metadata', async () => {
     const aiDefaults = {
-      textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
+      textToImageResult: vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://example.com/image.png',
+        images: ['https://example.com/image.png'],
+      }),
     };
     const storageService = {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
@@ -279,13 +283,17 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a red apple', { userId: user.id });
+    expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(org.id, 'a red apple', { userId: user.id });
     expect(result).toMatchObject({ id: 'file-1', path: '/uploads/image.png' });
   });
 
   it('GenerateImageTool rejects without writing when storage is over quota', async () => {
     const aiDefaults = {
-      textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
+      textToImageResult: vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://example.com/image.png',
+        images: ['https://example.com/image.png'],
+      }),
     };
     const writeBuffer = vi.fn().mockResolvedValue('/uploads/image.png');
     const storageService = {

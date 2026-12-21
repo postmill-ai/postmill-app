@@ -218,7 +218,7 @@ export class SlideService {
       const imagePath = path.join(tmpDir, `slide-${i}.jpg`);
       const audioPath = path.join(tmpDir, `slide-${i}.mp3`);
 
-      await this._downloadImage(imageUrl, imagePath);
+      await this._downloadImage(imageUrl, imagePath, orgId);
       fs.writeFileSync(audioPath, Buffer.isBuffer(audioBuffer) ? audioBuffer : Buffer.from(audioBuffer, 'base64'));
 
       const durationSeconds = await this._getAudioDurationSeconds(audioPath);
@@ -228,13 +228,21 @@ export class SlideService {
     return assets;
   }
 
-  private async _downloadImage(url: string, destPath: string): Promise<void> {
+  private async _downloadImage(url: string, destPath: string, orgId: string): Promise<void> {
     // Media adapters may return the generated image inline as a data: URI
     // (e.g. OpenRouter) instead of a hosted URL. safeFetch is an SSRF guard
     // for http/https and rightfully blocks those — decode them locally.
     const dataUrl = url.startsWith('data:') ? parseDataUrl(url) : null;
     if (dataUrl) {
       fs.writeFileSync(destPath, dataUrl.buffer);
+      return;
+    }
+    const stored = await this._aiMediaService.readStoredImage(url, orgId);
+    if (stored) {
+      if (stored.length > MAX_SLIDE_IMAGE_BYTES) {
+        throw new Error(SLIDE_IMAGE_TOO_LARGE_MESSAGE);
+      }
+      fs.writeFileSync(destPath, stored);
       return;
     }
     // Relative specifier: tsc rewrites static import declarations to dist paths

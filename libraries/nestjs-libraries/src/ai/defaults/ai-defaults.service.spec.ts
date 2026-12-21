@@ -30,6 +30,7 @@ describe('AiDefaultsService', () => {
 
   const mockMediaService = {
     generateImage: vi.fn(),
+    generateImageResult: vi.fn(),
     generateVideo: vi.fn(),
     generateVideoResult: vi.fn(),
     textToSpeech: vi.fn(),
@@ -224,6 +225,23 @@ describe('AiDefaultsService', () => {
         model: 'some-model',
         source: 'auto',
       });
+    });
+
+    it('textToImageResult returns stored file metadata with the generated image', async () => {
+      const generated = {
+        multi: false,
+        image: '/uploads/org/image.png',
+        images: ['/uploads/org/image.png'],
+        storedFile: { id: 'file-1', path: '/uploads/org/image.png', name: 'image.png' },
+      };
+      vi.mocked(mockMediaService.generateImageResult).mockResolvedValue(generated);
+
+      await expect(service.textToImageResult('org-1', 'a cat', { userId: 'user-1' }))
+        .resolves.toEqual(generated);
+      expect(mockMediaService.generateImageResult).toHaveBeenCalledWith(
+        'a cat',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
     });
 
     it('textToImage delegates to AiMediaService.generateImage with text input', async () => {

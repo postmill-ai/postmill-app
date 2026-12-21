@@ -51,7 +51,10 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AiDefaultsService, DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import {
+  AiMediaService,
+  type ImageGenerationResult,
+} from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import {
   GENERATION_OPERATIONS,
   GenerationOperation,
@@ -304,22 +307,21 @@ export class MediaController {
     isPicturePrompt = false
   ) {
     const url = await this._generateImageUrl(org, prompt, isPicturePrompt, user?.id);
-    const dataUrl = await this._aiMediaService.urlToBase64Image(url);
+    const dataUrl = await this._aiMediaService.urlToBase64Image(url, org.id);
     return { output: dataUrl };
   }
 
   /**
-   * Runs everything that happens BEFORE the image provider bills the org:
-   * prompt validation, the optional low-reasoning rewrite, and the generation
-   * call itself. Post-billing work (download and save) belongs to the caller so
-   * a failure there can be recorded against the requester.
+   * Runs prompt validation, the optional low-reasoning rewrite, and generation.
+   * The result carries the centrally stored File when available; callers retain
+   * the download/save fallback so post-billing failures can be reported.
    */
-  private async _generateImageUrl(
+  private async _generateImageResult(
     org: Organization,
     prompt: string,
     isPicturePrompt: boolean,
     userId?: string
-  ): Promise<string> {
+  ): Promise<ImageGenerationResult> {
     try {
       if (typeof prompt !== 'string' || !prompt.trim()) {
         throw new BadRequestException('prompt must be a non-empty string');
@@ -345,13 +347,22 @@ export class MediaController {
           );
         }
       }
-      return await this._aiDefaults.textToImage(org.id, finalPrompt, userId ? { userId } : undefined);
+      return await this._aiDefaults.textToImageResult(org.id, finalPrompt, userId ? { userId } : undefined);
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
       }
       throw err;
     }
+  }
+
+  private async _generateImageUrl(
+    org: Organization,
+    prompt: string,
+    isPicturePrompt: boolean,
+    userId?: string
+  ): Promise<string> {
+    return (await this._generateImageResult(org, prompt, isPicturePrompt, userId)).image || '';
   }
 
   @Post('/generate-image-with-prompt')
@@ -374,29 +385,32 @@ export class MediaController {
     // writes through the platform base and no folder), so it is always a
     // hosted write. Refuse a capped org before the provider is billed.
     await this._storageService.assertHostedStorageHeadroom(org.id, null);
-    // `_generateImageUrl` is the billing boundary: once it resolves, the org
+    // `_generateImageResult` is the billing boundary: once it resolves, the org
     // has paid for an image and every later failure must leave a durable
     // record for the requester instead of only a transient error.
-    const url = await this._generateImageUrl(org, prompt, true, user?.id);
-    let output: string;
-    try {
-      output = await this._aiMediaService.urlToBase64Image(url);
-    } catch (err) {
-      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'download-failed');
-      throw err;
-    }
-    let saved: { id: string; path: string; name: string };
-    try {
-      saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
-    } catch (err) {
-      const quotaRefusal =
-        err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
-      await this._notifyGeneratedImageNotSaved(
-        org.id,
-        user?.id,
-        quotaRefusal ? 'storage-quota' : 'save-failed'
-      );
-      throw err;
+    const generated = await this._generateImageResult(org, prompt, true, user?.id);
+    let saved: { id: string; path: string; name: string } | undefined = generated.storedFile;
+    if (!saved) {
+      const url = generated.image || '';
+      let output: string;
+      try {
+        output = await this._aiMediaService.urlToBase64Image(url, org.id);
+      } catch (err) {
+        await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'download-failed');
+        throw err;
+      }
+      try {
+        saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+      } catch (err) {
+        const quotaRefusal =
+          err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+        await this._notifyGeneratedImageNotSaved(
+          org.id,
+          user?.id,
+          quotaRefusal ? 'storage-quota' : 'save-failed'
+        );
+        throw err;
+      }
     }
     try {
       // The caller may have closed the panel or navigated away while this

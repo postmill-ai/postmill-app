@@ -50,7 +50,7 @@ const MAX_IMAGE_ERROR = 'Generated image exceeds the 512 MB limit';
 describe('GenerateImageTool', () => {
   const org = makeOrganization();
   const user = makeUser();
-  let aiDefaults: { textToImage: ReturnType<typeof vi.fn> };
+  let aiDefaults: { textToImageResult: ReturnType<typeof vi.fn> };
   let fileService: {
     saveFile: ReturnType<typeof vi.fn>;
     findBySaveAttemptKey: ReturnType<typeof vi.fn>;
@@ -71,7 +71,13 @@ describe('GenerateImageTool', () => {
     vi.clearAllMocks();
     capOverride.bytes = undefined;
     safeFetchMock.mockReset();
-    aiDefaults = { textToImage: vi.fn().mockResolvedValue('https://cdn/img.png') };
+    aiDefaults = {
+      textToImageResult: vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://cdn/img.png',
+        images: ['https://cdn/img.png'],
+      }),
+    };
     fileService = {
       saveFile: vi.fn().mockResolvedValue({
         id: 'file-1',
@@ -116,7 +122,7 @@ describe('GenerateImageTool', () => {
   it('generates and saves an image in user mode', async () => {
     safeFetchMock.mockResolvedValue(okResponse());
     const res = await run();
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat', { userId: user.id });
+    expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(org.id, 'a cat', { userId: user.id });
     expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, 3);
     expect(writeBuffer).toHaveBeenCalled();
@@ -136,11 +142,40 @@ describe('GenerateImageTool', () => {
     expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 
+  it('reuses the file stored by the media service without a second storage write', async () => {
+    const storedFile = {
+      id: 'stored-file',
+      name: 'ai-image-1.png',
+      path: 'http://localhost/uploads/stored.png',
+    };
+    aiDefaults.textToImageResult.mockResolvedValue({
+      multi: false,
+      image: storedFile.path,
+      images: [storedFile.path],
+      storedFile,
+    });
+
+    const res = await run();
+
+    expect(res).toEqual({ id: storedFile.id, path: storedFile.path });
+    expect(safeFetchMock).not.toHaveBeenCalled();
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      storedFile,
+    );
+  });
+
   it('decodes and saves an inline data:image/png;base64 result without calling safeFetch', async () => {
     const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-    aiDefaults.textToImage.mockResolvedValue(
-      `data:image/png;base64,${bytes.toString('base64')}`,
-    );
+    const artifact = `data:image/png;base64,${bytes.toString('base64')}`;
+    aiDefaults.textToImageResult.mockResolvedValue({
+      multi: false,
+      image: artifact,
+      images: [artifact],
+    });
 
     const res = await run();
 
@@ -343,7 +378,7 @@ describe('GenerateImageTool', () => {
   });
 
   it('does not leave a loss record when the provider never billed', async () => {
-    aiDefaults.textToImage.mockRejectedValue(new Error('provider refused'));
+    aiDefaults.textToImageResult.mockRejectedValue(new Error('provider refused'));
 
     await expect(run()).rejects.toThrow('provider refused');
 
@@ -359,7 +394,7 @@ describe('GenerateImageTool', () => {
         access: { mode: 'headless' },
       })
     ).rejects.toThrow('headless runs are read-only');
-    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+    expect(aiDefaults.textToImageResult).not.toHaveBeenCalled();
   });
 
   it('denies an mcp:read token', async () => {
@@ -371,7 +406,7 @@ describe('GenerateImageTool', () => {
         access: { mode: 'mcp', scopes: ['mcp:read'] },
       })
     ).rejects.toThrow('mcp:posts:write scope required');
-    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+    expect(aiDefaults.textToImageResult).not.toHaveBeenCalled();
   });
 
   it('rejects an oversized declared content-length before buffering', async () => {
