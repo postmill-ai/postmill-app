@@ -218,6 +218,22 @@ const PROVENANCE_OPERATIONS = new Set<MediaOperation>([
   'video-upscale',
 ]);
 
+const SYNCHRONOUS_IMAGE_OPERATIONS = new Set<MediaOperation>([
+  'image',
+  'upscale',
+  'inpaint',
+  'outpaint',
+  'bg-remove',
+]);
+
+// Storage runs after the paid provider call, so its failure must not enter provider fallback.
+class SynchronousArtifactStorageError extends Error {
+  constructor(readonly originalError: unknown) {
+    super(originalError instanceof Error ? originalError.message : String(originalError));
+    this.name = 'SynchronousArtifactStorageError';
+  }
+}
+
 interface ProvenanceSettings {
   enabled?: boolean;
   signingKey?: unknown;
@@ -1337,6 +1353,38 @@ export class AiMediaService {
     }
   }
 
+  private async _storeSynchronousImageArtifact(params: {
+    operation: MediaOperation;
+    orgId?: string;
+    artifactUrl?: string;
+  }): Promise<string | undefined> {
+    if (
+      !params.artifactUrl ||
+      !params.orgId ||
+      !this._storageService ||
+      !this._fileService ||
+      !SYNCHRONOUS_IMAGE_OPERATIONS.has(params.operation)
+    ) {
+      return params.artifactUrl;
+    }
+
+    try {
+      const stored = await this.saveUrlToFile(
+        params.orgId,
+        params.artifactUrl,
+        `ai-${params.operation}`,
+        { source: 'ai-media' },
+      );
+      return stored.path;
+    } catch (err) {
+      throw new SynchronousArtifactStorageError(err);
+    }
+  }
+
+  private _rethrowSynchronousArtifactStorageError(err: unknown): void {
+    if (err instanceof SynchronousArtifactStorageError) throw err.originalError;
+  }
+
   // Single funnel for persisting a finished (synchronous) media job with the §2.4/§6.4
   // metadata: real $ cost (-cost), legacy creditType mapping and optional C2PA
   // provenance (-provenance). Async jobs go through MediaJobLifecycleService instead.
@@ -1366,11 +1414,12 @@ export class AiMediaService {
       params.orgId,
       params.reservationId,
     );
+    const artifactUrl = await this._storeSynchronousImageArtifact(params);
     const provenance = await this._signProvenance(
       params.operation,
       params.provider,
       model,
-      params.artifactUrl,
+      artifactUrl,
     );
 
     let jobId: string | undefined;
@@ -1385,7 +1434,7 @@ export class AiMediaService {
           provider: params.provider,
           operation: params.operation,
           status: params.status ?? 'done',
-          artifactUrl: params.artifactUrl || undefined,
+          artifactUrl: artifactUrl || undefined,
           provenance,
           // Mirror the charge on the job only if the spend row landed
           // (KAN-1549); a failed spend write stays uncharged on the job.
@@ -1413,7 +1462,7 @@ export class AiMediaService {
       }
     }
 
-    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId, spendRecorded };
+    return { artifactUrl, provenance, costUsd, jobId, spendRecorded };
   }
 
   /**
@@ -1578,13 +1627,15 @@ export class AiMediaService {
           signal: options?.signal,
         });
         spendRecorded = persisted.spendRecorded;
+        const storedFirst = persisted.artifactUrl || first;
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
-          image: first,
-          images: result.images?.length ? result.images : [first],
+          image: storedFirst,
+          images: [storedFirst, ...(result.images?.slice(1) || [])],
           metadata: result.metadata,
         };
       } catch (err) {
+        this._rethrowSynchronousArtifactStorageError(err);
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} image generation failed: ${(err as Error).message} — trying next`,
         );
@@ -1616,17 +1667,24 @@ export class AiMediaService {
     // provider/model that actually generated the image — the facade may have
     // served it from the configured image fallback rather than the org's
     // active provider, so re-resolving the active config here would mislabel it.
-    await this._persistJob({
-      operation: 'image',
-      provider: generated.providerId,
-      model: generated.modelId,
-      orgId: options?.orgId,
-      userId: options?.userId,
-      artifactUrl: generated.image,
-      signal: options?.signal,
-    });
+    let persisted: Awaited<ReturnType<AiMediaService['_persistJob']>>;
+    try {
+      persisted = await this._persistJob({
+        operation: 'image',
+        provider: generated.providerId,
+        model: generated.modelId,
+        orgId: options?.orgId,
+        userId: options?.userId,
+        artifactUrl: generated.image,
+        signal: options?.signal,
+      });
+    } catch (err) {
+      this._rethrowSynchronousArtifactStorageError(err);
+      throw err;
+    }
 
-    return { multi: false, image: generated.image, images: [generated.image] };
+    const artifactUrl = persisted.artifactUrl || generated.image;
+    return { multi: false, image: artifactUrl, images: [artifactUrl] };
   }
 
   async generateImage(
@@ -2272,6 +2330,7 @@ export class AiMediaService {
           spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
+          this._rethrowSynchronousArtifactStorageError(err);
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
           );
@@ -2336,6 +2395,7 @@ export class AiMediaService {
           spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
+          this._rethrowSynchronousArtifactStorageError(err);
           lastError = err;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
@@ -2420,6 +2480,7 @@ export class AiMediaService {
           spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
+          this._rethrowSynchronousArtifactStorageError(err);
           lastError = err;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
@@ -2680,6 +2741,7 @@ export class AiMediaService {
           spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
+          this._rethrowSynchronousArtifactStorageError(err);
           lastError = err;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,

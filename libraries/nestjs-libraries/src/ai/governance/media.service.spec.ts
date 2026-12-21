@@ -1808,6 +1808,144 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('synchronous image artifact storage (KAN-2837)', () => {
+    const stored = {
+      id: 'stored-file-1',
+      path: '/uploads/org-1/stored.png',
+      name: 'stored.png',
+    };
+
+    function mockArtifactStorage(service: AiMediaService) {
+      (service as any)._storageService = {};
+      (service as any)._fileService = {};
+      return vi.spyOn(service, 'saveUrlToFile').mockResolvedValue(stored);
+    }
+
+    it('stores an adapter-generated image before recording the job and returns the stored URL', async () => {
+      const adapter = makeAdapter('replicate', { image: true });
+      const { service } = setup([adapter]);
+      const save = mockArtifactStorage(service);
+
+      const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
+
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        'https://provider.example.com/replicate.png',
+        'ai-image',
+        { source: 'ai-media' },
+      );
+      expect(save.mock.invocationCallOrder[0]).toBeLessThan(
+        mockCreateMediaJob.mock.invocationCallOrder[0],
+      );
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ artifactUrl: stored.path }),
+      );
+      expect(result.image).toBe(stored.path);
+      expect(result.images).toEqual([stored.path]);
+    });
+
+    it('stores a facade-generated image before recording the job and returns the stored URL', async () => {
+      const service = bareService();
+      const save = mockArtifactStorage(service);
+
+      const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
+
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        'https://cdn.example.com/image.png',
+        'ai-image',
+        { source: 'ai-media' },
+      );
+      expect(save.mock.invocationCallOrder[0]).toBeLessThan(
+        mockCreateMediaJob.mock.invocationCallOrder[0],
+      );
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ artifactUrl: stored.path }),
+      );
+      expect(result).toEqual({ multi: false, image: stored.path, images: [stored.path] });
+    });
+
+    const editCases = [
+      {
+        operation: 'upscale',
+        capabilities: { upscale: true },
+        method: 'upscaleImage',
+        run: (service: AiMediaService) =>
+          service.upscaleImage('https://x/source.png', { orgId: 'org-1' }),
+      },
+      {
+        operation: 'bg-remove',
+        capabilities: { bgRemove: true },
+        method: 'removeBackground',
+        run: (service: AiMediaService) =>
+          service.removeBackground('https://x/source.png', { orgId: 'org-1' }),
+      },
+      {
+        operation: 'inpaint',
+        capabilities: { inpaint: true },
+        method: 'inpaintImage',
+        run: (service: AiMediaService) =>
+          service.inpaintImage('https://x/source.png', 'https://x/mask.png', 'fill sky', {
+            orgId: 'org-1',
+          }),
+      },
+      {
+        operation: 'outpaint',
+        capabilities: { outpaint: true },
+        method: 'outpaintImage',
+        run: (service: AiMediaService) =>
+          service.outpaintImage('https://x/source.png', 'left', 'more ocean', {
+            orgId: 'org-1',
+          }),
+      },
+    ] as const;
+
+    it.each(editCases)('stores a synchronous $operation result and returns the stored URL', async (testCase) => {
+      const edit = vi.fn().mockResolvedValue(`https://replicate.delivery/${testCase.operation}.png`);
+      const adapter = makeAdapter('replicate', testCase.capabilities, {
+        [testCase.method]: edit,
+      });
+      const { service } = setup([adapter]);
+      const save = mockArtifactStorage(service);
+
+      await expect(testCase.run(service)).resolves.toBe(stored.path);
+
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        `https://replicate.delivery/${testCase.operation}.png`,
+        `ai-${testCase.operation}`,
+        { source: 'ai-media' },
+      );
+      expect(save.mock.invocationCallOrder[0]).toBeLessThan(
+        mockCreateMediaJob.mock.invocationCallOrder[0],
+      );
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: testCase.operation,
+          artifactUrl: stored.path,
+        }),
+      );
+    });
+
+    it('does not charge a second provider when the completed artifact cannot be stored', async () => {
+      const firstEdit = vi.fn().mockResolvedValue('https://replicate.delivery/first.png');
+      const secondEdit = vi.fn().mockResolvedValue('https://replicate.delivery/second.png');
+      const first = makeAdapter('fal', { bgRemove: true }, { removeBackground: firstEdit });
+      const second = makeAdapter('replicate', { bgRemove: true }, { removeBackground: secondEdit });
+      const { service } = setup([first, second]);
+      const storageError = new Error('storage down');
+      mockArtifactStorage(service).mockRejectedValue(storageError);
+
+      await expect(
+        service.removeBackground('https://x/source.png', { orgId: 'org-1' }),
+      ).rejects.toBe(storageError);
+
+      expect(firstEdit).toHaveBeenCalledOnce();
+      expect(secondEdit).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).not.toHaveBeenCalled();
+    });
+  });
+
   // ── Image edits ──
 
   describe('upscaleImage', () => {
@@ -2442,6 +2580,12 @@ describe('AiMediaService', () => {
       }),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
+    const persistGeneratedAsIs = (service: AiMediaService) =>
+      vi.spyOn(service, 'saveUrlToFile').mockImplementation(async (_orgId, url, name) => ({
+        id: 'generated-file',
+        path: url,
+        name,
+      }));
 
     it('persists a data-URI input and hands the provider the minted upload URL', async () => {
       const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
@@ -2487,6 +2631,7 @@ describe('AiMediaService', () => {
         deleteFile: vi.fn().mockResolvedValue(undefined),
       };
       (service as any)._fileService = fileService;
+      persistGeneratedAsIs(service);
 
       await service.generateImage('make it pop', { orgId: 'org-1', sourceUrl: tinyPngDataUri });
       expect(defaultsResolution.resolve).toHaveBeenCalledWith('media', 'image-to-image', 'org-1');
@@ -2509,6 +2654,7 @@ describe('AiMediaService', () => {
         deleteFile: vi.fn().mockResolvedValue(undefined),
       };
       (service as any)._fileService = fileService;
+      persistGeneratedAsIs(service);
 
       await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
 
@@ -2556,6 +2702,7 @@ describe('AiMediaService', () => {
         deleteFile: vi.fn().mockResolvedValue(undefined),
       };
       (service as any)._fileService = fileService;
+      persistGeneratedAsIs(service);
 
       await service.inpaintImage(tinyPngDataUri, tinyPngDataUri, 'fill sky', { orgId: 'org-1' });
 
@@ -2590,6 +2737,7 @@ describe('AiMediaService', () => {
         saveFile: vi.fn().mockRejectedValue(new Error('quota exceeded')),
         deleteFile: vi.fn(),
       };
+      persistGeneratedAsIs(service);
 
       const result = await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
 
