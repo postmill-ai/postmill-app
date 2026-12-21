@@ -32,21 +32,23 @@ const ctx = (over: Partial<SettingsGateCtx>): SettingsGateCtx => ({
 });
 
 describe('settings nav config', () => {
-  it('every href is unique and either under /settings/ or the campaigns shortcut', () => {
+  it('every href is unique and under /settings/', () => {
     const hrefs = SETTINGS_NAV.map((i) => i.href);
     expect(new Set(hrefs).size).toBe(hrefs.length);
     for (const h of hrefs) {
-      expect(h.startsWith('/settings/') || h === '/campaigns').toBe(true);
+      expect(h.startsWith('/settings/')).toBe(true);
     }
   });
 
-  it('marks only Campaigns as leaving Settings and preserves its tier gate', () => {
-    expect(SETTINGS_NAV.filter((i) => i.external).map((i) => i.key)).toEqual(['campaigns']);
-    expect(item('campaigns')).toMatchObject({ href: '/campaigns', external: true });
-    expect(item('campaigns').gate!(ctx({ user: { tier: { campaigns: true } } }))).toBe(true);
-    expect(item('campaigns').gate!(ctx({ user: { tier: { campaigns: false } } }))).toBe(false);
-    expect(en.settings_nav_external_hint).toBe('Opens {{label}}');
-    expect(en.settings_nav_external_aria).toBe('{{label}} (leaves Settings)');
+  it('has no Campaigns or Organization export entries (export lives on the Organization page)', () => {
+    const keys = SETTINGS_NAV.map((i) => i.key);
+    expect(keys).not.toContain('campaigns');
+    expect(keys).not.toContain('data');
+    expect(item('organization')).toMatchObject({
+      href: '/settings/organization',
+      section: 'Workspace',
+      permission: { resource: 'organization', action: 'read' },
+    });
   });
 
   it('has no standalone roles item (folded into Team)', () => {
@@ -171,14 +173,6 @@ describe('settings nav config', () => {
     expect(gate(ctx({ permissions: { hasPermission: () => false } }))).toBe(false);
   });
 
-  it('data export gate requires the actual owner role', () => {
-    const gate = item('data').gate!;
-    expect(gate(ctx({ permissions: { role: 'owner', isSystem: true, hasPermission: () => true } }))).toBe(true);
-    expect(gate(ctx({ permissions: { role: 'owner', isSystem: false, hasPermission: () => true } }))).toBe(false);
-    expect(gate(ctx({ permissions: { role: 'admin', isSystem: true, hasPermission: () => true } }))).toBe(false);
-    expect(gate(ctx({ permissions: { role: null, hasPermission: () => true } }))).toBe(false);
-  });
-
   it('developers gate requires api + isGeneral + showLogout', () => {
     const gate = item('developers').gate!;
     expect(gate(ctx({ user: { tier: { api: true } }, isGeneral: true, showLogout: true }))).toBe(true);
@@ -251,7 +245,7 @@ describe('visibleSettingsNav', () => {
         'shortlinks',
         'content',
         'vpn',
-        'campaigns',
+        'organization',
         'webhooks',
         'autopost',
         'developers',
@@ -262,7 +256,6 @@ describe('visibleSettingsNav', () => {
     expect(keys).not.toContain('channels');
     expect(keys).not.toContain('storage');
     expect(keys).not.toContain('broadcast');
-    expect(keys).not.toContain('data');
   });
 
   it('does not show AI to a role that can manage AI config but cannot read settings', () => {

@@ -135,18 +135,17 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     permission: { resource: 'members', action: 'read' },
   },
   {
-    key: 'data',
-    href: '/settings/data',
-    labelKey: 'data_export',
-    labelDefault: 'Organization export',
-    descKey: 'data_export_description',
-    descDefault: 'Download a restorable archive of your organization, including files and provider credentials protected by your passphrase.',
+    key: 'organization',
+    href: '/settings/organization',
+    labelKey: 'organization',
+    labelDefault: 'Organization',
+    descKey: 'organization_settings_description',
+    descDefault: 'Your organization’s name, address, phone and primary contact.',
     section: 'Workspace',
     icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v4h16v-4"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 21h18"/><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16"/><path d="M9 7h1"/><path d="M14 7h1"/><path d="M9 11h1"/><path d="M14 11h1"/><path d="M10 21v-4h4v4"/></svg>
     ),
-    gate: ({ permissions }) => permissions.isSystem === true && permissions.role === 'owner',
-    permission: { resource: 'organization', action: 'manage' },
+    permission: { resource: 'organization', action: 'read' },
   },
   {
     key: 'broadcast',
@@ -265,22 +264,6 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
     ),
-  },
-  {
-    key: 'campaigns',
-    href: '/campaigns',
-    labelKey: 'campaigns',
-    labelDefault: 'Campaigns',
-    descKey: 'campaigns_settings_description',
-    descDefault:
-      'Opens the Campaigns page, where you can organize posts, channels, files, and planning notes.',
-    section: 'Workspace',
-    external: true,
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2a2 2 0 0 0-1.66-.9H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z" /></svg>
-    ),
-    gate: ({ user }) => user?.tier?.campaigns === true,
-    permission: { resource: 'posts', action: 'read' },
   },
   {
     key: 'webhooks',

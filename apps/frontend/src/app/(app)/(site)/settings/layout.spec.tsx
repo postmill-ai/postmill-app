@@ -100,41 +100,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('SettingsLayout external navigation', () => {
-  it('shows the Campaigns destination cue in the expanded desktop rail', () => {
-    renderLayout();
-
-    const link = screen.getByRole('link', { name: 'Campaigns (leaves Settings)' });
-    expect(link.getAttribute('href')).toBe('/campaigns');
-    expect(link.getAttribute('target')).toBeNull();
-    expect(within(link).getByText('Opens Campaigns')).toBeTruthy();
-    expect(link.querySelector('[data-slot="settings-nav-external-icon"]')).toBeTruthy();
-  });
-
-  it('retains the arrow and accessible name in the collapsed rail', () => {
-    collapsed = true;
-    renderLayout();
-
-    const link = screen.getByRole('link', { name: 'Campaigns (leaves Settings)' });
-    expect(within(link).queryByText('Opens Campaigns')).toBeNull();
-    expect(link.querySelector('[data-slot="settings-nav-external-icon"]')).toBeTruthy();
-  });
-
-  it('shows the same cue on the Campaigns item in the mobile overflow menu', () => {
-    renderLayout();
-    fireEvent.click(screen.getByRole('button', { name: 'More settings' }));
-
-    const menu = screen.getByRole('menu');
-    const item = within(menu).getByRole('menuitem', {
-      name: 'Campaigns (leaves Settings)',
-    });
-    expect(item.getAttribute('href')).toBe('/campaigns');
-    expect(item.getAttribute('target')).toBeNull();
-    expect(within(item).getByText('Opens Campaigns')).toBeTruthy();
-    expect(item.querySelector('[data-slot="settings-nav-external-icon"]')).toBeTruthy();
-  });
-});
-
 describe('SettingsLayout navigation overflow', () => {
   it('shows the fade only while more content exists below', async () => {
     renderLayout();
@@ -188,8 +153,7 @@ describe('SettingsLayout navigation overflow', () => {
       '/settings/shortlinks',
       '/settings/vpn',
       '/settings/broadcast',
-      '/campaigns',
-      '/settings/data',
+      '/settings/organization',
       '/settings/subscription',
       '/settings/team',
       '/settings/templates',

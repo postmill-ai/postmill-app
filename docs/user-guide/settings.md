@@ -67,9 +67,17 @@ organisation:
 
 See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 
-## Organization export tab
+## Organization tab
 
-Visible only to the organisation **Owner**. Create a passphrase-protected, restorable archive of the
+Your organization's name, phone, address (street, apartment or suite, city, state or region, postal
+code, country) and primary contact (name and email). Every member with `organization:read` can
+see it; members with `organization:update` (Owners and Admins) can edit and save it. Blank fields
+are saved as empty. The organization switcher shows the new name after you save.
+
+### Export organization
+
+The **Export organization** button at the top right of the Organization tab is visible only to the
+organisation **Owner** and opens the export. Create a passphrase-protected, restorable archive of the
 organisation (configuration, members, designs, posts, provider settings, files, and custom brand
 fonts), then generate a single-use, five-minute download link. Archives are deleted from the
 server after 24 hours. The archive can be imported into a new, empty organisation with
@@ -516,13 +524,6 @@ Available on every tier. Create **Auto Post Rules** that turn an RSS feed into p
 - **When to post?** — post immediately or on the next available slot, to all or specific
   integrations.
 
-## Campaigns tab
-
-A shortcut to the Campaigns hub at `/campaigns`; its rail entry carries an arrow and an
-**Opens Campaigns** hint because it leaves Settings. Organize posts, channels, files, and planning
-notes into campaigns; use Discussion threads, UTM tagging, goals, and public share reports. See
-[Campaigns](./campaigns.md).
-
 ## Developers tab
 
 Available when the public API is enabled for your tier. Manage developer access to your
@@ -600,7 +601,7 @@ Each section needs the permission its pages load with:
 |---|---|
 | Subscription | `billing:read` |
 | Team | `members:read` |
-| Organization export | `organization:manage` (Owner only) |
+| Organization | `organization:read` to view, `organization:update` to edit; **Export organization** is Owner only |
 | Broadcast | `notifications:manage` |
 | Channels | `channels:manage` |
 | Template Store | `media:read` |
@@ -608,7 +609,6 @@ Each section needs the permission its pages load with:
 | Shortlinks | `shortlink-config:read` |
 | Content | `media-config:read` |
 | File Storage | `storage-config:manage` |
-| Campaigns | `posts:read` |
 | Webhooks | `webhooks:read` |
 | Auto Post | `autopost:read` |
 | Developers, Approved Apps | none: they manage your own API keys and authorized apps. The Developers **Apps** sub-tab needs `oauth_apps:manage`. |

@@ -21,6 +21,7 @@ import {
   TeamSeatSubscriptionColumns,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { OrganizationProfileDto } from '@postmill-ai/nestjs-libraries/dtos/settings/organization-profile.dto';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -38,6 +39,20 @@ export type InviteJoinFailureReason =
   | 'invitation_already_used'
   | 'invitation_join_failed'
   | 'workspace_plan_requires_upgrade';
+
+const ORGANIZATION_PROFILE_SELECT = {
+  id: true,
+  name: true,
+  addressLine1: true,
+  addressLine2: true,
+  city: true,
+  region: true,
+  postalCode: true,
+  country: true,
+  phone: true,
+  primaryContactName: true,
+  primaryContactEmail: true,
+} as const;
 
 @Injectable()
 export class OrganizationRepository {
@@ -1328,6 +1343,32 @@ export class OrganizationRepository {
         },
         data: { disabled: false },
       });
+    });
+  }
+
+  getOrganizationProfile(orgId: string) {
+    return this._organization.model.organization.findUnique({
+      where: { id: orgId },
+      select: ORGANIZATION_PROFILE_SELECT,
+    });
+  }
+
+  updateOrganizationProfile(orgId: string, data: OrganizationProfileDto) {
+    return this._organization.model.organization.update({
+      where: { id: orgId },
+      data: {
+        name: data.name,
+        addressLine1: data.addressLine1 ?? null,
+        addressLine2: data.addressLine2 ?? null,
+        city: data.city ?? null,
+        region: data.region ?? null,
+        postalCode: data.postalCode ?? null,
+        country: data.country ?? null,
+        phone: data.phone ?? null,
+        primaryContactName: data.primaryContactName ?? null,
+        primaryContactEmail: data.primaryContactEmail ?? null,
+      },
+      select: ORGANIZATION_PROFILE_SELECT,
     });
   }
 

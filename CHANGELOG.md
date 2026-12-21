@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Organization settings:** Settings → Organization shows and edits the organization's name, phone, address and primary contact (`GET`/`PUT /settings/organization`; `organization:read` to view, `organization:update` to save). The new optional fields are included in organization exports and restored on import; importing an older archive leaves them unchanged.
 - **Home guided tour:** the first visit to Home walks through quick actions, Needs attention, the next 7 days, the week's numbers and Customize. Replay it from Help.
 
 ### Fixed
@@ -16,9 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **First-visit guided tours:** the Posts calendar and Create Post tours now start on the first visit to their page instead of only after a later navigation back to it.
 - **Home layout:** the dashboard fills the full width of large screens.
 - **Dark-mode navigation:** sidebar icons and labels stay readable on hover.
+- **Avatars without a photo:** members whose email has no Gravatar get a coloured circle with their initials instead of a broken image (user menu, member profile, team list, campaign notes). The team list no longer sends member names to ui-avatars.com.
+- **Render queue previews:** finished jobs preview as what they produced; design-export ZIPs get a Download button and images show as images instead of broken 0:00 video players.
 
 ### Removed
 
+- **Settings menu:** the Campaigns shortcut is gone from Settings (there are no campaign settings; Campaigns stays in the main navigation), and Organization export moved from its own Settings entry to the **Export organization** button on Settings → Organization (Owner only).
 - **Self-service leave organization:** the "Leave organization" action is gone from the organization switcher, along with `POST /settings/team/leave`. A membership ends only when the organization removes the member (`DELETE /settings/team/:id`) or the user deletes their account. Members of a single organization no longer see the organization switcher.
 
 ## [2.0.0] - 2026-12-17

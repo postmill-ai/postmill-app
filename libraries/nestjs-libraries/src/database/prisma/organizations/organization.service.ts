@@ -22,6 +22,7 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+import { OrganizationProfileDto } from '@postmill-ai/nestjs-libraries/dtos/settings/organization-profile.dto';
 
 export type { InviteJoinFailureReason };
 
@@ -370,6 +371,14 @@ export class OrganizationService {
     }
 
     return this._organizationRepository.reEnableTeamMember(org.id, userId);
+  }
+
+  getOrganizationProfile(orgId: string) {
+    return this._organizationRepository.getOrganizationProfile(orgId);
+  }
+
+  updateOrganizationProfile(orgId: string, body: OrganizationProfileDto) {
+    return this._organizationRepository.updateOrganizationProfile(orgId, body);
   }
 
   getShortlinkPreference(orgId: string) {
