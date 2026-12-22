@@ -582,8 +582,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   );
   const latestDirtyState = useRef(currentDirtyState);
   latestDirtyState.current = currentDirtyState;
-  const latestDirtySnapshot = useRef(currentDirtySnapshot);
-  latestDirtySnapshot.current = currentDirtySnapshot;
+  const mountDirtyState = useRef({
+    group: existingData.group,
+    state: currentDirtyState,
+  });
   const initialDirtySnapshot = useRef<string | null>(null);
   const dirtyBaselineCaptured = useRef(false);
   const dirtyBaselineGroup = useRef(existingData.group);
@@ -593,13 +595,31 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     const sameGroup = dirtyBaselineGroup.current === existingData.group;
     if (dirtyBaselineCaptured.current && sameGroup) return;
     if (dirtyBaselineCaptured.current) setDirtyBaselineReady(false);
+    if (mountDirtyState.current.group !== existingData.group) {
+      mountDirtyState.current = {
+        group: existingData.group,
+        state: latestDirtyState.current,
+      };
+    }
     if (!providerFormsReady || !designFormatsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
+      const initialState = mountDirtyState.current.state;
+      const initializedState = latestDirtyState.current;
+      const baselineState = {
+        ...initialState,
+        channels: initialState.channels.map((channel) => ({
+          id: channel.id,
+          settings:
+            initializedState.channels.find(({ id }) => id === channel.id)
+              ?.settings ?? channel.settings,
+        })),
+        designAttachments: initializedState.designAttachments,
+      };
       initialDirtySnapshot.current =
         existingData.group && !props.onlyValues
-          ? latestDirtySnapshot.current
-          : createEmptyComposerDirtySnapshot(latestDirtyState.current);
+          ? createComposerDirtySnapshot(baselineState)
+          : createEmptyComposerDirtySnapshot(baselineState);
       dirtyBaselineCaptured.current = true;
       dirtyBaselineGroup.current = existingData.group;
       setDirtyBaselineReady(true);

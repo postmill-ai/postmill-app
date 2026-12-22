@@ -15,6 +15,6 @@ export const useDesignExportedFormats = (fileIds: string[]) => {
       if (!response.ok) throw new Error('Could not load design formats');
       return response.json();
     },
-    { revalidateOnFocus: false },
+    { revalidateOnFocus: false, shouldRetryOnError: false },
   );
 };

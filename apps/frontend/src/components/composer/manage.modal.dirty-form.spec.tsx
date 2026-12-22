@@ -10,6 +10,8 @@ dayjs.extend(utc);
 const h = vi.hoisted(() => ({
   shortlink: 'NO',
   internalPlugs: null as any[] | null,
+  internalPlugsError: null as Error | null,
+  swrOptions: null as any,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -34,10 +36,14 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({
-    data: h.internalPlugs ? { internalPlugs: h.internalPlugs } : undefined,
-    isLoading: !h.internalPlugs,
-  }),
+  default: (_key: string, _fetcher: unknown, options: any) => {
+    h.swrOptions = options;
+    return {
+      data: h.internalPlugs ? { internalPlugs: h.internalPlugs } : undefined,
+      error: h.internalPlugsError,
+      isLoading: !h.internalPlugs && !h.internalPlugsError,
+    };
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () => ({
@@ -268,6 +274,8 @@ describe('ManageModal provider-form dirty baseline', () => {
   beforeEach(() => {
     h.shortlink = 'NO';
     h.internalPlugs = [];
+    h.internalPlugsError = null;
+    h.swrOptions = null;
     useLaunchStore.getState().reset();
     useLaunchStore.getState().setAllIntegrations([channel]);
     useLaunchStore
@@ -348,6 +356,63 @@ describe('ManageModal provider-form dirty baseline', () => {
       await Promise.resolve();
     });
 
+    expect(
+      addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+    ).toBe(false);
+  });
+
+  it('arms the guard for content replaced before internal plugs settle', async () => {
+    h.internalPlugs = null;
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = render(composer());
+
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Replacement caption</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+    view.rerender(composer());
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+  });
+
+  it('keeps a failed internal-plugs request clean without retry or reconnect revalidation', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    render(composer());
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(h.swrOptions).toMatchObject({
+      shouldRetryOnError: false,
+      revalidateOnReconnect: false,
+    });
     expect(
       addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
     ).toBe(false);
