@@ -66,14 +66,28 @@ jobs:
         #                                     (verified 2026-10-28 across dist/); GraphQLPhoneNumber is never
         #                                     registered in the /chat schema, so the exponential-backtracking
         #                                     regex never runs. The CopilotKit bump follow-up removes this too.
-        #   GHSA-42h4-gpjh-8xhf / GHSA-67qx-9g9r-35qr  domutils — via @langchain/community →
-        #                                     cheerio 1.2.0 (community is also an optional CopilotKit peer).
-        #                                     Only 4.1.0 is patched, and the advisory states cheerio 1.2.0
-        #                                     does not work with domutils 4. UNREACHABLE: the app source imports
-        #                                     no LangChain community module, Cheerio/HTML/feed parser or domutils
-        #                                     API; CopilotKit references only @langchain/community/llms/ollama,
-        #                                     never its document loaders. Neither removeSubsets nor getFeed is
-        #                                     called. Revisit when cheerio supports domutils 4.1+ or this path changes.
+        #   GHSA-42h4-gpjh-8xhf / GHSA-67qx-9g9r-35qr  domutils 3.2.2 — these URL-wide
+        #                                     entries cover five lockfile paths; none reaches removeSubsets/getFeed
+        #                                     with untrusted input:
+        #                                     1. @langchain/community / @langchain/classic → cheerio 1.2.0 →
+        #                                     cheerio-select → css-select (default domutils adapter). The app imports
+        #                                     no LangChain document loader; CopilotKit uses only llms/ollama.
+        #                                     2. @reaatech/hybrid-rag-ingestion (a direct nestjs-libraries dependency)
+        #                                     → cheerio. The app imports only -retrieval and -qdrant; ingestion's
+        #                                     parseHtml selects only from the document root.
+        #                                     3. @react-email/render and @langchain/community → html-to-text 9.0.5 →
+        #                                     htmlparser2 8.0.2. html-to-text calls neither function, and nothing calls
+        #                                     htmlparser2.parseFeed (the only route to getFeed).
+        #                                     4. @crxjs/vite-plugin (extension build tooling) → node-html-parser 7.1.0
+        #                                     → css-select. Build-time only; node-html-parser passes its own adapter
+        #                                     and removeSubsets (dist/matcher.js).
+        #                                     5. @svgr/plugin-svgo (build tooling) → svgo 3.3.5 → css-select.
+        #                                     Build-time only; svgo passes its own adapter and removeSubsets
+        #                                     (lib/svgo/css-select-adapter.js).
+        #                                     Only 4.1.0 is patched; cheerio, htmlparser2 and css-select pin ^3,
+        #                                     and cheerio 1.2.0 does not work with domutils 4. Revisit when cheerio,
+        #                                     htmlparser2 and css-select accept domutils 4.1+, or when any listed
+        #                                     package is imported or wired into a path handling untrusted HTML or feeds.
         # Drop entries the moment a compatible patched release exists. Any NON-allowlisted
         # high/critical advisory fails the job.
         run: |
