@@ -150,7 +150,6 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                     settings,
                     brand,
                   });
-                  preserveAsset = true;
                 } finally {
                   applying = false;
                   if (dismissed && !preserveAsset) {

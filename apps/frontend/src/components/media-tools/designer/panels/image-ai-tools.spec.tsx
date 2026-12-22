@@ -333,7 +333,33 @@ describe('ImageAiTools', () => {
     await waitFor(() => expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1'));
   });
 
-  it('does not discard the cutout while a sticker save is still running', async () => {
+  it('discards only the cutout once when the review closes after a sticker save', async () => {
+    mocks.aiRemoveBackground.mockResolvedValue({
+      before: { src: '/uploads/source.png' },
+      asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
+    });
+    mocks.saveStickerToBrand.mockResolvedValue({ fileId: 'sticker-1' });
+    render(<ImageAiTools element={element()} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    const modal = mocks.openModal.mock.calls[0][0];
+    const close = vi.fn();
+    const dialog = modal.children(close).props.children;
+    await dialog.props.onSaveSticker({}, { id: 'brand-1' });
+    await dialog.props.onCancel();
+    modal.onClose();
+    modal.onDismiss();
+
+    expect(mocks.saveStickerToBrand).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledTimes(1);
+    expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1');
+    expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalledWith(mocks.fetch, 'sticker-1');
+  });
+
+  it('defers cutout discard until an in-flight sticker save settles', async () => {
     mocks.aiRemoveBackground.mockResolvedValue({
       before: { src: '/uploads/source.png' },
       asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
@@ -355,6 +381,32 @@ describe('ImageAiTools', () => {
 
     finishSave();
     await saving;
+    await waitFor(() => expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledTimes(1));
+    expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1');
+  });
+
+  it('keeps and applies the cutout when Apply follows a sticker save', async () => {
+    mocks.aiRemoveBackground.mockResolvedValue({
+      before: { src: '/uploads/source.png' },
+      asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
+    });
+    mocks.saveStickerToBrand.mockResolvedValue({ fileId: 'sticker-1' });
+    mocks.applyAiRemoveBackground.mockResolvedValue(true);
+    render(<ImageAiTools element={element()} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    const modal = mocks.openModal.mock.calls[0][0];
+    const close = vi.fn();
+    const dialog = modal.children(close).props.children;
+    await dialog.props.onSaveSticker({}, { id: 'brand-1' });
+    await dialog.props.onApply('cover', false);
+    modal.onClose();
+    modal.onDismiss();
+
+    expect(mocks.applyAiRemoveBackground).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
     expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
   });
 

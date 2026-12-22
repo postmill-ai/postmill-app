@@ -1712,7 +1712,6 @@ const DesignerContent: FC<
                         settings,
                         brand,
                       });
-                      preserveAsset = true;
                     } finally {
                       applying = false;
                       if (dismissed && !preserveAsset) {
