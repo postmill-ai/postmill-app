@@ -1007,12 +1007,20 @@ export class FileService {
       patch.error = 'Artifact expired';
     }
     if (job.extraArtifactsJson) {
-      const plan = JSON.parse(job.extraArtifactsJson) as {
+      let plan: {
         urls?: string[];
         expired?: number;
         [key: string]: unknown;
-      };
-      if (Array.isArray(plan.urls)) {
+      } | null = null;
+      try {
+        const parsed = JSON.parse(job.extraArtifactsJson) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          plan = parsed as typeof plan;
+        }
+      } catch {
+        plan = null;
+      }
+      if (plan && Array.isArray(plan.urls)) {
         const urls = plan.urls.filter((url) => url !== artifactPath);
         const expired = plan.urls.length - urls.length;
         if (expired > 0) {
@@ -1053,17 +1061,11 @@ export class FileService {
               `Expired media queue artifact ${file.id} has no owning media job; deleting it without a job patch`
             );
           } else {
-            try {
-              await this._expireMediaJobQueueArtifact(
-                file.organizationId,
-                metadata.jobId,
-                file.path
-              );
-            } catch (err) {
-              this._logger.warn(
-                `Could not patch the media job for expired queue artifact ${file.id}; deleting it anyway: ${(err as Error)?.message}`
-              );
-            }
+            await this._expireMediaJobQueueArtifact(
+              file.organizationId,
+              metadata.jobId,
+              file.path
+            );
           }
           await this.deleteFile(file.organizationId, file.id);
           total++;
