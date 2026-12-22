@@ -933,43 +933,50 @@ export class AiMediaService {
     };
     const persist = async (tx?: Parameters<FileService['saveFile']>[7]) => {
       const objectPath = await writeObject();
+      const saved = await this._fileService!.saveFile(
+        orgId,
+        fileName,
+        objectPath,
+        fileName,
+        undefined,
+        source.bytes.length,
+        {
+          internal: options.internal,
+          ...(options.source ? { source: options.source } : {}),
+          ...(options.jobId ? { jobId: options.jobId } : {}),
+          ...(options.queueArtifactExpiresAt
+            ? { queueArtifactExpiresAt: options.queueArtifactExpiresAt }
+            : {}),
+          saveAttemptKey,
+        },
+        tx,
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    };
+    const reconcilePersistFailure = async (err: unknown, objectPath: string) => {
+      let committed: StoredImageFile | null | undefined;
       try {
-        const saved = await this._fileService!.saveFile(
-          orgId,
-          fileName,
-          objectPath,
-          fileName,
-          undefined,
-          source.bytes.length,
-          {
-            internal: options.internal,
-            ...(options.source ? { source: options.source } : {}),
-            ...(options.jobId ? { jobId: options.jobId } : {}),
-            ...(options.queueArtifactExpiresAt
-              ? { queueArtifactExpiresAt: options.queueArtifactExpiresAt }
-              : {}),
-            saveAttemptKey,
-          },
-          tx,
-        );
-        return { id: saved.id, path: saved.path, name: saved.name };
+        committed = await this._fileService!.findBySaveAttemptKey(orgId, saveAttemptKey);
+      } catch {
+        committed = undefined;
+      }
+      if (committed) {
+        return { id: committed.id, path: committed.path, name: committed.name };
+      }
+      // Only a successful miss proves the object is orphaned. If the lookup
+      // failed, preserve the bytes because the insert may have committed.
+      if (committed === null) {
+        await this._discardOrphanedObject(adapter, objectPath);
+        throw err;
+      }
+      throw new ImageSaveOutcomeUnknownError('Stored image save outcome could not be reconciled');
+    };
+    const persistWithReconciliation = async (tx?: Parameters<FileService['saveFile']>[7]) => {
+      const objectPath = await writeObject();
+      try {
+        return await persist(tx);
       } catch (err) {
-        let committed: StoredImageFile | null | undefined;
-        try {
-          committed = await this._fileService!.findBySaveAttemptKey(orgId, saveAttemptKey);
-        } catch {
-          committed = undefined;
-        }
-        if (committed) {
-          return { id: committed.id, path: committed.path, name: committed.name };
-        }
-        // Only a successful miss proves the object is orphaned. If the lookup
-        // failed, preserve the bytes because the insert may have committed.
-        if (committed === null) {
-          await this._discardOrphanedObject(adapter, objectPath);
-          throw err;
-        }
-        throw new ImageSaveOutcomeUnknownError('Stored image save outcome could not be reconciled');
+        return reconcilePersistFailure(err, objectPath);
       }
     };
     if (options.queueArtifactExpiresAt) {
@@ -985,11 +992,16 @@ export class AiMediaService {
           },
         );
       } catch (err) {
-        if (!persistStarted) await this._discardOrphanedObject(adapter, objectPath);
-        throw err;
+        if (!persistStarted) {
+          await this._discardOrphanedObject(adapter, objectPath);
+          throw err;
+        }
+        return reconcilePersistFailure(err, objectPath);
       }
     }
-    return options.writeGuard ? options.writeGuard(() => persist()) : persist();
+    return options.writeGuard
+      ? options.writeGuard(() => persistWithReconciliation())
+      : persistWithReconciliation();
   }
 
   private async _saveImageBatchToFiles(

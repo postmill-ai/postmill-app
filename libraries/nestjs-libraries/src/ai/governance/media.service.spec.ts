@@ -2146,6 +2146,65 @@ describe('AiMediaService', () => {
       expect(saveFile).not.toHaveBeenCalled();
     });
 
+    it('discards a queue object when the transaction fails after saving without a committed row', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const commitError = new Error('commit failed');
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+          writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/queue.png'),
+          removeFile,
+        }),
+        withMediaQueueArtifactCapacity: vi.fn().mockImplementation(
+          async (_orgId, _bytes, write: (tx: unknown) => Promise<unknown>) => {
+            await write({ file: {} });
+            throw commitError;
+          }
+        ),
+      };
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png',
+      });
+      const findBySaveAttemptKey = vi.fn().mockResolvedValue(null);
+      (service as any)._fileService = { saveFile, findBySaveAttemptKey };
+
+      await expect((service as any)._saveImageBatchToFiles('org-1', [
+        { url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'queue' },
+      ], { queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z') })).resolves.toEqual([null]);
+
+      expect(findBySaveAttemptKey).toHaveBeenCalledWith('org-1', saveFile.mock.calls[0][6].saveAttemptKey);
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/queue.png');
+    });
+
+    it('returns a queue row that committed despite a transaction response failure', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const committed = { id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png' };
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+          writeBuffer: vi.fn().mockResolvedValue(committed.path),
+          removeFile,
+        }),
+        withMediaQueueArtifactCapacity: vi.fn().mockImplementation(
+          async (_orgId, _bytes, write: (tx: unknown) => Promise<unknown>) => {
+            await write({ file: {} });
+            throw new Error('commit response lost');
+          }
+        ),
+      };
+      const saveFile = vi.fn().mockResolvedValue(committed);
+      const findBySaveAttemptKey = vi.fn().mockResolvedValue(committed);
+      (service as any)._fileService = { saveFile, findBySaveAttemptKey };
+
+      await expect((service as any)._saveImageBatchToFiles('org-1', [
+        { url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'queue' },
+      ], { queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z') })).resolves.toEqual([committed]);
+
+      expect(removeFile).not.toHaveBeenCalled();
+    });
+
     it('treats a storage headroom probe failure as no visible storage', async () => {
       const service = bareService();
       (service as any)._storageService = {

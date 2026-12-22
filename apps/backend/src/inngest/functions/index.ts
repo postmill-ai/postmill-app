@@ -45,6 +45,7 @@ import { createDigestEmailWeekly } from './digest-email-weekly';
 import { createAgentDigest, createAgentDigestOrg } from './agent-digest';
 import { createCampaignTagPurge } from './campaign-tag-purge';
 import { createRetentionPurge } from './retention-purge';
+import { createMediaQueueArtifactPurge } from './media-queue-artifact-purge';
 import { createPaymentsExpiry } from './payments-expiry';
 import { createPaymentsReminders } from './payments-reminders';
 import { createAutopostProcess } from './autopost-process';
@@ -105,6 +106,7 @@ export const createFunctions = (activities: InngestActivities): InngestFunction.
   createAgentDigestOrg(activities.agentDigestActivity),
   createCampaignTagPurge(activities.campaignActivity, activities.inngestRunService),
   createRetentionPurge(activities.retentionActivity, activities.inngestRunService),
+  createMediaQueueArtifactPurge(activities.retentionActivity, activities.inngestRunService),
   createPaymentsExpiry(activities.paymentsService, activities.inngestRunService),
   createPaymentsReminders(activities.paymentsService, activities.inngestRunService),
   createAutopostProcess(activities.autopostActivity),

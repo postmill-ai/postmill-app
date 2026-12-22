@@ -1597,6 +1597,16 @@ export class FileRepository {
     });
   }
 
+  countExpiredMediaQueueArtifacts(now: Date) {
+    return this._file.model.file.count({
+      where: {
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: now },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+      },
+    });
+  }
+
   findExpiredMediaQueueArtifacts(now: Date, afterId: string | undefined, take: number) {
     return this._file.model.file.findMany({
       where: {
@@ -2572,7 +2582,7 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: null,
-        queueArtifactExpiresAt: { gt: new Date() },
+        queueArtifactExpiresAt: { not: null },
       },
     });
     return result._sum.fileSize ?? 0;
