@@ -305,6 +305,31 @@ describe('ImageAiTools', () => {
     expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
   });
 
+  it('discards the cutout when Apply fails after the review was dismissed', async () => {
+    mocks.aiRemoveBackground.mockResolvedValue({
+      before: { src: '/uploads/source.png' },
+      asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
+    });
+    let failApply!: (error: Error) => void;
+    mocks.applyAiRemoveBackground.mockImplementation(() => new Promise<boolean>((_resolve, reject) => {
+      failApply = reject;
+    }));
+    render(<ImageAiTools element={element()} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    const modal = mocks.openModal.mock.calls[0][0];
+    const dialog = modal.children(vi.fn()).props.children;
+    const applying = dialog.props.onApply('cover', false);
+    modal.onDismiss();
+    expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
+
+    failApply(new Error('upload failed'));
+    await expect(applying).rejects.toThrow('upload failed');
+    await waitFor(() => expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1'));
+  });
+
   it('hides the Auto-detect Subject card when AI is inactive', () => {
     mocks.aiActive = false;
     render(<ImageAiTools element={element()} store={store} />);

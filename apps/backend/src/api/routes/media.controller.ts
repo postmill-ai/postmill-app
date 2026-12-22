@@ -172,6 +172,7 @@ export class MediaController {
       artifactUrl: job.artifactUrl,
       fileId: file?.id ?? null,
       fileType: file?.type ?? null,
+      queueArtifact: !!file?.queueArtifactExpiresAt,
       metadata: presentMediaMetadata(file?.metadata),
       error: job.error,
     };

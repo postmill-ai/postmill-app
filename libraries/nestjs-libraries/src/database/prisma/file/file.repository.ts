@@ -1026,6 +1026,7 @@ export class FileRepository {
         type: true,
         folderId: true,
         storageProviderId: true,
+        queueArtifactExpiresAt: true,
         metadata: true,
       },
     });
@@ -1432,6 +1433,7 @@ export class FileRepository {
         type: true,
         folderId: true,
         storageProviderId: true,
+        queueArtifactExpiresAt: true,
         metadata: true,
       },
     });
@@ -1588,6 +1590,7 @@ export class FileRepository {
         organizationId: org,
         deletedAt: null,
         queueArtifactExpiresAt: { not: null },
+        purgeClaimedAt: null,
         metadata: { path: ['internal'], equals: 'media-job-artifact' },
       },
       data: { queueArtifactExpiresAt: null, metadata: metadata as Prisma.InputJsonValue },
@@ -1600,11 +1603,54 @@ export class FileRepository {
         deletedAt: null,
         queueArtifactExpiresAt: { not: null, lte: now },
         metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        OR: [
+          { metadata: { path: ['queuePurgeRetryAt'], equals: Prisma.AnyNull } },
+          { metadata: { path: ['queuePurgeRetryAt'], lte: now.toISOString() } },
+        ],
         ...(afterId ? { id: { gt: afterId } } : {}),
       },
       select: { id: true, organizationId: true, path: true, metadata: true },
       orderBy: { id: 'asc' },
       take,
+    });
+  }
+
+  async claimExpiredMediaQueueArtifact(org: string, id: string, cutoff: Date): Promise<boolean> {
+    const where = {
+      id,
+      organizationId: org,
+      deletedAt: null,
+      queueArtifactExpiresAt: { not: null, lte: cutoff },
+      metadata: { path: ['internal'], equals: 'media-job-artifact' },
+    };
+    const claimed = await this._file.model.file.updateMany({
+      where: { ...where, purgeClaimedAt: null },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if (claimed.count > 0) return true;
+    const existing = await this._file.model.file.findFirst({
+      where: { ...where, purgeClaimedAt: { not: null } },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  deferExpiredMediaQueueArtifact(
+    org: string,
+    id: string,
+    cutoff: Date,
+    metadata: Record<string, unknown>,
+  ) {
+    return this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: cutoff },
+        purgeClaimedAt: { not: null },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+      },
+      data: { metadata: metadata as Prisma.InputJsonValue },
     });
   }
 
@@ -2526,7 +2572,7 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: null,
-        queueArtifactExpiresAt: { not: null },
+        queueArtifactExpiresAt: { gt: new Date() },
       },
     });
     return result._sum.fileSize ?? 0;

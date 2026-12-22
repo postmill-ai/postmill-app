@@ -20,6 +20,9 @@ export const createRetentionPurge = (
         const result = await step.run('run-retention', () =>
           retentionActivity.runRetention()
         );
-        return result;
+        const mediaQueueArtifacts = await step.run('purge-media-queue-artifacts', () =>
+          retentionActivity.purgeMediaQueueArtifacts()
+        );
+        return { ...result, mediaQueueArtifacts };
       })
   );

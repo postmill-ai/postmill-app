@@ -373,7 +373,7 @@ describe('AiUserController', () => {
       expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
-        storeArtifact: false, persistJobArtifact: false,
+        storeArtifact: false, persistJobArtifact: true,
       });
     });
 

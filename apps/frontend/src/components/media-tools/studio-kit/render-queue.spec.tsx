@@ -27,6 +27,12 @@ vi.mock('@postmill-ai/frontend/components/media-tools/open-in-designer', () => (
   openInDesigner: vi.fn(),
 }));
 
+vi.mock('@postmill-ai/frontend/components/media-tools/promote-queue-artifact', () => ({
+  promoteQueueArtifact: vi.fn(async () => ({ id: 'f1', path: '/uploads/promoted.png' })),
+}));
+
+import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
+import { promoteQueueArtifact } from '@postmill-ai/frontend/components/media-tools/promote-queue-artifact';
 import { RenderQueue } from './render-queue';
 
 const job = (over: Record<string, unknown> = {}) => ({
@@ -186,6 +192,26 @@ describe('RenderQueue', () => {
       expect(screen.queryByText(/do-not-render|malformed/)).toBeNull();
     }
   );
+
+  it('opens permanent files in Designer without requiring promotion', async () => {
+    render(<RenderQueue jobs={[job()]} isLoading={false} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit in Designer' }));
+
+    await waitFor(() => expect(openInDesigner).toHaveBeenCalled());
+    expect(promoteQueueArtifact).not.toHaveBeenCalled();
+  });
+
+  it('promotes an expiring queue file before opening Designer', async () => {
+    render(<RenderQueue jobs={[job({ queueArtifact: true })]} isLoading={false} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit in Designer' }));
+
+    await waitFor(() => expect(promoteQueueArtifact).toHaveBeenCalledWith(expect.anything(), 'f1'));
+    expect(openInDesigner).toHaveBeenCalledWith(expect.objectContaining({
+      artifactUrl: '/uploads/promoted.png', queueArtifact: false,
+    }));
+  });
 
   it('falls back to the operation while the file type is unresolved', () => {
     const { container } = render(

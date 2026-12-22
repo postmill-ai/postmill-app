@@ -123,6 +123,7 @@ export interface StudioJob {
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'expired';
   artifactUrl: string | null;
   fileId: string | null;
+  queueArtifact?: boolean;
   /**
    * Content-classified type of the stored File ('image' | 'video' | 'audio' | …),
    * resolved from the File row by the backend. May differ from `operation` — a

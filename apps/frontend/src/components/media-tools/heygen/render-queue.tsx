@@ -48,10 +48,10 @@ export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean
 
   const promoteJob = useCallback(
     async (job: HeyGenJob) => {
-      if (!job.fileId) return job;
+      if (!job.fileId || !job.queueArtifact) return job;
       try {
         const file = await promoteQueueArtifact(fetch, job.fileId);
-        return { ...job, artifactUrl: file.path, fileId: file.id };
+        return { ...job, artifactUrl: file.path, fileId: file.id, queueArtifact: false };
       } catch {
         toaster.show(t('could_not_save_artifact', 'Could not save this artifact to Files'), 'warning');
         return null;

@@ -1012,6 +1012,7 @@ describe('MediaController — Designer AI-media routes', () => {
         artifactUrl: '/uploads/video-job-1.mp4',
         fileId: 'file-9',
         fileType: 'video',
+        queueArtifact: false,
         metadata: {
           dimensions: { width: 1280, height: 720 },
           durationMs: 5000,

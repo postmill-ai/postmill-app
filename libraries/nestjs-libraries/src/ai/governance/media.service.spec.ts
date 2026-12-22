@@ -2094,6 +2094,58 @@ describe('AiMediaService', () => {
       expect(result.map((file) => file?.id)).toEqual(['first-id', 'second-id']);
     });
 
+    it('uploads queue bytes before taking the capacity lock and inserts through its transaction', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const url = `data:image/png;base64,${png.toString('base64')}`;
+      const tx = { file: {} };
+      const writeBuffer = vi.fn().mockResolvedValue('/uploads/org-1/queue.png');
+      const withMediaQueueArtifactCapacity = vi.fn().mockImplementation(
+        async (_orgId, _bytes, write: (tx: unknown) => Promise<unknown>) => write(tx)
+      );
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+        withMediaQueueArtifactCapacity,
+      };
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png',
+      });
+      (service as any)._fileService = { saveFile };
+
+      await expect((service as any)._saveImageBatchToFiles('org-1', [
+        { url, namePrefix: 'ai-image-queue-0' },
+      ], {
+        internal: 'media-job-artifact', queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z'),
+      })).resolves.toEqual([{ id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png' }]);
+
+      expect(writeBuffer.mock.invocationCallOrder[0]).toBeLessThan(
+        withMediaQueueArtifactCapacity.mock.invocationCallOrder[0]
+      );
+      expect(saveFile.mock.calls[0][7]).toBe(tx);
+    });
+
+    it('removes a queue object when capacity refuses it before the row insert', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+          writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/queue.png'), removeFile,
+        }),
+        withMediaQueueArtifactCapacity: vi.fn().mockRejectedValue(new Error('queue full')),
+      };
+      const saveFile = vi.fn();
+      (service as any)._fileService = { saveFile };
+
+      const result = await (service as any)._saveImageBatchToFiles('org-1', [
+        { url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'queue' },
+      ], { queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z') });
+
+      expect(result).toEqual([null]);
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/queue.png');
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
     it('treats a storage headroom probe failure as no visible storage', async () => {
       const service = bareService();
       (service as any)._storageService = {

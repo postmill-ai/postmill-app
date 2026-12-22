@@ -1114,7 +1114,7 @@ export class StorageService {
   async withMediaQueueArtifactCapacity<T>(
     orgId: string,
     incomingBytes: number,
-    write: () => Promise<T>
+    write: (tx: Prisma.TransactionClient) => Promise<T>
   ): Promise<T> {
     const { capBytes } = await this.#hostedStorageMeter(orgId);
     if (capBytes !== null && capBytes <= 0) {
@@ -1125,7 +1125,7 @@ export class StorageService {
       if (used + incomingBytes > MEDIA_QUEUE_ARTIFACT_CAP_BYTES) {
         throw this.#hostedQuotaError();
       }
-      return write();
+      return write(tx);
     });
   }
 

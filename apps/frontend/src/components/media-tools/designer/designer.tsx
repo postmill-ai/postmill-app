@@ -1654,6 +1654,7 @@ const DesignerContent: FC<
           if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
           let preserveAsset = false;
           let applying = false;
+          let dismissed = false;
           let discardPromise: Promise<void> | undefined;
           const discard = () => {
             if (preserveAsset || applying) return Promise.resolve();
@@ -1666,11 +1667,15 @@ const DesignerContent: FC<
             }
             return discardPromise;
           };
+          const dismiss = () => {
+            dismissed = true;
+            void discard().catch(() => undefined);
+          };
           modals.openModal({
             title: translate('designer_review_background_removal', 'Review background removal'),
             size: 720,
-            onClose: () => { void discard().catch(() => undefined); },
-            onDismiss: () => { void discard().catch(() => undefined); },
+            onClose: dismiss,
+            onDismiss: dismiss,
             children: (close: () => void) => (
               <BrandKitModalProvider store={store}>
                 <BackgroundRemovalDialog
@@ -1692,6 +1697,9 @@ const DesignerContent: FC<
                       } else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
                     } finally {
                       applying = false;
+                      if (dismissed && !preserveAsset) {
+                        void discard().catch(() => undefined);
+                      }
                     }
                   }}
                   onSaveSticker={async (settings, brand) => {

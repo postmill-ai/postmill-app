@@ -92,6 +92,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
       }
       let preserveAsset = false;
       let applying = false;
+      let dismissed = false;
       let discardPromise: Promise<void> | undefined;
       const discard = () => {
         if (preserveAsset || applying) return Promise.resolve();
@@ -104,11 +105,15 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         }
         return discardPromise;
       };
+      const dismiss = () => {
+        dismissed = true;
+        void discard().catch(() => undefined);
+      };
       modals.openModal({
         title: t('designer_review_background_removal', 'Review background removal'),
         size: 720,
-        onClose: () => { void discard().catch(() => undefined); },
-        onDismiss: () => { void discard().catch(() => undefined); },
+        onClose: dismiss,
+        onDismiss: dismiss,
         children: (close: () => void) => (
           <BrandKitModalProvider store={store}>
             <BackgroundRemovalDialog
@@ -130,6 +135,9 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                   } else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
                 } finally {
                   applying = false;
+                  if (dismissed && !preserveAsset) {
+                    void discard().catch(() => undefined);
+                  }
                 }
               }}
               onSaveSticker={async (settings, brand) => {

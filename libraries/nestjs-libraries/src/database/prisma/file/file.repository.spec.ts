@@ -2011,3 +2011,39 @@ describe('FileRepository — storage identity metadata fail-closed (KAN-2486)', 
     ]);
   });
 });
+
+
+describe('FileRepository — media queue lifecycle', () => {
+  it('counts only unexpired queue artifacts toward the operational cap', async () => {
+    const { repo, model } = makeRepo();
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 12 } });
+
+    await expect(repo.getMediaQueueArtifactBytes('org-1')).resolves.toBe(12);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        queueArtifactExpiresAt: { gt: expect.any(Date) },
+      },
+    });
+  });
+
+  it('claims only rows that are still expired queue artifacts', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const cutoff = new Date('2026-12-22T00:00:00Z');
+
+    await expect(repo.claimExpiredMediaQueueArtifact('org-1', 'queue-1', cutoff)).resolves.toBe(true);
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'queue-1', organizationId: 'org-1', deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: cutoff },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+});

@@ -37,6 +37,7 @@ import { estimateBillableCost } from '@postmill-ai/nestjs-libraries/media/replic
 interface StudioJobFile {
   id: string;
   type: string;
+  queueArtifactExpiresAt?: Date | null;
   metadata?: unknown;
 }
 
@@ -539,6 +540,7 @@ export class MediaStudioService {
       artifactUrl: completed ? job.artifactUrl : null,
       fileId: file?.id ?? null,
       fileType: file?.type ?? null,
+      queueArtifact: !!file?.queueArtifactExpiresAt,
       metadata: presentMediaMetadata(file?.metadata),
       error: job.error || null,
       createdAt: job.createdAt,

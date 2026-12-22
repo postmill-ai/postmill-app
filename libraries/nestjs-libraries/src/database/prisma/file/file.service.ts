@@ -163,6 +163,9 @@ const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 // blow the Inngest step timeout (the next cron tick continues from the tail).
 const FILE_PURGE_BATCH = 500;
 const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
+const MEDIA_QUEUE_PURGE_BATCH = 25;
+const MEDIA_QUEUE_PURGE_TIME_BUDGET_MS = 5 * 60 * 1000;
+const MEDIA_QUEUE_PURGE_MAX_BACKOFF_MS = 24 * 60 * 60 * 1000;
 
 /**
  * True only when the provider has told us the object is already absent, so
@@ -1024,31 +1027,70 @@ export class FileService {
     }
   }
 
-  async purgeExpiredMediaQueueArtifacts(now = new Date(), limit = 25): Promise<number> {
-    const rows = await this._fileRepository.findExpiredMediaQueueArtifacts(
-      now,
-      undefined,
-      Math.min(limit, FILE_PURGE_BATCH)
-    );
+  async purgeExpiredMediaQueueArtifacts(now = new Date()): Promise<number> {
+    const deadline = Date.now() + MEDIA_QUEUE_PURGE_TIME_BUDGET_MS;
+    let afterId: string | undefined;
     let total = 0;
-    for (const file of rows) {
-      try {
-        const metadata = file.metadata as { jobId?: unknown } | null;
-        if (typeof metadata?.jobId !== 'string') {
-          throw new Error('queue artifact has no owning media job');
+    while (Date.now() < deadline) {
+      const rows = await this._fileRepository.findExpiredMediaQueueArtifacts(
+        now,
+        afterId,
+        MEDIA_QUEUE_PURGE_BATCH
+      );
+      if (!rows.length) break;
+      afterId = rows[rows.length - 1].id;
+      for (const file of rows) {
+        try {
+          const claimed = await this._fileRepository.claimExpiredMediaQueueArtifact(
+            file.organizationId,
+            file.id,
+            now
+          );
+          if (!claimed) continue;
+          const metadata = file.metadata as { jobId?: unknown } | null;
+          if (typeof metadata?.jobId !== 'string') {
+            throw new Error('queue artifact has no owning media job');
+          }
+          await this._expireMediaJobQueueArtifact(
+            file.organizationId,
+            metadata.jobId,
+            file.path
+          );
+          await this.deleteFile(file.organizationId, file.id);
+          total++;
+        } catch (err) {
+          this._logger.warn(
+            `Could not purge expired media queue artifact ${file.id}: ${(err as Error)?.message}`
+          );
+          const metadata =
+            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+              ? { ...(file.metadata as Record<string, unknown>) }
+              : {};
+          const attempts = typeof metadata.queuePurgeAttempts === 'number'
+            ? metadata.queuePurgeAttempts + 1
+            : 1;
+          const backoff = Math.min(
+            MEDIA_QUEUE_PURGE_MAX_BACKOFF_MS,
+            5 * 60 * 1000 * 2 ** Math.min(attempts - 1, 6)
+          );
+          metadata.queuePurgeAttempts = attempts;
+          metadata.queuePurgeRetryAt = new Date(now.getTime() + backoff).toISOString();
+          try {
+            await this._fileRepository.deferExpiredMediaQueueArtifact(
+              file.organizationId,
+              file.id,
+              now,
+              metadata
+            );
+          } catch (deferErr) {
+            this._logger.warn(
+              `Could not back off expired media queue artifact ${file.id}: ${(deferErr as Error)?.message}`
+            );
+          }
         }
-        await this._expireMediaJobQueueArtifact(
-          file.organizationId,
-          metadata.jobId,
-          file.path
-        );
-        await this.deleteFile(file.organizationId, file.id);
-        total++;
-      } catch (err) {
-        this._logger.warn(
-          `Could not purge expired media queue artifact ${file.id}: ${(err as Error)?.message}`
-        );
+        if (Date.now() >= deadline) break;
       }
+      if (rows.length < MEDIA_QUEUE_PURGE_BATCH) break;
     }
     return total;
   }
@@ -1557,7 +1599,8 @@ export class FileService {
       /** Durable identity of the client save attempt; unique per organization. */
       saveAttemptKey?: string;
       queueArtifactExpiresAt?: Date;
-    }
+    },
+    tx?: Parameters<FileRepository['saveFile']>[8]
   ) {
     const { storageConfigId, ...metadata } = options ?? {};
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
@@ -1581,7 +1624,7 @@ export class FileService {
       tx,
       identityOptions
     );
-    if (metadata.queueArtifactExpiresAt) return write();
+    if (metadata.queueArtifactExpiresAt) return write(tx);
     return this._storageService.withHostedStorageQuota(
       org,
       fileSize ?? 0,
@@ -1602,7 +1645,11 @@ export class FileService {
       (tx) => this._fileRepository.promoteMediaQueueArtifact(org, id, metadata, tx),
       file.storageProviderId
     );
-    return promoted ?? file;
+    if (promoted) return promoted;
+    const current = await this._fileRepository.getFileById(org, id);
+    if (!current) throw new HttpException('File not found', 404);
+    if (!current.queueArtifactExpiresAt && !current.purgeClaimedAt) return current;
+    throw new ConflictException('This queue artifact is being expired. Please generate it again.');
   }
 
   getFiles(

@@ -926,13 +926,18 @@ export class AiMediaService {
     options: SaveUrlToFileOptions,
   ): Promise<StoredImageFile> {
     const saveAttemptKey = randomUUID();
-    const persist = async () => {
-      const path = await adapter.writeBuffer(source.bytes, source.mime);
+    let path: string | undefined;
+    const writeObject = async () => {
+      if (!path) path = await adapter.writeBuffer(source.bytes, source.mime);
+      return path;
+    };
+    const persist = async (tx?: Parameters<FileService['saveFile']>[7]) => {
+      const objectPath = await writeObject();
       try {
         const saved = await this._fileService!.saveFile(
           orgId,
           fileName,
-          path,
+          objectPath,
           fileName,
           undefined,
           source.bytes.length,
@@ -945,6 +950,7 @@ export class AiMediaService {
               : {}),
             saveAttemptKey,
           },
+          tx,
         );
         return { id: saved.id, path: saved.path, name: saved.name };
       } catch (err) {
@@ -960,21 +966,30 @@ export class AiMediaService {
         // Only a successful miss proves the object is orphaned. If the lookup
         // failed, preserve the bytes because the insert may have committed.
         if (committed === null) {
-          await this._discardOrphanedObject(adapter, path);
+          await this._discardOrphanedObject(adapter, objectPath);
           throw err;
         }
         throw new ImageSaveOutcomeUnknownError('Stored image save outcome could not be reconciled');
       }
     };
-    const writeGuard = options.queueArtifactExpiresAt
-      ? <T>(write: () => Promise<T>) =>
-          this._storageService!.withMediaQueueArtifactCapacity(
-            orgId,
-            source.bytes.length,
-            write,
-          )
-      : options.writeGuard;
-    return writeGuard ? writeGuard(persist) : persist();
+    if (options.queueArtifactExpiresAt) {
+      const objectPath = await writeObject();
+      let persistStarted = false;
+      try {
+        return await this._storageService!.withMediaQueueArtifactCapacity(
+          orgId,
+          source.bytes.length,
+          (tx) => {
+            persistStarted = true;
+            return persist(tx);
+          },
+        );
+      } catch (err) {
+        if (!persistStarted) await this._discardOrphanedObject(adapter, objectPath);
+        throw err;
+      }
+    }
+    return options.writeGuard ? options.writeGuard(() => persist()) : persist();
   }
 
   private async _saveImageBatchToFiles(
