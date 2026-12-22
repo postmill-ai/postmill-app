@@ -122,6 +122,7 @@ vi.mock(
   async () => {
     const RealReact = (await vi.importActual<any>('react')).default;
     return {
+      Providers: [{ identifier: 'x-provider', component: () => null }],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         RealReact.useImperativeHandle(ref, () => ({
           getAllValues: async () => h.getAllValues,

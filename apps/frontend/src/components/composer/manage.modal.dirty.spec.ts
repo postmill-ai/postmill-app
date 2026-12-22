@@ -30,6 +30,8 @@ const loadedPost = (): ComposerDirtyState => ({
   shortLink: null,
   brandId: null,
   campaignId: null,
+  designAttachments: {},
+  designManualSelections: {},
 });
 
 const emptyPost = (): ComposerDirtyState => ({
@@ -43,6 +45,8 @@ const emptyPost = (): ComposerDirtyState => ({
   shortLink: null,
   brandId: null,
   campaignId: null,
+  designAttachments: {},
+  designManualSelections: {},
 });
 
 describe('composer dirty snapshot', () => {
@@ -151,5 +155,73 @@ describe('composer dirty snapshot', () => {
     expect(isComposerDirty(baseline, createComposerDirtySnapshot(seeded))).toBe(
       true
     );
+  });
+
+  it('ignores empty provider defaults registered after the baseline', () => {
+    const baseline = createComposerDirtySnapshot(loadedPost());
+    const withLateDefaults = loadedPost();
+    withLateDefaults.channels[0].settings = {
+      ...withLateDefaults.channels[0].settings,
+      'plug--late--integrations': [],
+      'plug--other--integrations': undefined,
+      'plug--disabled--active': null,
+      optionalText: '',
+    };
+
+    expect(
+      isComposerDirty(
+        baseline,
+        createComposerDirtySnapshot(withLateDefaults)
+      )
+    ).toBe(false);
+  });
+
+  it.each(['<p></p>', '<p>&nbsp;</p>', '<p><br></p>'])(
+    'treats empty editor markup %s as empty content',
+    (content) => {
+      const baseline = createEmptyComposerDirtySnapshot(emptyPost());
+      const emptied = emptyPost();
+      emptied.global[0].content = content;
+
+      expect(
+        isComposerDirty(baseline, createComposerDirtySnapshot(emptied))
+      ).toBe(false);
+    }
+  );
+
+  it('keeps empty markup significant when media is attached', () => {
+    const baseline = createEmptyComposerDirtySnapshot(emptyPost());
+    const withMedia = emptyPost();
+    withMedia.global[0] = {
+      content: '<p></p>',
+      delay: 0,
+      media: [{ id: 'media-1', path: '/media/one.png' }],
+    };
+
+    expect(
+      isComposerDirty(baseline, createComposerDirtySnapshot(withMedia))
+    ).toBe(true);
+  });
+
+  it('detects design attachments and manual format selections', () => {
+    const baseline = createComposerDirtySnapshot(loadedPost());
+    const withDesign = loadedPost();
+    withDesign.designAttachments = {
+      'value-1:media-1': {
+        design: { id: 'design-1', name: 'Campaign' },
+        sourceFileId: 'media-1',
+      },
+    };
+    expect(
+      isComposerDirty(baseline, createComposerDirtySnapshot(withDesign))
+    ).toBe(true);
+
+    const withSelection = loadedPost();
+    withSelection.designManualSelections = {
+      'value-1:media-1:channel-1': 'output-2',
+    };
+    expect(
+      isComposerDirty(baseline, createComposerDirtySnapshot(withSelection))
+    ).toBe(true);
   });
 });

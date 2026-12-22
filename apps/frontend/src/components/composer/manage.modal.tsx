@@ -15,7 +15,10 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
 import { EditorWrapper } from '@postmill-ai/frontend/components/composer/editor';
 import { SelectCurrent } from '@postmill-ai/frontend/components/composer/select.current';
-import { ShowAllProviders } from '@postmill-ai/frontend/components/composer/providers/show.all.providers';
+import {
+  Providers,
+  ShowAllProviders,
+} from '@postmill-ai/frontend/components/composer/providers/show.all.providers';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
@@ -71,6 +74,7 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { useDesignExportedFormats } from '@postmill-ai/frontend/components/composer/use-design-exported-formats';
 import {
   buildTemplateContent,
   buildTemplatePayload,
@@ -197,6 +201,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     current,
     setCurrent,
     settingsRevision,
+    designAttachments,
+    designManualSelections,
     activateExitButton,
     setHide,
     setSubmissionPending,
@@ -223,6 +229,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      designAttachments: state.designAttachments,
+      designManualSelections: state.designManualSelections,
       hasPendingOperations: state.hasPendingOperations,
       setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
@@ -504,8 +512,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   }
 
   const providerFormsReady = selectedIntegrations.every(
-    (selected) => !selected.ref || !!selected.ref.current
+    (selected) =>
+      !Providers.some(
+        (provider) =>
+          provider.identifier === selected.integration.identifier
+      ) ||
+      !selected.ref ||
+      !!selected.ref.current
   );
+  const designMediaIds = useMemo(
+    () =>
+      [...global, ...internal.flatMap((item) => item.integrationValue)].flatMap(
+        (value) => value.media.map((media) => media.id)
+      ),
+    [global, internal]
+  );
+  const { data: designFormats, error: designFormatsError } =
+    useDesignExportedFormats(designMediaIds);
+  const designFormatsReady =
+    !designMediaIds.length || !!(designFormats || designFormatsError);
   const currentDirtyState = useMemo<ComposerDirtyState>(
     () => {
       void settingsRevision;
@@ -532,6 +557,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             : null,
         brandId,
         campaignId,
+        designAttachments,
+        designManualSelections,
       };
     },
     [
@@ -547,6 +574,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       shortLinkEnabled,
       brandId,
       campaignId,
+      designAttachments,
+      designManualSelections,
     ]
   );
   const currentDirtySnapshot = useMemo(
@@ -558,19 +587,32 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const latestDirtySnapshot = useRef(currentDirtySnapshot);
   latestDirtySnapshot.current = currentDirtySnapshot;
   const initialDirtySnapshot = useRef<string | null>(null);
+  const dirtyBaselineCaptured = useRef(false);
+  const dirtyBaselineGroup = useRef(existingData.group);
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
 
   useEffect(() => {
-    if (!providerFormsReady) return;
+    const sameGroup = dirtyBaselineGroup.current === existingData.group;
+    if (dirtyBaselineCaptured.current && sameGroup) return;
+    if (dirtyBaselineCaptured.current) setDirtyBaselineReady(false);
+    if (!providerFormsReady || !designFormatsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
-      initialDirtySnapshot.current = existingData.group
-        ? latestDirtySnapshot.current
-        : createEmptyComposerDirtySnapshot(latestDirtyState.current);
+      initialDirtySnapshot.current =
+        existingData.group && !props.onlyValues
+          ? latestDirtySnapshot.current
+          : createEmptyComposerDirtySnapshot(latestDirtyState.current);
+      dirtyBaselineCaptured.current = true;
+      dirtyBaselineGroup.current = existingData.group;
       setDirtyBaselineReady(true);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [providerFormsReady, existingData.group]);
+  }, [
+    providerFormsReady,
+    designFormatsReady,
+    existingData.group,
+    props.onlyValues,
+  ]);
 
   const hasUnsavedChanges =
     dirtyBaselineReady &&

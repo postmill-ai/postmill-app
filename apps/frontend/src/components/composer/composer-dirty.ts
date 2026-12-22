@@ -27,14 +27,31 @@ export interface ComposerDirtyState {
   shortLink: boolean | null;
   brandId?: string | null;
   campaignId?: string | null;
+  designAttachments: Record<string, any>;
+  designManualSelections: Record<string, string>;
 }
+
+const normalizeContent = (content?: string) => {
+  const value = content || '';
+  const text = new DOMParser().parseFromString(value, 'text/html').body
+    .textContent;
+  return text?.trim() ? value : '';
+};
 
 const normalizeValues = (values: ComposerValue[]) =>
   (values || []).map((value) => ({
-    content: value.content || '',
+    content: value.media?.length
+      ? value.content || ''
+      : normalizeContent(value.content),
     delay: value.delay || 0,
     media: (value.media || []).map(serializeComposerMedia),
   }));
+
+const emptyComparisonValue = (value: any) =>
+  value === undefined ||
+  value === null ||
+  value === '' ||
+  (Array.isArray(value) && value.length === 0);
 
 const normalizeForComparison = (value: any): any => {
   if (Array.isArray(value)) {
@@ -44,7 +61,7 @@ const normalizeForComparison = (value: any): any => {
     return Object.fromEntries(
       Object.keys(value)
         .sort()
-        .filter((key) => value[key] !== undefined)
+        .filter((key) => !emptyComparisonValue(value[key]))
         .map((key) => [key, normalizeForComparison(value[key])])
     );
   }
@@ -74,6 +91,8 @@ export const createComposerDirtySnapshot = (state: ComposerDirtyState) =>
       shortLink: state.shortLink,
       brandId: state.brandId,
       campaignId: state.campaignId,
+      designAttachments: state.designAttachments,
+      designManualSelections: state.designManualSelections,
     })
   );
 

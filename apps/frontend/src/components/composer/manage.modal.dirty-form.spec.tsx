@@ -9,6 +9,7 @@ dayjs.extend(utc);
 
 const h = vi.hoisted(() => ({
   shortlink: 'NO',
+  internalPlugs: [] as any[],
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -33,7 +34,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: { internalPlugs: [] }, isLoading: false }),
+  default: () => ({
+    data: { internalPlugs: h.internalPlugs },
+    isLoading: false,
+  }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () => ({
@@ -96,6 +100,7 @@ vi.mock(
     const { useLaunchStore } = await import('./store');
 
     return {
+      Providers: [{ identifier: 'facebook', component: FacebookProvider }],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         const selectedIntegrations = useLaunchStore(
           (state) => state.selectedIntegrations
@@ -164,9 +169,20 @@ vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () =
 vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
   GeneralPreviewComponent: () => null,
 }));
-vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
-  InternalChannels: () => null,
-}));
+vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
+  const { useFormContext } = await import('react-hook-form');
+  return {
+    InternalChannels: ({ plugs }: any) => {
+      const form = useFormContext();
+      React.useEffect(() => {
+        plugs.forEach((plug: any) => {
+          form.setValue(`plug--${plug.identifier}--integrations`, []);
+        });
+      }, [form, plugs]);
+      return null;
+    },
+  };
+});
 vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', () => ({
   ChannelGlobalPlugs: () => null,
 }));
@@ -237,6 +253,7 @@ const composer = () => (
 describe('ManageModal provider-form dirty baseline', () => {
   beforeEach(() => {
     h.shortlink = 'NO';
+    h.internalPlugs = [];
     useLaunchStore.getState().reset();
     useLaunchStore.getState().setAllIntegrations([channel]);
     useLaunchStore
@@ -279,6 +296,38 @@ describe('ManageModal provider-form dirty baseline', () => {
     view.rerender(composer());
     await act(async () => {
       await Promise.resolve();
+    });
+
+    expect(
+      addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+    ).toBe(false);
+  });
+
+  it('stays clean when internal plug data registers an empty value after the baseline', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = render(composer());
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings.post_type
+      ).toBe('post')
+    );
+
+    h.internalPlugs = [{ identifier: 'late-plug' }];
+    view.rerender(composer());
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings['plug--late-plug--integrations']
+      ).toEqual([])
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     expect(
