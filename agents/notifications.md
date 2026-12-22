@@ -206,7 +206,10 @@ notice. The notice is sent once per primary job — the completion claim short-c
 post generator's `AgentGraphService.uploadPictures` likewise sends one aggregate in-app `media`
 notice addressed to the requesting user (`targetUserIds` and `inAppTargetUserId`), linking to
 `/files?highlight=<first saved file id>`, after it saves one or more generated pictures
-(best-effort; a failed notice never fails the generation).
+(best-effort; a failed notice never fails the generation). When `/posts/generator` skips picture
+generation because the member lacks media-create access, the plan lacks STORAGE, hosted headroom
+is exhausted, or eligibility cannot be confirmed, `generatePictures` sends one requester-targeted
+in-app `media` notice with the reason; post-text generation continues and no File is written.
 
 The agent chat/MCP `runGenerator` tool calls `notifyGeneratedPicturesSaved` after saving one or more
 paid generated pictures to Files, sending one aggregate in-app `media` notice addressed to the

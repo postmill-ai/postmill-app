@@ -305,6 +305,70 @@ describe('AgentGraphService', () => {
       expect(result.content[0].image).toBe('https://cdn.example.com/agent-image.png');
     });
 
+    it('skips paid generation and both library writes without media:create', async () => {
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        pictureStorage: {
+          storeArtifact: false,
+          skipReason: 'media-permission' as const,
+        },
+        content: [{ content: 'Post text', prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+      const uploaded = await service.uploadPictures({
+        ...state,
+        content: generated.content,
+      });
+
+      expect(aiMediaService.generateImageResult).not.toHaveBeenCalled();
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(uploaded.content).toEqual([
+        { content: 'Post text', prompt: 'A scenic landscape', image: undefined, storedFile: undefined },
+      ]);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'Post pictures not generated',
+          message: expect.stringContaining('does not include media creation'),
+          metadata: { reason: 'media-permission', operation: 'generator' },
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
+          channels: { email: false, push: false, inApp: true, comms: false },
+        })
+      );
+    });
+
+    it.each([
+      ['storage-plan', 'does not include file storage'],
+      ['storage-quota', 'reached its hosted storage limit'],
+      ['storage-unavailable', 'could not be confirmed'],
+    ] as const)('explains why picture generation was skipped: %s', async (skipReason, message) => {
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        pictureStorage: { storeArtifact: false, skipReason },
+        content: [{ content: 'Post text', prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+
+      expect(aiMediaService.generateImageResult).not.toHaveBeenCalled();
+      expect(generated.content[0].image).toBeUndefined();
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(message),
+          metadata: { reason: skipReason, operation: 'generator' },
+        })
+      );
+    });
+
     it('reuses a localhost stored file instead of uploading it again', async () => {
       const storedFile = {
         id: 'stored-image',
@@ -479,6 +543,27 @@ describe('AgentGraphService', () => {
   });
 
   describe('uploadPictures', () => {
+    it('never uses fallback upload when picture storage is disabled', async () => {
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        pictureStorage: {
+          storeArtifact: false,
+          skipReason: 'storage-plan' as const,
+        },
+        content: [{ content: 'Post text', image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(mockStorageService.assertWithinQuota).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(result.content).toEqual(state.content);
+    });
+
     it('uploads images and calls fileService.saveFile', async () => {
       const state = {
         orgId: 'org-1',

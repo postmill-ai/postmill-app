@@ -82,6 +82,10 @@ Verified sites (grep `layering: sanctioned leaf-read`):
    allowed STORAGE plan with hosted headroom. Otherwise the route returns the provider URL. Any
    job-owned internal queue copy requires the same plan plus the separate 512 MiB/org queue cap;
    callers that produce intermediates opt out with `persistJobArtifact: false`.
+   `/posts/generator` resolves the same member permission, STORAGE plan, and hosted-headroom
+   eligibility before picture generation. When ineligible it still generates post text, skips the
+   paid picture call and both library-write paths, and sends the requester an explanatory in-app
+   media notice instead of failing the run.
 4. Keep the handler a thin delegation: extract `@GetOrgFromRequest() org: Organization` /
    `@GetUserFromRequest() user: User`, call one nestjs-libraries service, return its result.
    **No business logic in the controller.**
