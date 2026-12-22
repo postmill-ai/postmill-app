@@ -2,9 +2,20 @@
 name: Test
 
 on:
+  # Branch pushes are covered by their pull_request run; push runs only for the
+  # branches PRs land on, so one commit is not tested twice.
   push:
+    branches:
+      - main
+      - 'release/**'
   merge_group:
   pull_request:
+
+# A newer commit on a PR cancels that PR's in-flight run. Push and merge-queue runs
+# get a unique group (run_id), so they never cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -66,9 +77,64 @@ jobs:
         # errors that the backend/frontend build programs never see.
         run: pnpm run typecheck:providers
 
-  test:
+  unit:
+    # One runner per Vitest root, each root run once. The six covered roots run with
+    # --coverage only: a coverage run executes the same specs and also enforces the
+    # ratchet floors, so a separate plain `pnpm run test` pass repeated ~20 minutes of
+    # work. sdk and extension have no coverage config and run plain.
+    name: unit (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: helpers
+            command: pnpm exec vitest run --root libraries/helpers --coverage
+          - suite: providers
+            command: pnpm exec vitest run --root libraries/providers --coverage
+          - suite: nestjs-libraries
+            command: pnpm exec vitest run --root libraries/nestjs-libraries --coverage
+          - suite: backend
+            command: pnpm exec vitest run --root apps/backend --coverage
+          - suite: frontend
+            command: pnpm exec vitest run --root apps/frontend --coverage
+          - suite: commands
+            command: pnpm exec vitest run --root apps/commands --coverage
+          - suite: sdk + extension
+            command: pnpm exec vitest run --root apps/sdk && pnpm exec vitest run --root apps/extension
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.19.0'
+          cache: pnpm
+
+      - name: Install native dependencies for node-canvas
+        uses: ./.github/actions/install-apt-packages
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests
+        run: ${{ matrix.command }}
+
+  db:
+    # Postgres-backed integration tests, migration gates and repo tooling tests.
+    # Runs beside the unit matrix instead of after it.
+    name: integration and migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -88,33 +154,27 @@ jobs:
           --health-retries 5
 
     steps:
+      # Full history: the destructive-schema and migration-upgrade gates diff against base refs.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      # Pinned directly (no single-element matrix): see the lint job for why the
-      # version must not appear in the check-run name.
-      - name: Use Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24.19.0'
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
         with:
           run_install: false
 
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.19.0'
+          cache: pnpm
+
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Run tests (Vitest)
-        run: pnpm run test
-
-      - name: Coverage gates (Vitest --coverage)
-        run: pnpm run test:coverage
 
       - name: Run integration tests (Vitest + Postgres)
         env:
@@ -272,3 +332,22 @@ jobs:
         # Offline mode never calls Replicate: it re-emits the committed fields from
         # the allowlists so a hand-edit or a dropped model id fails CI.
         run: node tools/codegen/snapshot-replicate-catalog.mjs --offline --check
+
+  test:
+    # Branch protection requires a check named exactly "test": keep this job id. It
+    # passes only when every unit shard and the integration job succeeded. always()
+    # (not !cancelled()) so a cancelled run reports a failed "test", never a skipped
+    # one, which protection would count as passing.
+    if: always()
+    needs: [unit, db]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: All test jobs passed
+        env:
+          UNIT: ${{ needs.unit.result }}
+          DB: ${{ needs.db.result }}
+        run: |
+          echo "unit: $UNIT, integration and migrations: $DB"
+          [ "$UNIT" = success ] && [ "$DB" = success ]

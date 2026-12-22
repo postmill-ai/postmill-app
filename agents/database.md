@@ -119,7 +119,7 @@ enabled). Exit codes: `1` = findings and no override; `0` = clean or
 instead of allowing any pair under those timestamps; with `--base-ref`/`--base-dir` it also rejects
 a new migration that sorts before the latest base migration.
 
-## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
+## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `db`; the required `test` check waits on it)
 
 Runs against a service container `postgres:17-alpine` (`postmill-local`/`postmill-local-pwd`, db `postmill-db-local`).
 
