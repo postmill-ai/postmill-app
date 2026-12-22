@@ -127,5 +127,6 @@ describe('DesignFormatAttachment', () => {
     expect(screen.queryByAltText('plain')).toBeNull();
     expect(useLaunchStore.getState().designAttachments['value-1:file-ig']).toEqual(catalog);
     expect(useLaunchStore.getState().designAttachments['value-1:plain']).toBeUndefined();
+    expect(useLaunchStore.getState().designFormatReadiness['value-1']).toBe(true);
   });
 });

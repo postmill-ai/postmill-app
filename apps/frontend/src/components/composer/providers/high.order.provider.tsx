@@ -223,13 +223,14 @@ export const withProvider = function <T extends object>(params: {
         )
       ).json();
     }, [fetch, selectedIntegration.integration.identifier]);
-    const { data, isLoading } = useSWR(
+    const { data, error } = useSWR(
       `internal-${selectedIntegration.integration.identifier}`,
       getInternalPlugs,
       {
         revalidateOnReconnect: true,
       }
     );
+    const [internalPlugsReady, setInternalPlugsReady] = useState(false);
 
     const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
@@ -256,9 +257,15 @@ export const withProvider = function <T extends object>(params: {
       setSettingsTarget(document.getElementById('social-settings'));
     }, []);
 
+    const hasInternalPlugs = !!data?.internalPlugs?.length;
     useEffect(() => {
-      if (settingsTarget) bumpSettingsRevision();
-    }, [settingsTarget, bumpSettingsRevision]);
+      if ((data || error) && !hasInternalPlugs) setInternalPlugsReady(true);
+    }, [data, error, hasInternalPlugs]);
+    const settingsReady = !!settingsTarget && internalPlugsReady;
+
+    useEffect(() => {
+      if (settingsReady) bumpSettingsRevision();
+    }, [settingsReady, bumpSettingsRevision]);
 
     useEffect(() => {
       if (!dto || !settingsTarget) return;
@@ -351,6 +358,7 @@ export const withProvider = function <T extends object>(params: {
             preview,
           };
         },
+        isSettingsReady: () => settingsReady,
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
           form.setValue('firstComment', firstComment, {
@@ -376,7 +384,7 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, fix, preview]
+      [value, form, props.id, selectedIntegration, fix, preview, settingsReady]
     );
 
     return (
@@ -482,7 +490,10 @@ export const withProvider = function <T extends object>(params: {
                     />
                   )}
                   {!!data?.internalPlugs?.length && !dummy && (
-                    <InternalChannels plugs={data?.internalPlugs} />
+                    <InternalChannels
+                      plugs={data.internalPlugs}
+                      onReady={() => setInternalPlugsReady(true)}
+                    />
                   )}
                 </section>,
                 settingsTarget

@@ -74,7 +74,6 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
-import { useDesignExportedFormats } from '@postmill-ai/frontend/components/composer/use-design-exported-formats';
 import {
   buildTemplateContent,
   buildTemplatePayload,
@@ -203,6 +202,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     settingsRevision,
     designAttachments,
     designManualSelections,
+    designFormatReadiness,
     activateExitButton,
     setHide,
     setSubmissionPending,
@@ -231,6 +231,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       settingsRevision: state.settingsRevision,
       designAttachments: state.designAttachments,
       designManualSelections: state.designManualSelections,
+      designFormatReadiness: state.designFormatReadiness,
       hasPendingOperations: state.hasPendingOperations,
       setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
@@ -511,26 +512,23 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     loadedShortLink.current = shortLinkEnabled;
   }
 
-  const providerFormsReady = selectedIntegrations.every(
-    (selected) =>
+  const providerFormsReady = selectedIntegrations.every((selected) => {
+    if (
       !Providers.some(
-        (provider) =>
-          provider.identifier === selected.integration.identifier
+        (provider) => provider.identifier === selected.integration.identifier
       ) ||
-      !selected.ref ||
-      !!selected.ref.current
+      !selected.ref
+    ) {
+      return true;
+    }
+    return (
+      !!selected.ref.current &&
+      selected.ref.current.isSettingsReady?.() !== false
+    );
+  });
+  const designFormatsReady = global.every(
+    (value) => !value.media.length || designFormatReadiness?.[value.id]
   );
-  const designMediaIds = useMemo(
-    () =>
-      [...global, ...internal.flatMap((item) => item.integrationValue)].flatMap(
-        (value) => value.media.map((media) => media.id)
-      ),
-    [global, internal]
-  );
-  const { data: designFormats, error: designFormatsError } =
-    useDesignExportedFormats(designMediaIds);
-  const designFormatsReady =
-    !designMediaIds.length || !!(designFormats || designFormatsError);
   const currentDirtyState = useMemo<ComposerDirtyState>(
     () => {
       void settingsRevision;

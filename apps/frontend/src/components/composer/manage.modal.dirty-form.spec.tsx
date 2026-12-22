@@ -9,7 +9,7 @@ dayjs.extend(utc);
 
 const h = vi.hoisted(() => ({
   shortlink: 'NO',
-  internalPlugs: [] as any[],
+  internalPlugs: null as any[] | null,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -35,8 +35,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 vi.mock('swr', () => ({
   default: () => ({
-    data: { internalPlugs: h.internalPlugs },
-    isLoading: false,
+    data: h.internalPlugs ? { internalPlugs: h.internalPlugs } : undefined,
+    isLoading: !h.internalPlugs,
   }),
 }));
 
@@ -172,14 +172,28 @@ vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', (
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    InternalChannels: ({ plugs }: any) => {
+    InternalChannels: ({ plugs, onReady }: any) => {
       const form = useFormContext();
+      const [loaded, setLoaded] = React.useState(false);
+      React.useEffect(() => {
+        const timer = setTimeout(() => setLoaded(true), 20);
+        return () => clearTimeout(timer);
+      }, []);
       React.useEffect(() => {
         plugs.forEach((plug: any) => {
           form.setValue(`plug--${plug.identifier}--integrations`, []);
         });
       }, [form, plugs]);
-      return null;
+      React.useEffect(() => {
+        if (loaded) onReady?.();
+      }, [loaded, onReady]);
+      if (!loaded) return null;
+      return plugs.map((plug: any) => (
+        <select key={plug.identifier} {...form.register(`plug--${plug.identifier}--delay`)}>
+          <option value="0">Immediately</option>
+          <option value="3600000">1 hour</option>
+        </select>
+      ));
     },
   };
 });
@@ -303,31 +317,35 @@ describe('ManageModal provider-form dirty baseline', () => {
     ).toBe(false);
   });
 
-  it('stays clean when internal plug data registers an empty value after the baseline', async () => {
+  it('waits for the internal plug delay select before capturing the baseline', async () => {
+    h.internalPlugs = null;
     const addSpy = vi.spyOn(window, 'addEventListener');
     const view = render(composer());
 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    await waitFor(() =>
-      expect(
-        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
-          .settings.post_type
-      ).toBe('post')
-    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+    ).toBe(false);
 
     h.internalPlugs = [{ identifier: 'late-plug' }];
     view.rerender(composer());
 
-    await waitFor(() =>
-      expect(
-        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
-          .settings['plug--late-plug--integrations']
-      ).toEqual([])
-    );
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.getValues().settings['plug--late-plug--integrations']).toEqual([]);
+      expect(provider.getValues().settings['plug--late-plug--delay']).toBe('0');
+      expect(provider.isSettingsReady()).toBe(true);
+    });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.shortlink = 'YES';
+    view.rerender(composer());
+    await act(async () => {
+      await Promise.resolve();
     });
 
     expect(

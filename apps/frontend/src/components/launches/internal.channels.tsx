@@ -1,5 +1,5 @@
 'use client';
-import { FC, useEffect, useState } from 'react';
+import { FC, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Integrations,
   useCalendar,
@@ -61,12 +61,21 @@ export const InternalChannels: FC<{
       validation?: RegExp;
     }[];
   }[];
+  onReady?: () => void;
 }> = (props) => {
-  const { plugs } = props;
+  const { plugs, onReady } = props;
+  const readyPlugs = useRef(new Set<string>());
+  const handlePlugReady = useCallback(
+    (identifier: string) => {
+      readyPlugs.current.add(identifier);
+      if (readyPlugs.current.size === plugs.length) onReady?.();
+    },
+    [plugs.length, onReady]
+  );
   return (
     <div>
       {plugs.map((plug) => (
-        <Plug plug={plug} key={plug.identifier} />
+        <Plug plug={plug} key={plug.identifier} onReady={handlePlugReady} />
       ))}
     </div>
   );
@@ -116,7 +125,8 @@ const Plug: FC<{
       validation?: RegExp;
     }[];
   };
-}> = ({ plug }) => {
+  onReady: (identifier: string) => void;
+}> = ({ plug, onReady }) => {
   const { allIntegrations, integration } = useIntegration();
   const t = useT();
 
@@ -130,6 +140,9 @@ const Plug: FC<{
     }, 20);
     return () => clearTimeout(timeoutId);
   }, []);
+  useEffect(() => {
+    if (load) onReady(plug.identifier);
+  }, [load, onReady, plug.identifier]);
   const [localValue, setLocalValue] = useState<Integrations[]>(
     (val || []).map((p: any) => ({
       ...p,

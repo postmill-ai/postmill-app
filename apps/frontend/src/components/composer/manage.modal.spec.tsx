@@ -46,7 +46,6 @@ const h = vi.hoisted(() => ({
   assistantInput: () => null,
   aiActive: false,
   defaultPostDate: undefined as any,
-  designFormats: { data: undefined, error: undefined } as any,
   preflightData: null as any,
   inlinePreflightCallback: null as any,
   inlineScheduled: vi.fn(),
@@ -209,9 +208,6 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', ()
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
   useDefaultPostDate: () => ({ data: h.defaultPostDate }),
 }));
-vi.mock('@postmill-ai/frontend/components/composer/use-design-exported-formats', () => ({
-  useDesignExportedFormats: () => h.designFormats,
-}));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
   RepeatComponent: () => null,
 }));
@@ -355,7 +351,6 @@ describe('ManageModal', () => {
     h.copilotChatProps = vi.fn();
     h.aiActive = false;
     h.defaultPostDate = undefined;
-    h.designFormats = { data: undefined, error: undefined };
     h.preflightData = null;
     h.inlinePreflightCallback = null;
     h.inlineScheduled = vi.fn();
@@ -416,6 +411,7 @@ describe('ManageModal', () => {
       internal: [],
       designAttachments: {},
       designManualSelections: {},
+      designFormatReadiness: {},
     };
   });
 
@@ -1658,10 +1654,7 @@ describe('ManageModal', () => {
       addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
     ).toBe(false);
 
-    h.designFormats = {
-      data: { results: { 'media-1': { design: { id: 'design-1' } } } },
-      error: undefined,
-    };
+    h.state.designFormatReadiness = { g1: true };
     h.state.designAttachments = {
       'g1:media-1': {
         design: { id: 'design-1', name: 'Campaign' },
@@ -1678,6 +1671,57 @@ describe('ManageModal', () => {
     expect(
       addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
     ).toBe(false);
+  });
+
+  it('captures an edit-mode baseline immediately when only internal values have media', async () => {
+    h.state.activateExitButton = true;
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ id: 'post-1', state: 'QUEUE' }],
+    };
+    h.state.global = [{ id: 'g1', content: '', delay: 0, media: [] }];
+    h.state.internal = [
+      {
+        integration: { id: 'int1' },
+        integrationValue: [
+          {
+            id: 'v1',
+            content: '<p>loaded</p>',
+            delay: 0,
+            media: [{ id: 'media-1', path: '/media/design.png' }],
+          },
+        ],
+      },
+    ];
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = renderModal();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+    ).toBe(false);
+
+    h.state.internal = [
+      {
+        ...h.state.internal[0],
+        integrationValue: [
+          {
+            ...h.state.internal[0].integrationValue[0],
+            content: '<p>edited immediately</p>',
+          },
+        ],
+      },
+    ];
+    view.rerender(<ManageModal {...(modalProps() as any)} />);
+
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
   });
 
   it('arms the guard when a channel has no registered provider component', async () => {
