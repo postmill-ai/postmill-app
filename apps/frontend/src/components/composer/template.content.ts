@@ -66,7 +66,7 @@ export interface TemplatePlan {
 }
 
 export interface TemplateApplyActions {
-  reset: () => void;
+  reset: (preserveInitialization?: boolean) => void;
   addOrRemoveSelectedIntegration: (integration: any, settings: any) => void;
   addRemoveInternal: (integrationId: string) => void;
   setGlobalValue: (values: TemplateValue[]) => void;
@@ -253,7 +253,7 @@ export const applyTemplateContent = (
 ): TemplatePlan => {
   const plan = resolveTemplateContent(raw);
 
-  actions.reset();
+  actions.reset(true);
 
   const selected = new Set<string>();
   for (const post of plan.posts) {

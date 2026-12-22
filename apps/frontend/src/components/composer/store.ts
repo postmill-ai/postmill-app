@@ -148,7 +148,7 @@ interface StoreState {
     integration: Integrations,
     settings: any
   ) => void;
-  reset: () => void;
+  reset: (preserveInitialization?: boolean) => void;
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) => void;
@@ -770,11 +770,17 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
           : item
       ),
     })),
-  reset: () =>
+  reset: (preserveInitialization = false) =>
     set((state) => ({
       ...state,
       ...initialState,
       date: newDayjs(),
+      ...(preserveInitialization
+        ? {
+            seededGroup: state.seededGroup,
+            contentInitialized: state.contentInitialized,
+          }
+        : {}),
     })),
   setAllIntegrations: (integrations: Integrations[]) =>
     set((state) => ({
