@@ -159,6 +159,7 @@
     "@postmill-ai/provider-tinycc": "workspace:*",
     "@postmill-ai/provider-tinyurl": "workspace:*",
     "@postmill-ai/provider-tly": "workspace:*",
+    "@postmill-ai/provider-toapis": "workspace:*",
     "@postmill-ai/provider-togetherai": "workspace:*",
     "@postmill-ai/provider-tumblr": "workspace:*",
     "@postmill-ai/provider-tunnelbear": "workspace:*",

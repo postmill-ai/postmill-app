@@ -41,6 +41,7 @@ export const BETA_PROVIDER_KEYS: ReadonlySet<string> = new Set<string>([
   'media/gateway',
   'media/bedrock',
   'media/azure',
+  'media/toapis',
   // Content packs — premium BYOK, built without a live key
   'contentpack/vecteezy',
   'contentpack/envato',

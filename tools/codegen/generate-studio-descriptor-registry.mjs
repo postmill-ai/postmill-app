@@ -75,6 +75,7 @@ const LIVE_LISTMODELS_HUBS = new Set([
   'groq',
   'openrouter',
   'siliconflow',
+  'toapis',
   'togetherai',
   'xai',
 ]);

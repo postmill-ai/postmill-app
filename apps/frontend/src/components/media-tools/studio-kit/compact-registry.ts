@@ -31,6 +31,7 @@ import { siliconflowDescriptor } from '../siliconflow/descriptor';
 import { stabilityDescriptor } from '../stability-ai/descriptor';
 import { sunoDescriptor } from '../suno/descriptor';
 import { tavusDescriptor } from '../tavus/descriptor';
+import { toapisDescriptor } from '../toapis/descriptor';
 import { togetheraiDescriptor } from '../togetherai/descriptor';
 import { vertexDescriptor } from '../vertex/descriptor';
 import { wanDescriptor } from '../wan/descriptor';
@@ -71,6 +72,7 @@ const ALL_DESCRIPTORS: StudioDescriptor[] = [
   stabilityDescriptor,
   sunoDescriptor,
   tavusDescriptor,
+  toapisDescriptor,
   togetheraiDescriptor,
   vertexDescriptor,
   wanDescriptor,

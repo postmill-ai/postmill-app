@@ -30,6 +30,7 @@ const ICONS: Record<string, Entry> = {
   azure: { viewBox: '0 0 24 24', color: '#0078D4', node: (<path d="M5.418 12.334 2.1 21.566h10.328l1.371-3.516-3.326-3.84 2.572-6.834ZM14.279 2.434 10.659 12.5l3.49 4.028-2.07 5.332 10.13-.294L23.9 2.434Z" />) },
   bedrock: { viewBox: '0 0 24 24', color: '#FF9900', node: (<path d="M12 1.5 3 6.5v4l9-5 9 5v-4Zm0 7L3 13.5v4l9-5 9 5v-4Zm0 7-9 5v4l9-5 9 5v-4Z" />) },
   fireworks: { viewBox: '0 0 24 24', color: '#7C3AED', node: (<path d="M12 2a3 3 0 0 1 3 3v4h4a3 3 0 1 1 0 6h-4v4a3 3 0 1 1-6 0v-4H5a3 3 0 1 1 0-6h4V5a3 3 0 0 1 3-3Z" />) },
+  toapis: { viewBox: '0 0 24 24', color: '#0F766E', node: (<path d="M4 6h16v3H4V6Zm0 5h10v3H4v-3Zm0 5h16v3H4v-3Zm13-5.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z" />) },
   togetherai: { viewBox: '0 0 24 24', color: '#1668FF', node: (<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Zm-1 14H9V8h2v8Zm4 0h-2V8h2v8Z" />) },
   minimax: { viewBox: '0 0 24 24', color: '#FF4D4F', node: (<path d="M4 4h16v4H8v2h12v4H8v2h12v4H4v-4h4v-2H4v-4h4V8H4V4Z" />) },
   siliconflow: { viewBox: '0 0 24 24', color: '#7C3AED', node: (<path d="M12 2 2 7v10l10 5 10-5V7Zm0 3.3L18 8.5v2.2l-6 3-6-3V8.5Z" />) },
@@ -134,6 +135,7 @@ const FALLBACK_COLORS: Record<string, string> = {
   azure: '#0078D4',
   bedrock: '#FF9900',
   fireworks: '#7C3AED',
+  toapis: '#0F766E',
   togetherai: '#1668FF',
   minimax: '#FF4D4F',
   siliconflow: '#7C3AED',
@@ -202,6 +204,7 @@ const LABEL_MAP: Record<string, string> = {
   fal: 'Fa', elevenlabs: 'EL', heygen: 'HY', runway: 'RW',
   'black-forest-labs': 'BF', replicate: 'Rp', 'stability-ai': 'SA',
   tavus: 'Ta', did: 'DI', hedra: 'He', higgsfield: 'Hi', wan: 'Wa', ltx: 'LT', suno: 'Su',
+  toapis: 'TA',
 };
 
 const ProviderIcon: FC<{

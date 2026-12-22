@@ -94,7 +94,7 @@ The table below shows each provider's registered domains. A provider that appear
 | ses | `ses` |
 | smtp | `smtp` |
 
-## Media (`media`) — 37 providers
+## Media (`media`) — 38 providers
 
 | Provider | ID | Domains | Kind / Notes |
 |---|---|---|---|
@@ -131,6 +131,7 @@ The table below shows each provider's registered domains. A provider that appear
 | Stability AI | `stability-ai` | media | direct; image-slide, text-to-image |
 | Suno | `suno` | media | direct; text-to-music |
 | Tavus | `tavus` | media | action; text-to-video, video-avatar |
+| ToAPIs | `toapis` | media | hub; image-slide, image-to-image, image-to-video, text-to-image, text-to-video; Beta (built without a live key) |
 | Together AI | `togetherai` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, image-to-video, text-to-image, text-to-speech, text-to-video |
 | Vercel AI | `gateway` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-to-video, text-to-image, text-to-video |
 | Wan | `wan` | media | direct; image-slide, image-to-video, text-to-image, text-to-video |

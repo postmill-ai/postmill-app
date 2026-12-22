@@ -1920,6 +1920,103 @@ export const STUDIO_DESCRIPTOR_REGISTRY: Record<string, StudioDescriptorSchema> 
       }
     ]
   },
+  "toapis": {
+    "provider": "toapis",
+    "tabs": [
+      {
+        "key": "text-to-image",
+        "operation": "image",
+        "fields": [
+          {
+            "name": "model",
+            "type": "select"
+          },
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "size",
+            "type": "select"
+          },
+          {
+            "name": "resolution",
+            "type": "select"
+          }
+        ]
+      },
+      {
+        "key": "image-to-image",
+        "operation": "image",
+        "fields": [
+          {
+            "name": "model",
+            "type": "select"
+          },
+          {
+            "name": "reference_image",
+            "type": "media"
+          },
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "size",
+            "type": "select"
+          }
+        ]
+      },
+      {
+        "key": "text-to-video",
+        "operation": "video",
+        "fields": [
+          {
+            "name": "model",
+            "type": "select"
+          },
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "aspect_ratio",
+            "type": "select"
+          },
+          {
+            "name": "resolution",
+            "type": "select"
+          },
+          {
+            "name": "duration",
+            "type": "number"
+          }
+        ]
+      },
+      {
+        "key": "image-to-video",
+        "operation": "video",
+        "fields": [
+          {
+            "name": "model",
+            "type": "select"
+          },
+          {
+            "name": "image_url",
+            "type": "media"
+          },
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "duration",
+            "type": "number"
+          }
+        ]
+      }
+    ]
+  },
   "togetherai": {
     "provider": "togetherai",
     "tabs": [
