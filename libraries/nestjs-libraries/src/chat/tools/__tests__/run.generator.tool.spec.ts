@@ -14,7 +14,12 @@ describe('RunGeneratorTool', () => {
   it('denies a headless run when isPicture is true (image generation = spend/write)', async () => {
     const agentGraphService = { start: vi.fn() };
     const ragService = { searchBrandMemory: vi.fn() };
-    const tool = new RunGeneratorTool(agentGraphService as any, ragService as any);
+    const pictureStorageService = { resolve: vi.fn() };
+    const tool = new RunGeneratorTool(
+      agentGraphService as any,
+      ragService as any,
+      pictureStorageService as any
+    );
 
     await expect(
       executeTool(tool, {
@@ -43,7 +48,12 @@ describe('RunGeneratorTool', () => {
           streamOf({ data: { output: { content: [{ content: 'hello world' }] } } })
         ),
     };
-    const tool = new RunGeneratorTool(agentGraphService as any, ragService as any);
+    const pictureStorageService = { resolve: vi.fn() };
+    const tool = new RunGeneratorTool(
+      agentGraphService as any,
+      ragService as any,
+      pictureStorageService as any
+    );
 
     const result = await executeTool(tool, {
       inputData: {

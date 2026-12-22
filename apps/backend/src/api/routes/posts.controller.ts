@@ -28,6 +28,7 @@ import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
+import { GeneratorPictureStorageService } from '@postmill-ai/nestjs-libraries/agent/generator-picture-storage.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { rethrowProviderError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-provider-error';
 import { Request, Response } from 'express';
@@ -66,7 +67,8 @@ export class PostsController {
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService,
     private _postDeletionService: PostDeletionService,
-    private _permissionsService: PermissionsService
+    private _permissionsService: PermissionsService,
+    private _generatorPictureStorage: GeneratorPictureStorageService
   ) {}
 
   // Moves into the scheduled queue consume the monthly post allowance, but the
@@ -418,7 +420,15 @@ export class PostsController {
     // is a clean status code, not a truncated NDJSON body.
     let stream: AsyncIterable<unknown>;
     try {
-      stream = await this._agentGraphService.start(org.id, body, user.id);
+      const pictureStorage = body.isPicture
+        ? await this._generatorPictureStorage.resolve(org, user.id)
+        : undefined;
+      stream = await this._agentGraphService.start(
+        org.id,
+        body,
+        user.id,
+        pictureStorage
+      );
     } catch (err: any) {
       // The org's own AI provider said no → the global filter answers 502
       // with the provider named, not a Postmill 500.

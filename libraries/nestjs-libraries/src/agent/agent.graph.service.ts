@@ -47,6 +47,17 @@ const fenceResearch = (research?: string): string | undefined => {
 // Bound the generator's fan-outs so the model can't drive unbounded image spend.
 const MAX_GENERATED_ITEMS = 10;
 
+export type GeneratorPictureSkipReason =
+  | 'media-permission'
+  | 'storage-plan'
+  | 'storage-quota'
+  | 'storage-unavailable';
+
+export interface GeneratorPictureStorageOptions {
+  storeArtifact: boolean;
+  skipReason?: GeneratorPictureSkipReason;
+}
+
 interface WorkflowChannelsState {
   messages: BaseMessage[];
   orgId: string;
@@ -66,6 +77,7 @@ interface WorkflowChannelsState {
     image?: string;
   }[];
   isPicture?: boolean;
+  pictureStorage?: GeneratorPictureStorageOptions;
   popularPosts?: { content: string; hook: string }[];
 }
 
@@ -164,6 +176,7 @@ export class AgentGraphService {
         popularPosts: null,
         topic: null,
         isPicture: null,
+        pictureStorage: null,
       },
     });
 
@@ -348,6 +361,21 @@ export class AgentGraphService {
     // Sequential (not an unbounded Promise.all) so N model-chosen items can't fan
     // out into N concurrent generations; failures are logged, not silently dropped.
     const items = (state.content || []).slice(0, MAX_GENERATED_ITEMS);
+    if (state.pictureStorage?.storeArtifact !== true) {
+      await this._notifyPicturesSkipped(
+        state.orgId,
+        state.userId,
+        state.pictureStorage?.skipReason ?? 'storage-unavailable'
+      );
+      return {
+        content: items.map((p) => ({
+          ...p,
+          image: undefined,
+          storedFile: undefined,
+        })),
+      };
+    }
+
     const newContent: any[] = [];
     for (const p of items) {
       try {
@@ -383,6 +411,13 @@ export class AgentGraphService {
     // Resolve the org's local adapter once (was N lookups + a createIfMissing race
     // inside the per-item map). Sequential upload, bounded by the item cap.
     const items = (state.content || []).slice(0, MAX_GENERATED_ITEMS);
+    if (
+      state.pictureStorage?.storeArtifact === false ||
+      (state.isPicture && state.pictureStorage?.storeArtifact !== true)
+    ) {
+      return { content: items };
+    }
+
     const all: any[] = [];
     let adapter: Awaited<
       ReturnType<StorageService['getLocalAdapterForOrg']>
@@ -504,6 +539,43 @@ export class AgentGraphService {
     }
   }
 
+  private async _notifyPicturesSkipped(
+    orgId: string,
+    userId: string | undefined,
+    reason: GeneratorPictureSkipReason
+  ) {
+    if (!userId) return;
+    const messages: Record<GeneratorPictureSkipReason, string> = {
+      'media-permission':
+        'Post text was generated, but picture generation was skipped because your role does not include media creation. Ask an organization administrator for media access.',
+      'storage-plan':
+        "Post text was generated, but picture generation was skipped because this organization's plan does not include file storage. Upgrade to add pictures.",
+      'storage-quota':
+        'Post text was generated, but picture generation was skipped because this organization has reached its hosted storage limit. Free up space or buy more storage, then generate again.',
+      'storage-unavailable':
+        'Post text was generated, but picture generation was skipped because Files storage eligibility could not be confirmed. Try again when storage is available.',
+    };
+    try {
+      await this._notificationService?.notify({
+        orgId,
+        category: 'media',
+        title: 'Post pictures not generated',
+        message: messages[reason],
+        ...(['storage-plan', 'storage-quota'].includes(reason)
+          ? { link: '/billing' }
+          : {}),
+        metadata: { reason, operation: 'generator' },
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Skipped picture notification failed: ${(err as Error).message}`
+      );
+    }
+  }
+
   /**
    * The wizard can move on (or the tab can close) after the paid pictures are
    * written to Files, and the composer handoff only covers the first post. Leave
@@ -554,7 +626,12 @@ export class AgentGraphService {
     return { date: await this._postsService.findFreeDateTime(state.orgId) };
   }
 
-  async start(orgId: string, body: GeneratorDto, userId?: string) {
+  async start(
+    orgId: string,
+    body: GeneratorDto,
+    userId?: string,
+    pictureStorage?: GeneratorPictureStorageOptions
+  ) {
     // Resolve the run's primary provider once so the gate targets the right cap.
     // null (AI off) → the run fails at the first model call anyway.
     const cfg = await this._aiModelProvider.resolveConfigForScope('generator', orgId);
@@ -611,6 +688,7 @@ export class AgentGraphService {
         tone: body.tone,
         orgId,
         userId,
+        pictureStorage,
       },
       {
         streamMode: 'values',

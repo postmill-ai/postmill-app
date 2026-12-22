@@ -25,6 +25,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.servi
   },
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/agent/generator-picture-storage.service', () => ({
+  GeneratorPictureStorageService: class MockGeneratorPictureStorageService {},
+}));
+
 import { PostsController } from './posts.controller';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
@@ -55,11 +59,15 @@ describe('PostsController', () => {
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
   let permissionsService: { check: ReturnType<typeof vi.fn> };
+  let pictureStorageService: { resolve: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
     permissionsService = {
       check: vi.fn().mockResolvedValue({ can: () => true }),
+    };
+    pictureStorageService = {
+      resolve: vi.fn().mockResolvedValue({ storeArtifact: true }),
     };
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
@@ -86,6 +94,7 @@ describe('PostsController', () => {
       shortLinkService,
       postDeletionService,
       permissionsService as any,
+      pictureStorageService as any,
     );
   });
 
@@ -326,7 +335,8 @@ describe('PostsController', () => {
         {} as AgentGraphService,
         shortLinkService,
         actualDeletionService,
-        permissionsService as any
+        permissionsService as any,
+        pictureStorageService as any
       );
 
       const capabilities = await actualController.getDeletionCapabilities(
@@ -438,13 +448,14 @@ describe('PostsController', () => {
   });
 
   describe('generatePosts', () => {
-    it('passes the requesting user id so saved pictures can notify them', async () => {
-      const body = {
-        research: 'Write about AI trends',
-        isPicture: true,
-        format: 'one_short',
-        tone: 'company',
-      } as any;
+    const body = {
+      research: 'Write about AI trends',
+      isPicture: true,
+      format: 'one_short',
+      tone: 'company',
+    } as any;
+
+    const runGenerator = async () => {
       const stream = (async function* () {
         yield { event: 'post-time', data: { output: { content: [] } } };
       })();
@@ -457,7 +468,8 @@ describe('PostsController', () => {
         agentGraphService as unknown as AgentGraphService,
         shortLinkService,
         postDeletionService,
-        permissionsService as any
+        permissionsService as any,
+        pictureStorageService as any
       );
       const writes: string[] = [];
       const req = { on: vi.fn() } as any;
@@ -471,19 +483,80 @@ describe('PostsController', () => {
 
       await localController.generatePosts(
         { id: 'org-1' } as any,
-        { id: 'user-1' } as any,
+        { id: 'user-1', isSuperAdmin: false } as any,
         body,
         req,
         res
       );
 
+      return { agentGraphService, writes, res };
+    };
+
+    it('passes the requesting user id and storage eligibility to the graph', async () => {
+      const { agentGraphService, writes, res } = await runGenerator();
+
+      expect(pictureStorageService.resolve).toHaveBeenCalledWith(
+        { id: 'org-1' },
+        'user-1'
+      );
       expect(agentGraphService.start).toHaveBeenCalledWith(
         'org-1',
         body,
-        'user-1'
+        'user-1',
+        { storeArtifact: true }
       );
       expect(writes).toHaveLength(1);
       expect(res.end).toHaveBeenCalled();
+    });
+
+    it('still generates text without media:create but disables picture storage', async () => {
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'media-permission',
+      });
+
+      const { agentGraphService, writes, res } = await runGenerator();
+
+      expect(agentGraphService.start).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'user-1',
+        { storeArtifact: false, skipReason: 'media-permission' }
+      );
+      expect(writes).toHaveLength(1);
+      expect(res.end).toHaveBeenCalled();
+    });
+
+    it('disables picture storage when the STORAGE plan is unavailable', async () => {
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'storage-plan',
+      });
+
+      const { agentGraphService } = await runGenerator();
+
+      expect(agentGraphService.start).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'user-1',
+        { storeArtifact: false, skipReason: 'storage-plan' }
+      );
+    });
+
+    it('disables picture storage when hosted headroom is exhausted', async () => {
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'storage-quota',
+      });
+
+      const { agentGraphService } = await runGenerator();
+
+      expect(agentGraphService.start).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'user-1',
+        { storeArtifact: false, skipReason: 'storage-quota' }
+      );
     });
   });
 

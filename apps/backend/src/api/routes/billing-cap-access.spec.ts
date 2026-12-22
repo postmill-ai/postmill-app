@@ -259,7 +259,8 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       {} as any,
-      service as any
+      service as any,
+      {} as any
     );
 
     for (const method of ['changeDate', 'changeGroupDate', 'changePostStatus'] as const) {
@@ -379,7 +380,8 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       {} as any,
-      service as any
+      service as any,
+      {} as any
     );
 
     await expect(
@@ -441,7 +443,8 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       {} as any,
-      service as any
+      service as any,
+      {} as any
     );
 
     await expect(
@@ -491,7 +494,8 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       {} as any,
-      service as any
+      service as any,
+      {} as any
     );
 
     expect(

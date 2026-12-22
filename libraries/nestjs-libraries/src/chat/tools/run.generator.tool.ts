@@ -3,6 +3,7 @@ import { createTool } from '@mastra/core/tools';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
+import { GeneratorPictureStorageService } from '@postmill-ai/nestjs-libraries/agent/generator-picture-storage.service';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
@@ -20,6 +21,7 @@ export class RunGeneratorTool implements AgentToolInterface {
   constructor(
     private _agentGraphService: AgentGraphService,
     private _ragService: RagService,
+    private _generatorPictureStorage: GeneratorPictureStorageService,
     @Optional() private _notificationService?: NotificationService,
   ) {}
   name = 'runGenerator';
@@ -106,8 +108,22 @@ export class RunGeneratorTool implements AgentToolInterface {
           tone: inputData.tone,
         };
 
+        const userId = this._requestingUserId(context as any);
+        const pictureStorage = body.isPicture
+          ? await this._generatorPictureStorage.resolve(org, userId)
+          : undefined;
+
         // start() is async (up-front budget gate) — await the stream handle.
-        const stream = await this._agentGraphService.start(org.id, body);
+        // Allowed picture runs keep their existing tool-owned saved receipt;
+        // denied runs pass the requester so the graph can explain the skip.
+        const stream = body.isPicture
+          ? await this._agentGraphService.start(
+              org.id,
+              body,
+              pictureStorage?.storeArtifact === false ? userId : undefined,
+              pictureStorage
+            )
+          : await this._agentGraphService.start(org.id, body);
 
         // `AgentGraphService.start` returns `streamEvents(..., { version: 'v2' })`.
         // LangGraph v2 events nest the graph state under `data.output` (terminal
@@ -149,7 +165,6 @@ export class RunGeneratorTool implements AgentToolInterface {
         // requesting user a persistent in-app notice (and return a direct link
         // in the tool result for MCP/card fallback). Best-effort: a failed
         // notice must never discard the generated content or picture ids.
-        const userId = this._requestingUserId(context as any);
         if (savedPictures.length && userId) {
           try {
             await this._notificationService?.notifyGeneratedPicturesSaved(
