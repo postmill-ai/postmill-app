@@ -257,6 +257,10 @@ export const withProvider = function <T extends object>(params: {
     }, []);
 
     useEffect(() => {
+      if (settingsTarget) bumpSettingsRevision();
+    }, [settingsTarget, bumpSettingsRevision]);
+
+    useEffect(() => {
       if (!dto || !settingsTarget) return;
       let active = true;
       void form.trigger().then(() => {

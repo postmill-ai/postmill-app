@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createComposerDirtySnapshot,
+  createEmptyComposerDirtySnapshot,
   isComposerDirty,
   type ComposerDirtyState,
 } from './composer-dirty';
@@ -119,7 +120,7 @@ describe('composer dirty snapshot', () => {
   });
 
   it('keeps a new empty composer clean and detects new text', () => {
-    const baseline = createComposerDirtySnapshot(emptyPost());
+    const baseline = createEmptyComposerDirtySnapshot(emptyPost());
     expect(isComposerDirty(baseline, createComposerDirtySnapshot(emptyPost()))).toBe(
       false
     );
@@ -127,6 +128,27 @@ describe('composer dirty snapshot', () => {
     const typed = emptyPost();
     typed.global[0].content = '<p>New post</p>';
     expect(isComposerDirty(baseline, createComposerDirtySnapshot(typed))).toBe(
+      true
+    );
+  });
+
+  it('detects content seeded into a new composer without flagging its initial channels', () => {
+    const seeded = {
+      ...emptyPost(),
+      channels: [{ id: 'channel-1', settings: { post_type: 'post' } }],
+    };
+    const baseline = createEmptyComposerDirtySnapshot(seeded);
+    const empty = {
+      ...seeded,
+      global: [{ content: '', delay: 0, media: [] }],
+    };
+
+    expect(isComposerDirty(baseline, createComposerDirtySnapshot(empty))).toBe(
+      false
+    );
+
+    seeded.global[0].content = '<p>Handed off from the assistant</p>';
+    expect(isComposerDirty(baseline, createComposerDirtySnapshot(seeded))).toBe(
       true
     );
   });

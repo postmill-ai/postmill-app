@@ -27,7 +27,9 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   createComposerDirtySnapshot,
+  createEmptyComposerDirtySnapshot,
   isComposerDirty,
+  type ComposerDirtyState,
 } from '@postmill-ai/frontend/components/composer/composer-dirty';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
@@ -501,10 +503,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     loadedShortLink.current = shortLinkEnabled;
   }
 
-  const currentDirtySnapshot = useMemo(
+  const providerFormsReady = selectedIntegrations.every(
+    (selected) => !selected.ref || !!selected.ref.current
+  );
+  const currentDirtyState = useMemo<ComposerDirtyState>(
     () => {
       void settingsRevision;
-      return createComposerDirtySnapshot({
+      void providerFormsReady;
+      return {
         global,
         internal,
         channels: selectedIntegrations.map((selected) => ({
@@ -526,13 +532,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             : null,
         brandId,
         campaignId,
-      });
+      };
     },
     [
       global,
       internal,
       selectedIntegrations,
       settingsRevision,
+      providerFormsReady,
       date,
       repeater,
       tags,
@@ -542,40 +549,49 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       campaignId,
     ]
   );
+  const currentDirtySnapshot = useMemo(
+    () => createComposerDirtySnapshot(currentDirtyState),
+    [currentDirtyState]
+  );
+  const latestDirtyState = useRef(currentDirtyState);
+  latestDirtyState.current = currentDirtyState;
   const latestDirtySnapshot = useRef(currentDirtySnapshot);
   latestDirtySnapshot.current = currentDirtySnapshot;
   const initialDirtySnapshot = useRef<string | null>(null);
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
 
   useEffect(() => {
+    if (!providerFormsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
-      initialDirtySnapshot.current = latestDirtySnapshot.current;
+      initialDirtySnapshot.current = existingData.group
+        ? latestDirtySnapshot.current
+        : createEmptyComposerDirtySnapshot(latestDirtyState.current);
       setDirtyBaselineReady(true);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [providerFormsReady, existingData.group]);
 
-  const hasStartedComposing =
+  const hasUnsavedChanges =
     dirtyBaselineReady &&
     isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot);
 
   // Warn before navigating away (refresh / tab close / back button / new URL) with unsaved changes.
   useEffect(() => {
-    if (!activateExitButton || dummy || !hasStartedComposing) return;
+    if (!activateExitButton || dummy || !hasUnsavedChanges) return;
     const handler = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [activateExitButton, dummy, hasStartedComposing]);
+  }, [activateExitButton, dummy, hasUnsavedChanges]);
 
   // Guard soft in-app navigation (clicking a link/nav item) the same way: App Router has no
   // route-change block, so intercept internal-link clicks in the capture phase, confirm via the
   // shared dialog, and only navigate on approval. Only active with unsaved changes.
   useEffect(() => {
-    if (!activateExitButton || dummy || !hasStartedComposing) return;
+    if (!activateExitButton || dummy || !hasUnsavedChanges) return;
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented) return;
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
@@ -611,7 +627,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     };
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
-  }, [activateExitButton, dummy, hasStartedComposing, router, t]);
+  }, [activateExitButton, dummy, hasUnsavedChanges, router, t]);
 
   const deletePost = useCallback(async () => {
     setLoading(true);

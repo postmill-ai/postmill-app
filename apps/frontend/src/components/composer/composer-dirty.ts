@@ -77,6 +77,15 @@ export const createComposerDirtySnapshot = (state: ComposerDirtyState) =>
     })
   );
 
+export const createEmptyComposerDirtySnapshot = (
+  state: ComposerDirtyState
+) =>
+  createComposerDirtySnapshot({
+    ...state,
+    global: [{ content: '', delay: 0, media: [] }],
+    internal: [],
+  });
+
 export const isComposerDirty = (
   baseline: string | null,
   current: string

@@ -1,0 +1,288 @@
+import 'reflect-metadata';
+import React from 'react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+
+const h = vi.hoisted(() => ({
+  shortlink: 'NO',
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () =>
+    (
+      key: string,
+      fallback?: string,
+      params?: Record<string, string | number>
+    ) =>
+      Object.entries(params || {}).reduce(
+        (text, [name, value]) =>
+          text.replaceAll(`{{${name}}}`, String(value)),
+        fallback || key
+      ),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => async () => ({
+    ok: true,
+    json: async () => ({ internalPlugs: [] }),
+  }),
+}));
+
+vi.mock('swr', () => ({
+  default: () => ({ data: { internalPlugs: [] }, isLoading: false }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () => ({
+  usePreflight: () => ({
+    runPreflight: vi.fn(),
+    loading: false,
+    data: null,
+    error: null,
+    reset: vi.fn(),
+  }),
+}));
+
+vi.mock('use-debounce', () => ({
+  useDebouncedCallback: () => Object.assign(vi.fn(), { cancel: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/content-qa/preflight.panel', () => ({
+  PreflightPanel: () => null,
+}));
+
+vi.mock('@postmill-ai/frontend/components/settings/shortlink-preference.component', () => ({
+  useShortlinkPreference: () => ({ data: { shortlink: h.shortlink } }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
+  useDefaultPostDate: () => ({ data: undefined }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
+  useAiActive: () => false,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({
+    openModal: vi.fn(),
+    closeAll: vi.fn(),
+    closeCurrent: vi.fn(),
+  }),
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: vi.fn(async () => true),
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/composer/providers/show.all.providers',
+  async () => {
+    const RealReact = await import('react');
+    const { default: FacebookProvider } = await import(
+      './providers/facebook/facebook.provider'
+    );
+    const { useLaunchStore } = await import('./store');
+
+    return {
+      ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
+        const selectedIntegrations = useLaunchStore(
+          (state) => state.selectedIntegrations
+        );
+        RealReact.useImperativeHandle(ref, () => ({
+          getAllValues: async () =>
+            Promise.all(
+              selectedIntegrations.map((selected) =>
+                selected.ref?.current.getValues()
+              )
+            ),
+        }));
+
+        return RealReact.createElement(
+          RealReact.Fragment,
+          null,
+          selectedIntegrations.map((selected) =>
+            RealReact.createElement(FacebookProvider, {
+              id: selected.integration.id,
+              key: selected.integration.id,
+              ref: selected.ref,
+            })
+          )
+        );
+      }),
+    };
+  }
+);
+
+vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
+  PicksSocialsComponent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
+  EditorWrapper: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
+  SelectCurrent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
+  DatePicker: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
+  BestTimePicker: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
+  RepeatComponent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/tags.component', () => ({
+  TagsComponent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/brand-picker', () => ({
+  BrandPicker: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/shortlink-picker', () => ({
+  ShortlinkPicker: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
+  CreationMethodBadge: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/dummy.code.component', () => ({
+  DummyCodeComponent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () => ({
+  ComposerLibraryModal: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
+  GeneralPreviewComponent: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
+  InternalChannels: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', () => ({
+  ChannelGlobalPlugs: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/providers/facebook/facebook.preview', () => ({
+  FacebookPreview: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
+  ColorPicker: () => null,
+  DEFAULT_POST_COLOR: '#2B5CD3',
+}));
+vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
+  SettingsIcon: () => null,
+  ChevronDownIcon: () => null,
+  TrashIcon: () => null,
+  DropdownArrowSmallIcon: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
+  useHasScroll: () => false,
+}));
+vi.mock('@postmill-ai/react/form/button', () => ({
+  Button: ({ children, loading, secondary, innerClassName, ...props }: any) => (
+    <button {...props}>{children}</button>
+  ),
+}));
+vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
+  default: () => null,
+}));
+vi.mock('@copilotkit/react-ui', () => ({
+  CopilotChat: () => null,
+}));
+vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
+  Input: () => null,
+}));
+
+import { ManageModal } from './manage.modal';
+import { useLaunchStore } from './store';
+import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
+
+const channel = {
+  id: 'channel-1',
+  identifier: 'facebook',
+  providerName: 'Facebook',
+  name: 'Facebook page',
+  picture: null,
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
+const existingData = {
+  group: 'group-1',
+  integration: channel.id,
+  posts: [{ id: 'post-1', state: 'QUEUE', settings: { __type: 'facebook' } }],
+  settings: {},
+};
+
+const composer = () => (
+  <ExistingDataContextProvider value={existingData}>
+    <ManageModal
+      {...({
+        mutate: vi.fn(),
+        dummy: false,
+        integrations: [channel],
+      } as any)}
+    />
+  </ExistingDataContextProvider>
+);
+
+describe('ManageModal provider-form dirty baseline', () => {
+  beforeEach(() => {
+    h.shortlink = 'NO';
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([channel]);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(channel, { __type: 'facebook' });
+    useLaunchStore.getState().setGlobalValue([
+      {
+        id: 'post-1',
+        key: 'post-1-key',
+        content: '<p>Loaded caption</p>',
+        delay: 0,
+        media: [],
+      },
+    ]);
+    useLaunchStore.getState().setCurrent('global');
+    useLaunchStore.getState().setActivateExitButton?.(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it('stays clean when the short-link preference resolves after a real provider form initializes', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = render(composer());
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings.post_type
+      ).toBe('post')
+    );
+
+    h.shortlink = 'YES';
+    view.rerender(composer());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+    ).toBe(false);
+  });
+});

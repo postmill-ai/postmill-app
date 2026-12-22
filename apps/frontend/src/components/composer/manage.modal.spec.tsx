@@ -1554,6 +1554,30 @@ describe('ManageModal', () => {
     addSpy.mockRestore();
   });
 
+  it('arms the beforeunload guard for a new composer opened with onlyValues content', async () => {
+    h.state.activateExitButton = true;
+    h.state.global = [
+      {
+        id: 'handoff-1',
+        content: '<p>Handed off from the assistant</p>',
+        delay: 0,
+        media: [],
+      },
+    ];
+    const addSpy = vi.spyOn(window, 'addEventListener');
+
+    renderModal({
+      onlyValues: [{ content: 'Handed off from the assistant' }],
+    });
+
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+    addSpy.mockRestore();
+  });
+
   // 3.10 — /posts/valid response not ok-checked.
   it('3.10: toasts and re-enables the button when /posts/valid errors', async () => {
     h.fetchImpl = vi.fn(async (url: string) => {
