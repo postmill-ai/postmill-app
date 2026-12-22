@@ -1061,6 +1061,7 @@ describe('FileService — retention hard-purge', () => {
       .mockResolvedValue({ adapter: { removeFile }, configId: null })
   ) {
     const { fileRepo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
     const referenceRows: ReferenceRow[] = [];
     mockPurgeFindFirst(model, referenceRows);
     const storageService = { resolveAdapterForFile };
@@ -1142,11 +1143,13 @@ describe('FileService — retention hard-purge', () => {
       getMediaJobById: vi.fn().mockResolvedValue(null),
       updateMediaJob: vi.fn().mockResolvedValue(undefined),
     };
-    const deleteFile = vi.spyOn(service, 'deleteFile').mockResolvedValue(undefined);
+    const deleteFile = vi.spyOn(service, 'deleteFile')
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValue(undefined);
 
     await expect(service.purgeExpiredMediaQueueArtifacts(now)).resolves.toBe(24);
 
-    expect(deleteFile).toHaveBeenCalledTimes(24);
+    expect(deleteFile).toHaveBeenCalledTimes(25);
     expect(model.file.findMany).toHaveBeenCalledTimes(2);
     expect(model.file.findMany.mock.calls[1][0].where.id).toEqual({ gt: 'queue-25' });
     expect(model.file.updateMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -1158,6 +1161,65 @@ describe('FileService — retention hard-purge', () => {
         }),
       },
     }));
+  });
+
+  it('deletes an expired queue artifact without a job id', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    const now = new Date('2026-12-22T00:00:00Z');
+    model.file.findMany.mockResolvedValue([]).mockResolvedValueOnce([
+      {
+        id: 'queue-1',
+        organizationId: 'org-1',
+        path: '/uploads/org-1/queue.png',
+        metadata: { internal: 'media-job-artifact' },
+      },
+    ]);
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const deleteFile = vi.spyOn(service, 'deleteFile').mockResolvedValue(undefined);
+
+    await expect(service.purgeExpiredMediaQueueArtifacts(now)).resolves.toBe(1);
+
+    expect(deleteFile).toHaveBeenCalledWith('org-1', 'queue-1');
+  });
+
+  it('deletes the queue artifact when its job metadata cannot be parsed', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    const now = new Date('2026-12-22T00:00:00Z');
+    const path = '/uploads/org-1/queue.png';
+    model.file.findMany.mockResolvedValue([]).mockResolvedValueOnce([
+      { id: 'queue-1', organizationId: 'org-1', path, metadata: { jobId: 'job-1' } },
+    ]);
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const aiSettings = {
+      getMediaJobById: vi.fn().mockResolvedValue({
+        artifactUrl: null,
+        extraArtifactsJson: '{malformed',
+      }),
+      updateMediaJob: vi.fn(),
+    };
+    (service as any)._aiSettingsService = aiSettings;
+    const deleteFile = vi.spyOn(service, 'deleteFile').mockResolvedValue(undefined);
+
+    await expect(service.purgeExpiredMediaQueueArtifacts(now)).resolves.toBe(1);
+
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(deleteFile).toHaveBeenCalledWith('org-1', 'queue-1');
+  });
+
+  it('logs expired queue artifacts left for a later run', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany.mockResolvedValue([]);
+    model.file.count.mockResolvedValue(4);
+    const warn = vi.spyOn((service as any)._logger, 'warn').mockImplementation(() => {});
+
+    await expect(service.purgeExpiredMediaQueueArtifacts()).resolves.toBe(0);
+
+    expect(warn).toHaveBeenCalledWith(
+      'Media queue artifact purge removed 0 row(s); 4 expired row(s) remain'
+    );
   });
 
   it('removes each storage object before hard-deleting the expired row', async () => {

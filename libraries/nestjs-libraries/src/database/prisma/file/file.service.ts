@@ -1049,13 +1049,22 @@ export class FileService {
           if (!claimed) continue;
           const metadata = file.metadata as { jobId?: unknown } | null;
           if (typeof metadata?.jobId !== 'string') {
-            throw new Error('queue artifact has no owning media job');
+            this._logger.warn(
+              `Expired media queue artifact ${file.id} has no owning media job; deleting it without a job patch`
+            );
+          } else {
+            try {
+              await this._expireMediaJobQueueArtifact(
+                file.organizationId,
+                metadata.jobId,
+                file.path
+              );
+            } catch (err) {
+              this._logger.warn(
+                `Could not patch the media job for expired queue artifact ${file.id}; deleting it anyway: ${(err as Error)?.message}`
+              );
+            }
           }
-          await this._expireMediaJobQueueArtifact(
-            file.organizationId,
-            metadata.jobId,
-            file.path
-          );
           await this.deleteFile(file.organizationId, file.id);
           total++;
         } catch (err) {
@@ -1091,6 +1100,12 @@ export class FileService {
         if (Date.now() >= deadline) break;
       }
       if (rows.length < MEDIA_QUEUE_PURGE_BATCH) break;
+    }
+    const remaining = await this._fileRepository.countExpiredMediaQueueArtifacts(now);
+    if (remaining > 0) {
+      this._logger.warn(
+        `Media queue artifact purge removed ${total} row(s); ${remaining} expired row(s) remain`
+      );
     }
     return total;
   }

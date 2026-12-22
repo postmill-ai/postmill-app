@@ -141,14 +141,22 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                 }
               }}
               onSaveSticker={async (settings, brand) => {
-                await saveStickerToBrand({
-                  fetch,
-                  doc: store.getState().doc,
-                  asset: candidate.asset,
-                  settings,
-                  brand,
-                });
-                preserveAsset = true;
+                applying = true;
+                try {
+                  await saveStickerToBrand({
+                    fetch,
+                    doc: store.getState().doc,
+                    asset: candidate.asset,
+                    settings,
+                    brand,
+                  });
+                  preserveAsset = true;
+                } finally {
+                  applying = false;
+                  if (dismissed && !preserveAsset) {
+                    void discard().catch(() => undefined);
+                  }
+                }
               }}
             />
           </BrandKitModalProvider>

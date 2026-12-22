@@ -9,7 +9,7 @@ import { createRetentionPurge } from './retention-purge';
 import { captureFunctionHandler, createMockStep } from '../test/step.mock';
 
 describe('retention-purge', () => {
-  it('runs queue-artifact cleanup in a separate durable step', async () => {
+  it('runs only the general retention work', async () => {
     const getHandler = captureFunctionHandler(vi.mocked(inngest.createFunction));
     const activity = {
       runRetention: vi.fn().mockResolvedValue({ errors: 2 }),
@@ -23,8 +23,9 @@ describe('retention-purge', () => {
     createRetentionPurge(activity as any, runRepo as any);
     const step = createMockStep();
 
-    await expect(getHandler()({ step })).resolves.toEqual({ errors: 2, mediaQueueArtifacts: 3 });
+    await expect(getHandler()({ step })).resolves.toEqual({ errors: 2 });
     expect(step.run).toHaveBeenCalledWith('run-retention', expect.any(Function));
-    expect(step.run).toHaveBeenCalledWith('purge-media-queue-artifacts', expect.any(Function));
+    expect(step.run).not.toHaveBeenCalledWith('purge-media-queue-artifacts', expect.any(Function));
+    expect(activity.purgeMediaQueueArtifacts).not.toHaveBeenCalled();
   });
 });
