@@ -79,8 +79,10 @@ interface StoreState {
   internal: Internal[];
   designAttachments: Record<string, DesignExportedFormatsResponse>;
   designManualSelections: Record<string, string>;
+  designFormatReadiness: Record<string, boolean>;
   channelPostTypes: Record<string, string>;
   setDesignAttachment: (key: string, catalog: DesignExportedFormatsResponse | null) => void;
+  setDesignFormatReadiness: (valueId: string, ready: boolean) => void;
   setDesignManualSelection: (attachmentKey: string, integrationId: string, outputId?: string) => void;
   setChannelPostType: (integrationId: string, postType: string) => void;
   addGlobalValue: (index: number, value: Values[]) => void;
@@ -212,6 +214,7 @@ const initialState = {
   internal: [] as Internal[],
   designAttachments: {} as Record<string, DesignExportedFormatsResponse>,
   designManualSelections: {} as Record<string, string>,
+  designFormatReadiness: {} as Record<string, boolean>,
   channelPostTypes: {} as Record<string, string>,
   chars: {},
   providerValidation: {} as Record<string, ProviderValidation>,
@@ -315,6 +318,17 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
     set((state) => ({
       current: current,
     })),
+  setDesignFormatReadiness: (valueId, ready) =>
+    set((state) =>
+      state.designFormatReadiness[valueId] === ready
+        ? {}
+        : {
+            designFormatReadiness: {
+              ...state.designFormatReadiness,
+              [valueId]: ready,
+            },
+          }
+    ),
   setDesignAttachment: (key, catalog) =>
     set((state) => {
       if (catalog?.design) {

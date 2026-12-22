@@ -185,8 +185,17 @@ export const DesignFormatAttachments: FC<{
   media: DesignMedia[];
   onRemove: (mediaId: string) => void;
 }> = ({ valueId, media, onRemove }) => {
-  const { data } = useDesignExportedFormats(media.map((item) => item.id));
+  const { data, error } = useDesignExportedFormats(
+    media.map((item) => item.id)
+  );
   const setDesignAttachment = useLaunchStore((state) => state.setDesignAttachment);
+  const setDesignFormatReadiness = useLaunchStore(
+    (state) => state.setDesignFormatReadiness
+  );
+
+  useEffect(() => {
+    setDesignFormatReadiness(valueId, !media.length || !!(data || error));
+  }, [data, error, media.length, setDesignFormatReadiness, valueId]);
 
   useEffect(() => {
     if (!data) return;

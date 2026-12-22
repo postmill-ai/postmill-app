@@ -15,7 +15,10 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
 import { EditorWrapper } from '@postmill-ai/frontend/components/composer/editor';
 import { SelectCurrent } from '@postmill-ai/frontend/components/composer/select.current';
-import { ShowAllProviders } from '@postmill-ai/frontend/components/composer/providers/show.all.providers';
+import {
+  Providers,
+  ShowAllProviders,
+} from '@postmill-ai/frontend/components/composer/providers/show.all.providers';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
@@ -25,7 +28,12 @@ import { TagsComponent } from '@postmill-ai/frontend/components/launches/tags.co
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import {
+  createComposerDirtySnapshot,
+  createEmptyComposerDirtySnapshot,
+  isComposerDirty,
+  type ComposerDirtyState,
+} from '@postmill-ai/frontend/components/composer/composer-dirty';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -192,6 +200,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     current,
     setCurrent,
     settingsRevision,
+    designAttachments,
+    designManualSelections,
+    designFormatReadiness,
     activateExitButton,
     setHide,
     setSubmissionPending,
@@ -218,6 +229,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      designAttachments: state.designAttachments,
+      designManualSelections: state.designManualSelections,
+      designFormatReadiness: state.designFormatReadiness,
       hasPendingOperations: state.hasPendingOperations,
       setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
@@ -489,41 +503,135 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     );
   }, [current, integrations, t]);
 
-  // "Started composing" = any editor has real text or attached media. Drives both nav guards
-  // below so we only warn when there's actual unsaved work — not on an empty composer.
-  const hasStartedComposing = useMemo(() => {
-    const stripped = (html: string) =>
-      stripHtmlTags(html || '')
-        .replace(/&nbsp;/g, ' ')
-        .trim();
-    const hasWork = (v?: { content?: string; media?: any[] }) =>
-      stripped(v?.content ?? '').length > 0 || (v?.media?.length ?? 0) > 0;
-    // In edit mode the content lives in `internal[].integrationValue`, not
-    // `global` (which is one empty value), so inspect both — otherwise the
-    // nav guards never arm while editing an existing post.
-    return (
-      (global || []).some(hasWork) ||
-      (internal || []).some((i) => (i?.integrationValue || []).some(hasWork))
-    );
-  }, [global, internal]);
+  const loadedDate = useRef(date.valueOf());
+  if (!dateUserPicked.current) {
+    loadedDate.current = date.valueOf();
+  }
+  const loadedShortLink = useRef(shortLinkEnabled);
+  if (!shortlinkUserToggled.current) {
+    loadedShortLink.current = shortLinkEnabled;
+  }
 
-  // Warn before navigating away (refresh / tab close / back button / new URL) once the user
-  // has actually started composing.
+  const providerFormsReady = selectedIntegrations.every((selected) => {
+    if (
+      !Providers.some(
+        (provider) => provider.identifier === selected.integration.identifier
+      ) ||
+      !selected.ref
+    ) {
+      return true;
+    }
+    return (
+      !!selected.ref.current &&
+      selected.ref.current.isSettingsReady?.() !== false
+    );
+  });
+  const designFormatsReady = global.every(
+    (value) => !value.media.length || designFormatReadiness?.[value.id]
+  );
+  const currentDirtyState = useMemo<ComposerDirtyState>(
+    () => {
+      void settingsRevision;
+      void providerFormsReady;
+      return {
+        global,
+        internal,
+        channels: selectedIntegrations.map((selected) => ({
+          id: selected.integration.id,
+          settings:
+            selected.ref?.current?.getValues?.().settings ?? selected.settings,
+        })),
+        date:
+          dateUserPicked.current && date.valueOf() !== loadedDate.current
+            ? date.valueOf()
+            : null,
+        repeater,
+        tags,
+        color: groupColor,
+        shortLink:
+          shortlinkUserToggled.current &&
+          shortLinkEnabled !== loadedShortLink.current
+            ? shortLinkEnabled
+            : null,
+        brandId,
+        campaignId,
+        designAttachments,
+        designManualSelections,
+      };
+    },
+    [
+      global,
+      internal,
+      selectedIntegrations,
+      settingsRevision,
+      providerFormsReady,
+      date,
+      repeater,
+      tags,
+      groupColor,
+      shortLinkEnabled,
+      brandId,
+      campaignId,
+      designAttachments,
+      designManualSelections,
+    ]
+  );
+  const currentDirtySnapshot = useMemo(
+    () => createComposerDirtySnapshot(currentDirtyState),
+    [currentDirtyState]
+  );
+  const latestDirtyState = useRef(currentDirtyState);
+  latestDirtyState.current = currentDirtyState;
+  const latestDirtySnapshot = useRef(currentDirtySnapshot);
+  latestDirtySnapshot.current = currentDirtySnapshot;
+  const initialDirtySnapshot = useRef<string | null>(null);
+  const dirtyBaselineCaptured = useRef(false);
+  const dirtyBaselineGroup = useRef(existingData.group);
+  const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
+
   useEffect(() => {
-    if (!activateExitButton || dummy || !hasStartedComposing) return;
+    const sameGroup = dirtyBaselineGroup.current === existingData.group;
+    if (dirtyBaselineCaptured.current && sameGroup) return;
+    if (dirtyBaselineCaptured.current) setDirtyBaselineReady(false);
+    if (!providerFormsReady || !designFormatsReady) return;
+    // Let the editor and provider forms finish their initialization writes first.
+    const timer = window.setTimeout(() => {
+      initialDirtySnapshot.current =
+        existingData.group && !props.onlyValues
+          ? latestDirtySnapshot.current
+          : createEmptyComposerDirtySnapshot(latestDirtyState.current);
+      dirtyBaselineCaptured.current = true;
+      dirtyBaselineGroup.current = existingData.group;
+      setDirtyBaselineReady(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    providerFormsReady,
+    designFormatsReady,
+    existingData.group,
+    props.onlyValues,
+  ]);
+
+  const hasUnsavedChanges =
+    dirtyBaselineReady &&
+    isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot);
+
+  // Warn before navigating away (refresh / tab close / back button / new URL) with unsaved changes.
+  useEffect(() => {
+    if (!activateExitButton || dummy || !hasUnsavedChanges) return;
     const handler = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [activateExitButton, dummy, hasStartedComposing]);
+  }, [activateExitButton, dummy, hasUnsavedChanges]);
 
   // Guard soft in-app navigation (clicking a link/nav item) the same way: App Router has no
   // route-change block, so intercept internal-link clicks in the capture phase, confirm via the
-  // shared dialog, and only navigate on approval. Only active once the user has started composing.
+  // shared dialog, and only navigate on approval. Only active with unsaved changes.
   useEffect(() => {
-    if (!activateExitButton || dummy || !hasStartedComposing) return;
+    if (!activateExitButton || dummy || !hasUnsavedChanges) return;
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented) return;
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
@@ -559,7 +667,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     };
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
-  }, [activateExitButton, dummy, hasStartedComposing, router, t]);
+  }, [activateExitButton, dummy, hasUnsavedChanges, router, t]);
 
   const deletePost = useCallback(async () => {
     setLoading(true);
