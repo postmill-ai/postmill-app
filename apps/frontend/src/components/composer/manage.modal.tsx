@@ -25,7 +25,10 @@ import { TagsComponent } from '@postmill-ai/frontend/components/launches/tags.co
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import {
+  createComposerDirtySnapshot,
+  isComposerDirty,
+} from '@postmill-ai/frontend/components/composer/composer-dirty';
 import { hasLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -489,26 +492,75 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     );
   }, [current, integrations, t]);
 
-  // "Started composing" = any editor has real text or attached media. Drives both nav guards
-  // below so we only warn when there's actual unsaved work — not on an empty composer.
-  const hasStartedComposing = useMemo(() => {
-    const stripped = (html: string) =>
-      stripHtmlTags(html || '')
-        .replace(/&nbsp;/g, ' ')
-        .trim();
-    const hasWork = (v?: { content?: string; media?: any[] }) =>
-      stripped(v?.content ?? '').length > 0 || (v?.media?.length ?? 0) > 0;
-    // In edit mode the content lives in `internal[].integrationValue`, not
-    // `global` (which is one empty value), so inspect both — otherwise the
-    // nav guards never arm while editing an existing post.
-    return (
-      (global || []).some(hasWork) ||
-      (internal || []).some((i) => (i?.integrationValue || []).some(hasWork))
-    );
-  }, [global, internal]);
+  const loadedDate = useRef(date.valueOf());
+  if (!dateUserPicked.current) {
+    loadedDate.current = date.valueOf();
+  }
+  const loadedShortLink = useRef(shortLinkEnabled);
+  if (!shortlinkUserToggled.current) {
+    loadedShortLink.current = shortLinkEnabled;
+  }
 
-  // Warn before navigating away (refresh / tab close / back button / new URL) once the user
-  // has actually started composing.
+  const currentDirtySnapshot = useMemo(
+    () => {
+      void settingsRevision;
+      return createComposerDirtySnapshot({
+        global,
+        internal,
+        channels: selectedIntegrations.map((selected) => ({
+          id: selected.integration.id,
+          settings:
+            selected.ref?.current?.getValues?.().settings ?? selected.settings,
+        })),
+        date:
+          dateUserPicked.current && date.valueOf() !== loadedDate.current
+            ? date.valueOf()
+            : null,
+        repeater,
+        tags,
+        color: groupColor,
+        shortLink:
+          shortlinkUserToggled.current &&
+          shortLinkEnabled !== loadedShortLink.current
+            ? shortLinkEnabled
+            : null,
+        brandId,
+        campaignId,
+      });
+    },
+    [
+      global,
+      internal,
+      selectedIntegrations,
+      settingsRevision,
+      date,
+      repeater,
+      tags,
+      groupColor,
+      shortLinkEnabled,
+      brandId,
+      campaignId,
+    ]
+  );
+  const latestDirtySnapshot = useRef(currentDirtySnapshot);
+  latestDirtySnapshot.current = currentDirtySnapshot;
+  const initialDirtySnapshot = useRef<string | null>(null);
+  const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
+
+  useEffect(() => {
+    // Let the editor and provider forms finish their initialization writes first.
+    const timer = window.setTimeout(() => {
+      initialDirtySnapshot.current = latestDirtySnapshot.current;
+      setDirtyBaselineReady(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const hasStartedComposing =
+    dirtyBaselineReady &&
+    isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot);
+
+  // Warn before navigating away (refresh / tab close / back button / new URL) with unsaved changes.
   useEffect(() => {
     if (!activateExitButton || dummy || !hasStartedComposing) return;
     const handler = (e: BeforeUnloadEvent) => {
@@ -521,7 +573,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   // Guard soft in-app navigation (clicking a link/nav item) the same way: App Router has no
   // route-change block, so intercept internal-link clicks in the capture phase, confirm via the
-  // shared dialog, and only navigate on approval. Only active once the user has started composing.
+  // shared dialog, and only navigate on approval. Only active with unsaved changes.
   useEffect(() => {
     if (!activateExitButton || dummy || !hasStartedComposing) return;
     const onClick = (e: MouseEvent) => {

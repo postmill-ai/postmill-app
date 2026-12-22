@@ -298,19 +298,17 @@ const VALID_OK = [
   },
 ];
 
+const modalProps = (overrides: Partial<any> = {}) => ({
+  mutate: vi.fn(),
+  dummy: false,
+  // The edit page filters its channel list to the stored integration, so
+  // a connected edit sees exactly that channel.
+  integrations: [{ id: 'int1', identifier: 'x-provider', name: 'X' }],
+  ...overrides,
+});
+
 const renderModal = (overrides: Partial<any> = {}) =>
-  render(
-    <ManageModal
-      {...({
-        mutate: vi.fn(),
-        dummy: false,
-        // The edit page filters its channel list to the stored integration, so
-        // a connected edit sees exactly that channel.
-        integrations: [{ id: 'int1', identifier: 'x-provider', name: 'X' }],
-        ...overrides,
-      } as any)}
-    />
-  );
+  render(<ManageModal {...(modalProps(overrides) as any)} />);
 
 // jsdom's global shim always reports `matches: false` (tall viewport). Tests for
 // the folded laptop checklist install a short-desktop match instead.
@@ -1511,25 +1509,48 @@ describe('ManageModal', () => {
     expect(h.state.setDate).not.toHaveBeenCalled();
   });
 
-  // 3.9 — unsaved-changes guard must inspect `internal` (edit mode).
-  it('3.9: arms the beforeunload guard when editing content lives in internal', async () => {
+  it('arms the beforeunload guard only after a loaded post changes', async () => {
     h.state.activateExitButton = true;
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ id: 'post-1', state: 'QUEUE' }],
+    };
     h.state.global = [{ id: 'g1', content: '', delay: 0, media: [] }];
     h.state.internal = [
       {
         integration: { id: 'int1' },
         integrationValue: [
-          { id: 'v1', content: '<p>edited</p>', delay: 0, media: [] },
+          { id: 'v1', content: '<p>loaded</p>', delay: 0, media: [] },
         ],
       },
     ];
 
     const addSpy = vi.spyOn(window, 'addEventListener');
-    renderModal();
+    const view = renderModal();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
 
     expect(
       addSpy.mock.calls.some((c) => c[0] === 'beforeunload')
-    ).toBe(true);
+    ).toBe(false);
+
+    h.state.internal = [
+      {
+        ...h.state.internal[0],
+        integrationValue: [
+          { ...h.state.internal[0].integrationValue[0], content: '<p>edited</p>' },
+        ],
+      },
+    ];
+    view.rerender(<ManageModal {...(modalProps() as any)} />);
+
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((c) => c[0] === 'beforeunload')
+      ).toBe(true)
+    );
     addSpy.mockRestore();
   });
 
