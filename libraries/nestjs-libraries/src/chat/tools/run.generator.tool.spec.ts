@@ -184,10 +184,13 @@ describe('RunGeneratorTool', () => {
     );
   });
 
-  it('blocks generation and library writes for a STORAGE-denied org', async () => {
+  it.each([
+    { scenario: 'the STORAGE plan is denied', skipReason: 'storage-plan' },
+    { scenario: 'hosted headroom is exhausted', skipReason: 'storage-quota' },
+  ] as const)('blocks generation and library writes when $scenario', async ({ skipReason }) => {
     pictureStorageService.resolve.mockResolvedValue({
       storeArtifact: false,
-      skipReason: 'storage-plan',
+      skipReason,
     });
     const generateImageResult = vi.fn();
     const saveFile = vi.fn().mockResolvedValue({
@@ -256,7 +259,7 @@ describe('RunGeneratorTool', () => {
       'org-1',
       expect.objectContaining({ isPicture: true }),
       'user-1',
-      { storeArtifact: false, skipReason: 'storage-plan' }
+      { storeArtifact: false, skipReason }
     );
     expect(generateImageResult).not.toHaveBeenCalled();
     expect(saveFile).not.toHaveBeenCalled();
@@ -264,7 +267,7 @@ describe('RunGeneratorTool', () => {
     expect(result).toEqual({ content: ['Text-only result'], pictureFileIds: [] });
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({
-        metadata: { reason: 'storage-plan', operation: 'generator' },
+        metadata: { reason: skipReason, operation: 'generator' },
         targetUserIds: ['user-1'],
       })
     );
