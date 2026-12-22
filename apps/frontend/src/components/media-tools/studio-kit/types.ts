@@ -120,7 +120,7 @@ export interface StudioJob {
   id: string;
   operation: string;
   model?: string;
-  status: 'pending' | 'processing' | 'completed' | 'failed';
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'expired';
   artifactUrl: string | null;
   fileId: string | null;
   /**

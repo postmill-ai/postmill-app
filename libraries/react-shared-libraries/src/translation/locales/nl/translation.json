@@ -1812,6 +1812,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transcript",
   "could_not_load_channels": "Kanalen konden niet worden geladen",
+  "could_not_save_artifact": "Kan dit artefact niet opslaan in Bestanden",
   "render_not_ready_to_post": "Deze render is nog niet klaar om te plaatsen",
   "could_not_load_transcript": "Transcript kon niet worden geladen",
   "transcript_copied": "Transcript gekopieerd",

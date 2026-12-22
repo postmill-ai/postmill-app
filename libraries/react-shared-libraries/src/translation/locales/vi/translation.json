@@ -1783,6 +1783,7 @@
   "render_op_audio": "Âm thanh",
   "render_op_transcript": "Bản chép lời",
   "could_not_load_channels": "Không thể tải kênh",
+  "could_not_save_artifact": "Không thể lưu tạo phẩm này vào Tệp",
   "render_not_ready_to_post": "Bản dựng này chưa sẵn sàng để đăng",
   "could_not_load_transcript": "Không thể tải bản chép lời",
   "transcript_copied": "Đã sao chép bản chép lời",

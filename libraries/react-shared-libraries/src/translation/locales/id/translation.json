@@ -1812,6 +1812,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transkrip",
   "could_not_load_channels": "Tidak dapat memuat kanal",
+  "could_not_save_artifact": "Tidak dapat menyimpan artefak ini ke File",
   "render_not_ready_to_post": "Render ini belum siap untuk diposting",
   "could_not_load_transcript": "Tidak dapat memuat transkrip",
   "transcript_copied": "Transkrip disalin",

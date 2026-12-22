@@ -1653,24 +1653,46 @@ const DesignerContent: FC<
           const candidate = await aiRemoveBackground({ fetch, store, elementId: id });
           if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
           let preserveAsset = false;
+          let applying = false;
+          let discardPromise: Promise<void> | undefined;
+          const discard = () => {
+            if (preserveAsset || applying) return Promise.resolve();
+            if (!discardPromise) {
+              discardPromise = discardBackgroundRemovalAsset(fetch, candidate.asset.fileId)
+                .catch((err) => {
+                  discardPromise = undefined;
+                  throw err;
+                });
+            }
+            return discardPromise;
+          };
           modals.openModal({
             title: translate('designer_review_background_removal', 'Review background removal'),
             size: 720,
+            onClose: () => { void discard().catch(() => undefined); },
+            onDismiss: () => { void discard().catch(() => undefined); },
             children: (close: () => void) => (
               <BrandKitModalProvider store={store}>
                 <BackgroundRemovalDialog
                   originalUrl={candidate.before.src!}
                   asset={candidate.asset}
                   onCancel={async () => {
-                    if (!preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+                    await discard();
                     close();
                   }}
                   onApply={async (fit, sticker) => {
-                    const state = store.getState();
-                    const output = state.doc.outputs[state.currentOutput];
-                    const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
-                    if (applied) close();
-                    else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+                    applying = true;
+                    try {
+                      const state = store.getState();
+                      const output = state.doc.outputs[state.currentOutput];
+                      const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
+                      if (applied) {
+                        preserveAsset = true;
+                        close();
+                      } else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+                    } finally {
+                      applying = false;
+                    }
                   }}
                   onSaveSticker={async (settings, brand) => {
                     await saveStickerToBrand({

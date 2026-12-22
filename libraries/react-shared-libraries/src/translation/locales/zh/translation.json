@@ -1783,6 +1783,7 @@
   "render_op_audio": "音频",
   "render_op_transcript": "转录文本",
   "could_not_load_channels": "无法加载渠道",
+  "could_not_save_artifact": "无法将此构件保存到文件",
   "render_not_ready_to_post": "此渲染尚未准备好发布",
   "could_not_load_transcript": "无法加载转录文本",
   "transcript_copied": "转录文本已复制",

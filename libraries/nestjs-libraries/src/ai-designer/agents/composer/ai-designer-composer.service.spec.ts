@@ -7860,7 +7860,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
       'org-1',
       'https://cdn.example.test/photo.jpg',
       undefined,
-      { storeArtifact: false },
+      { storeArtifact: false, persistJobArtifact: false },
     );
     expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
       url: 'https://provider.test/cut.png',
@@ -7982,7 +7982,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
     expect(resolve).toHaveBeenCalledWith('media', 'image-bg-remove', 'org-1');
     expect(removeBackground).toHaveBeenCalledWith(
       'https://cdn.example.test/photo.jpg',
-      { orgId: 'org-1', storeArtifact: false }
+      { orgId: 'org-1', storeArtifact: false, persistJobArtifact: false }
     );
     expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
       url: 'https://provider.test/cut.png',
@@ -8084,7 +8084,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
       'o1',
       'https://example.com/i.png',
       undefined,
-      { storeArtifact: false },
+      { storeArtifact: false, persistJobArtifact: false },
     );
     expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
     expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {
@@ -8214,7 +8214,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
       'o1',
       'https://example.com/i.png',
       undefined,
-      { storeArtifact: false },
+      { storeArtifact: false, persistJobArtifact: false },
     );
     expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
     expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {

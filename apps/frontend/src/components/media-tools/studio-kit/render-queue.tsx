@@ -9,6 +9,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import type { StudioJob } from './types';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { JobErrorText } from '@postmill-ai/frontend/components/media-tools/job-error';
+import { promoteQueueArtifact } from '@postmill-ai/frontend/components/media-tools/promote-queue-artifact';
 
 // Status/operation display text is resolved at render via `t()` (data-module pattern):
 // className stays here, the label is keyed off the stable status/operation id.
@@ -19,6 +20,7 @@ const STATUS_META: Record<StudioJob['status'], StatusMeta> = {
   processing: { labelKey: 'render_status_rendering', label: 'Rendering', className: 'text-amber-600 bg-amber-500/10' },
   completed: { labelKey: 'render_status_ready', label: 'Ready', className: 'text-(--positive,#32d583) bg-green-500/10' },
   failed: { labelKey: 'render_status_failed', label: 'Failed', className: 'text-red-700 dark:text-red-400 bg-red-500/10' },
+  expired: { labelKey: 'render_status_expired', label: 'Expired', className: 'text-newTableText bg-newTableBorder' },
 };
 
 // A job written by a path this UI doesn't know about must still render. The
@@ -153,15 +155,31 @@ export const RenderQueue: FC<RenderQueueProps> = ({
     [fetch, modal, toaster]
   );
 
+  const promoteJob = useCallback(
+    async (job: StudioJob) => {
+      if (!job.fileId) return job;
+      try {
+        const file = await promoteQueueArtifact(fetch, job.fileId);
+        return { ...job, artifactUrl: file.path, fileId: file.id };
+      } catch {
+        toaster.show(t('could_not_save_artifact', 'Could not save this artifact to Files'), 'warning');
+        return null;
+      }
+    },
+    [fetch, toaster, t]
+  );
+
   const post = useCallback(
-    (job: StudioJob) => {
+    async (job: StudioJob) => {
       if (!job.artifactUrl || !job.fileId) {
         toaster.show(t('render_not_ready_to_post', 'This render is not ready to post yet'), 'warning');
         return;
       }
-      return openComposer('', [{ id: job.fileId, path: job.artifactUrl }]);
+      const promoted = await promoteJob(job);
+      if (!promoted?.artifactUrl || !promoted.fileId) return;
+      return openComposer('', [{ id: promoted.fileId, path: promoted.artifactUrl }]);
     },
-    [openComposer, toaster]
+    [openComposer, promoteJob, toaster, t]
   );
 
   // Transcript (stt) jobs carry text, not a previewable artifact — fetch the stored
@@ -331,7 +349,10 @@ export const RenderQueue: FC<RenderQueueProps> = ({
               <div className="flex gap-[6px] px-[10px] pb-[10px]">
                 <button
                   type="button"
-                  onClick={() => openInDesigner(job)}
+                  onClick={async () => {
+                    const promoted = await promoteJob(job);
+                    if (promoted) openInDesigner(promoted);
+                  }}
                   className="flex-1 px-[10px] py-[7px] rounded-[8px] bg-btnSimple text-textColor text-[12px] hover:bg-boxHover transition-all"
                 >
                   {t('edit_in_designer', 'Edit in Designer')}

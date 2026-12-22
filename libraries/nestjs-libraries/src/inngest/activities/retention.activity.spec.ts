@@ -33,6 +33,7 @@ function makeRepository() {
 function makeFileService() {
   return {
     purgeSoftDeletedFiles: vi.fn().mockResolvedValue(2),
+    purgeExpiredMediaQueueArtifacts: vi.fn().mockResolvedValue(2),
   } as unknown as FileService;
 }
 
@@ -60,6 +61,8 @@ describe('RetentionActivity', () => {
     const counts = await activity.runRetention();
 
     expect(fileService.purgeSoftDeletedFiles).toHaveBeenCalledTimes(1);
+    expect(fileService.purgeExpiredMediaQueueArtifacts).toHaveBeenCalledTimes(1);
+    expect(counts.mediaQueueArtifacts).toBe(2);
     expect(counts.softDeletedFiles).toBe(2);
     expect(repository.deleteErrorsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteNotificationsOlderThan).toHaveBeenCalledTimes(1);

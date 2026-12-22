@@ -1303,13 +1303,13 @@ describe('FileRepository — transient inline-edit input visibility', () => {
       INTERNAL_EXCLUSION,
     ]);
 
-    // Storage usage sums every non-deleted row, internal or not, so the
+    // Storage usage sums non-deleted library rows, internal or not, so the
     // transient input still counts against quota while it exists.
     model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
     await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
     expect(model.file.aggregate).toHaveBeenCalledWith({
       _sum: { fileSize: true },
-      where: { organizationId: 'org-1', deletedAt: null },
+      where: { organizationId: 'org-1', deletedAt: null, queueArtifactExpiresAt: null },
     });
   });
 });

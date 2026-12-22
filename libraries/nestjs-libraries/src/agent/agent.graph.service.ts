@@ -353,10 +353,13 @@ export class AgentGraphService {
       try {
         const generated = await this._aiMediaService.generateImageResult(p.prompt!, {
           orgId: state.orgId,
+          userId: state.userId,
           storeArtifact: true,
         });
         if (generated.storageUncertain) {
-          throw new Error('Generated image storage outcome could not be confirmed');
+          await this._notifyPictureNotSaved(state.orgId, state.userId);
+          newContent.push({ ...p, image: undefined });
+          continue;
         }
         newContent.push({
           ...p,
@@ -483,6 +486,21 @@ export class AgentGraphService {
         `Failed to reconcile uploaded picture save attempt: ${(err as Error)?.message}`
       );
       return { status: 'inconclusive' as const };
+    }
+  }
+
+  private async _notifyPictureNotSaved(orgId: string, userId?: string) {
+    if (!userId) return;
+    try {
+      await this._notificationService?.notifyGeneratedImageNotSaved(
+        orgId,
+        userId,
+        'save-failed'
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Generated picture loss notification failed: ${(err as Error).message}`
+      );
     }
   }
 

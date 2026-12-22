@@ -428,7 +428,7 @@ export class FileRepository {
     folderId?: string,
     fileSize?: number,
     options?: {
-      internal?: 'design-preview' | 'design-asset' | 'design-submission';
+      internal?: 'design-preview' | 'design-asset' | 'design-submission' | 'media-job-artifact';
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
@@ -444,6 +444,7 @@ export class FileRepository {
       mimeType?: string;
       // Durable identity of the client save attempt; unique per organization.
       saveAttemptKey?: string;
+      queueArtifactExpiresAt?: Date;
     },
     storageProviderId?: string | null,
     /**
@@ -534,6 +535,9 @@ export class FileRepository {
         : {}),
       ...(options?.saveAttemptKey
         ? { saveAttemptKey: options.saveAttemptKey }
+        : {}),
+      ...(options?.queueArtifactExpiresAt
+        ? { queueArtifactExpiresAt: options.queueArtifactExpiresAt }
         : {}),
     };
 
@@ -1571,6 +1575,39 @@ export class FileRepository {
     });
   }
 
+  promoteMediaQueueArtifact(
+    org: string,
+    id: string,
+    metadata: Record<string, unknown>,
+    tx?: Prisma.TransactionClient
+  ) {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    return fileModel.updateManyAndReturn({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+      },
+      data: { queueArtifactExpiresAt: null, metadata: metadata as Prisma.InputJsonValue },
+    });
+  }
+
+  findExpiredMediaQueueArtifacts(now: Date, afterId: string | undefined, take: number) {
+    return this._file.model.file.findMany({
+      where: {
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: now },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      select: { id: true, organizationId: true, path: true, metadata: true },
+      orderBy: { id: 'asc' },
+      take,
+    });
+  }
+
   /**
    * Re-check, immediately before the object delete, that the row is still a
    * trashed file past the cutoff. A file restored during the sweep must survive
@@ -2472,8 +2509,9 @@ export class FileRepository {
    * entitled, files owned by an org-owned non-LOCAL provider are excluded (they
    * live in the org's own bucket); platform (`NULL`) and `LOCAL` bytes, plus
    * rows with foreign provider configs, stay counted. When unentitled, every
-   * live row is counted so a downgraded org cannot keep excluding
-   * provider-backed bytes from hosted usage.
+   * live library row is counted so a downgraded org cannot keep excluding
+   * provider-backed bytes from hosted usage. Job-owned queue artifacts are
+   * operational data with their own retention and are always excluded.
    *
    * `excludeFileId` removes one row from the total. A cross-provider migration
    * moves an existing `File` row between backends: its bytes are already part
@@ -2481,6 +2519,19 @@ export class FileRepository {
    * admitting the copied object must discount that row to avoid counting the
    * same file twice.
    */
+  async getMediaQueueArtifactBytes(org: string, tx?: Prisma.TransactionClient): Promise<number> {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    const result = await fileModel.aggregate({
+      _sum: { fileSize: true },
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null },
+      },
+    });
+    return result._sum.fileSize ?? 0;
+  }
+
   async getStorageBytes(
     org: string,
     txOrOptions?: Prisma.TransactionClient | StorageBytesOptions,
@@ -2502,6 +2553,7 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: null,
+        queueArtifactExpiresAt: null,
         ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
         ...(byoEntitled
           ? {

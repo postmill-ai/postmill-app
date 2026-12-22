@@ -276,6 +276,10 @@ model File {
   // storage object. Once set the row can no longer be restored (some bytes may
   // already be gone); a failed delete/purge leaves it for retry.
   purgeClaimedAt     DateTime?
+  // Job-owned internal media artifacts are operational queue data, not library
+  // storage. The retention sweep hard-deletes them after this deadline. Its
+  // partial index (non-null only) is created concurrently in migration 20261222000001.
+  queueArtifactExpiresAt DateTime?
   fileSize           Int                 @default(0)
   type               String              @default("image")
   thumbnail          String?

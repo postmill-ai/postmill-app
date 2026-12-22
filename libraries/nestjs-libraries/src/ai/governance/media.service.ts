@@ -75,6 +75,7 @@ import {
 // Bounded retry for transient spend-ledger failures. If every attempt fails,
 // the admission lease is kept as a backstop instead of being released (KAN-2396).
 const SPEND_RECORD_ATTEMPTS = 3;
+const MEDIA_QUEUE_ARTIFACT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Read-only, credential-free view of which media providers are active per operation.
 // Surfaced to non-admin users (4F) so they can see what media capabilities the org
@@ -124,10 +125,11 @@ export interface StoredImageFile {
 }
 
 interface SaveUrlToFileOptions {
-  internal?: 'design-asset';
+  internal?: 'design-asset' | 'media-job-artifact';
   source?: string;
   jobId?: string;
   maxBytes?: number;
+  queueArtifactExpiresAt?: Date;
   /** Run the paid storage write + File insert under the caller's fence/lease. */
   writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
 }
@@ -156,6 +158,8 @@ export interface ImageGenerationOptions {
   signal?: AbortSignal;
   /** Create a visible library File for the primary result. */
   storeArtifact?: boolean;
+  /** Keep a job-owned queue copy; false for caller-owned intermediates. */
+  persistJobArtifact?: boolean;
 }
 
 export interface VideoGenerationResult {
@@ -860,7 +864,11 @@ export class AiMediaService {
 
   async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
     if (!this._storageService) return false;
-    return this._storageService.hasHostedStorageHeadroom(orgId, 1);
+    try {
+      return await this._storageService.hasHostedStorageHeadroom(orgId, 1);
+    } catch {
+      return false;
+    }
   }
 
   async urlToBase64Image(url: string, orgId?: string): Promise<string> {
@@ -932,6 +940,9 @@ export class AiMediaService {
             internal: options.internal,
             ...(options.source ? { source: options.source } : {}),
             ...(options.jobId ? { jobId: options.jobId } : {}),
+            ...(options.queueArtifactExpiresAt
+              ? { queueArtifactExpiresAt: options.queueArtifactExpiresAt }
+              : {}),
             saveAttemptKey,
           },
         );
@@ -955,7 +966,15 @@ export class AiMediaService {
         throw new ImageSaveOutcomeUnknownError('Stored image save outcome could not be reconciled');
       }
     };
-    return options.writeGuard ? options.writeGuard(persist) : persist();
+    const writeGuard = options.queueArtifactExpiresAt
+      ? <T>(write: () => Promise<T>) =>
+          this._storageService!.withMediaQueueArtifactCapacity(
+            orgId,
+            source.bytes.length,
+            write,
+          )
+      : options.writeGuard;
+    return writeGuard ? writeGuard(persist) : persist();
   }
 
   private async _saveImageBatchToFiles(
@@ -979,7 +998,7 @@ export class AiMediaService {
       }
     }
     const totalBytes = sources.reduce((total, source) => total + (source?.bytes.length || 0), 0);
-    if (totalBytes > 0) {
+    if (totalBytes > 0 && !options.queueArtifactExpiresAt) {
       try {
         await this._storageService.assertWithinQuota(orgId, totalBytes);
       } catch (err) {
@@ -1373,6 +1392,8 @@ export class AiMediaService {
     if (!signer) return undefined;
     try {
       const runId = `media-${Date.now()}-${randomBytes(3).toString('hex')}`;
+      // The default signer signs the canonical manifest only; the artifact URL
+      // is an identifier and is not replaced in the signed payload after storage.
       const result = await signer.sign(artifactUrl, {
         title: `AI ${operation}`,
         format: 'application/octet-stream',
@@ -1502,48 +1523,98 @@ export class AiMediaService {
     artifactUrls: Array<string | undefined>;
     internal?: 'design-asset';
     storeArtifact?: boolean;
-  }): Promise<Array<{ artifactUrl?: string; storedFile?: StoredImageFile; storageUncertain?: boolean }>> {
+    persistJobArtifact?: boolean;
+  }): Promise<Array<{
+    artifactUrl?: string;
+    jobArtifactUrl?: string;
+    storedFile?: StoredImageFile;
+    storageUncertain?: boolean;
+  }>> {
+    const results: Array<{
+      artifactUrl?: string;
+      jobArtifactUrl?: string;
+      storedFile?: StoredImageFile;
+      storageUncertain?: boolean;
+    }> = params.artifactUrls.map((artifactUrl) => ({
+      artifactUrl,
+      jobArtifactUrl: artifactUrl,
+    }));
     if (
-      params.storeArtifact !== true ||
       !params.orgId ||
       !this._storageService ||
       !this._fileService ||
       !SYNCHRONOUS_IMAGE_OPERATIONS.has(params.operation)
     ) {
-      return params.artifactUrls.map((artifactUrl) => ({ artifactUrl }));
+      return results;
     }
 
-    try {
-      // Callers that return a single storedFile only need the primary visible
-      // File. Extra provider artifacts stay on the job without creating
-      // unreported library entries.
-      const [storedFile] = await this._saveImageBatchToFiles(
-        params.orgId,
-        params.artifactUrls.slice(0, 1).map((url) => ({
-          url,
-          namePrefix: `ai-${params.operation}`,
-        })),
-        {
-          source: 'ai-media',
-          maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
-          ...(params.internal ? { internal: params.internal } : {}),
-          ...(params.jobId ? { jobId: params.jobId } : {}),
-        },
-      );
-      return params.artifactUrls.map((artifactUrl, index) => {
-        const stored = index === 0 && storedFile !== 'unknown' ? storedFile : undefined;
-        return {
-          artifactUrl: index === 0 && stored ? stored.path : artifactUrl,
-          ...(stored ? { storedFile: stored } : {}),
-          ...(index === 0 && storedFile === 'unknown' ? { storageUncertain: true } : {}),
-        };
-      });
-    } catch (err) {
-      this._logger.warn(
-        `Synchronous ${params.operation} artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
-      );
-      return params.artifactUrls.map((artifactUrl) => ({ artifactUrl }));
+    let primaryVisible: StoredImageFile | 'unknown' | null | undefined;
+    if (params.storeArtifact === true) {
+      try {
+        [primaryVisible] = await this._saveImageBatchToFiles(
+          params.orgId,
+          params.artifactUrls.slice(0, 1).map((url) => ({
+            url,
+            namePrefix: `ai-${params.operation}`,
+          })),
+          {
+            source: 'ai-media',
+            maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
+            ...(params.internal ? { internal: params.internal } : {}),
+            ...(params.jobId ? { jobId: params.jobId } : {}),
+          },
+        );
+        if (primaryVisible && primaryVisible !== 'unknown') {
+          results[0].artifactUrl = primaryVisible.path;
+          results[0].jobArtifactUrl = primaryVisible.path;
+          results[0].storedFile = primaryVisible;
+        } else if (primaryVisible === 'unknown') {
+          results[0].storageUncertain = true;
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Synchronous ${params.operation} visible artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
+        );
+      }
     }
+
+    const queueIndexes = params.artifactUrls
+      .map((url, index) => ({ url, index }))
+      .filter(({ url, index }) =>
+        !!url &&
+        (index > 0 || !primaryVisible || primaryVisible === null) &&
+        !(index === 0 && primaryVisible === 'unknown')
+      )
+      .map(({ index }) => index);
+    if (params.persistJobArtifact !== false && params.jobId && queueIndexes.length) {
+      try {
+        const queueFiles = await this._saveImageBatchToFiles(
+          params.orgId,
+          queueIndexes.map((index) => ({
+            url: params.artifactUrls[index],
+            namePrefix: `ai-${params.operation}-queue-${index}`,
+          })),
+          {
+            source: 'ai-media-queue',
+            internal: 'media-job-artifact',
+            jobId: params.jobId,
+            maxBytes: GENERATED_IMAGE_SOURCE_MAX_BYTES,
+            queueArtifactExpiresAt: new Date(Date.now() + MEDIA_QUEUE_ARTIFACT_RETENTION_MS),
+          },
+        );
+        queueFiles.forEach((file, queueIndex) => {
+          if (file && file !== 'unknown') {
+            results[queueIndexes[queueIndex]].jobArtifactUrl = file.path;
+          }
+        });
+      } catch (err) {
+        this._logger.warn(
+          `Synchronous ${params.operation} queue artifact storage failed; keeping the provider result: ${redactErrorForTelemetry(err, 500)}`,
+        );
+      }
+    }
+
+    return results;
   }
 
   // Single funnel for persisting a finished (synchronous) media job with the §2.4/§6.4
@@ -1560,6 +1631,7 @@ export class AiMediaService {
     internal?: 'design-asset';
     /** Create a visible library File for the primary result. */
     storeArtifact?: boolean;
+    persistJobArtifact?: boolean;
     status?: string;
     error?: string;
     reservationId?: string;
@@ -1637,19 +1709,22 @@ export class AiMediaService {
     });
     const [{ artifactUrl } = {}] = storedArtifacts;
     const artifactUrls = storedArtifacts.map((artifact) => artifact.artifactUrl);
+    const jobArtifactUrls = storedArtifacts.map(
+      (artifact) => artifact.jobArtifactUrl ?? artifact.artifactUrl
+    );
     const storedFiles = storedArtifacts
       .map((artifact) => artifact.storedFile)
       .filter((file): file is StoredImageFile => !!file);
 
-    if (jobId && params.orgId && (artifactUrl !== params.artifactUrl || artifactUrls.length > 1)) {
+    if (jobId && params.orgId && (jobArtifactUrls[0] !== params.artifactUrl || jobArtifactUrls.length > 1)) {
       try {
         await this._aiSettings.updateMediaJob(params.orgId, jobId, {
-          artifactUrl: artifactUrl || null,
-          ...(artifactUrls.length > 1
+          artifactUrl: jobArtifactUrls[0] || null,
+          ...(jobArtifactUrls.length > 1
             ? {
                 extraArtifactsJson: JSON.stringify({
-                  urls: artifactUrls.slice(1).filter((url): url is string => !!url),
-                  total: artifactUrls.length - 1,
+                  urls: jobArtifactUrls.slice(1).filter((url): url is string => !!url),
+                  total: jobArtifactUrls.length - 1,
                 }),
               }
             : {}),
@@ -1858,6 +1933,7 @@ export class AiMediaService {
           artifactUrl: first,
           artifactUrls: sourceArtifacts,
           storeArtifact: options?.storeArtifact === true,
+          persistJobArtifact: options?.persistJobArtifact,
           reservationId,
           signal: options?.signal,
         });
@@ -1915,6 +1991,7 @@ export class AiMediaService {
       userId: options?.userId,
       artifactUrl: generatedArtifact,
       storeArtifact: options?.storeArtifact === true,
+      persistJobArtifact: options?.persistJobArtifact,
       signal: options?.signal,
     });
 
@@ -2530,14 +2607,14 @@ export class AiMediaService {
 
   async upscaleImage(
     imageUrl: string,
-    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean },
+    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<string> {
     return (await this.upscaleImageResult(imageUrl, options)).url;
   }
 
   async upscaleImageResult(
     imageUrl: string,
-    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean },
+    options?: { orgId?: string; userId?: string; scale?: number; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
@@ -2578,6 +2655,7 @@ export class AiMediaService {
             userId: options?.userId,
             artifactUrl: result,
             storeArtifact: options?.storeArtifact,
+            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2606,14 +2684,14 @@ export class AiMediaService {
 
   async removeBackground(
     imageUrl: string,
-    options?: { orgId?: string; userId?: string; storeArtifact?: boolean },
+    options?: { orgId?: string; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<string> {
     return (await this.removeBackgroundResult(imageUrl, options)).url;
   }
 
   async removeBackgroundResult(
     imageUrl: string,
-    options?: { orgId?: string; userId?: string; storeArtifact?: boolean },
+    options?: { orgId?: string; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
@@ -2657,6 +2735,7 @@ export class AiMediaService {
             userId: options?.userId,
             artifactUrl: result,
             storeArtifact: options?.storeArtifact,
+            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2698,6 +2777,7 @@ export class AiMediaService {
       modelByProvider?: Record<string, string>;
       internal?: 'design-asset';
       storeArtifact?: boolean;
+    persistJobArtifact?: boolean;
     },
   ): Promise<string> {
     return (await this.inpaintImageResult(imageUrl, maskUrl, prompt, options)).url;
@@ -2714,6 +2794,7 @@ export class AiMediaService {
       modelByProvider?: Record<string, string>;
       internal?: 'design-asset';
       storeArtifact?: boolean;
+    persistJobArtifact?: boolean;
     },
   ): Promise<ImageEditResult> {
     const transientInputs: TransientInputCleanup[] = [];
@@ -2765,6 +2846,7 @@ export class AiMediaService {
             artifactUrl: result,
             internal: options?.internal,
             storeArtifact: options?.storeArtifact,
+            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;
@@ -2891,6 +2973,7 @@ export class AiMediaService {
           ...options,
           internal: 'design-asset',
           storeArtifact: false,
+          persistJobArtifact: false,
           modelByProvider: { replicate: 'bria/eraser' },
           input: {
             negative_prompt: 'foreground subject, person, people, human, animal, pet, product, furniture, chair, sofa, foreground object, silhouette, cutout, duplicated foreground, new scene',
@@ -2979,11 +3062,12 @@ export class AiMediaService {
     imageUrl: string,
     maskUrl: string,
     prompt: string | undefined,
-    options?: { orgId?: string; storeArtifact?: boolean },
+    options?: { orgId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<string> {
     return this.inpaintImage(imageUrl, maskUrl, buildOutpaintPrompt(prompt), {
       ...options,
       storeArtifact: false,
+      persistJobArtifact: false,
       modelByProvider: { replicate: 'black-forest-labs/flux-fill-pro' },
       input: { prompt_upsampling: false },
     });
@@ -2993,7 +3077,7 @@ export class AiMediaService {
     imageUrl: string,
     mode: OutpaintMode,
     prompt?: string,
-    options?: { orgId?: string; storeArtifact?: boolean },
+    options?: { orgId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
@@ -3035,6 +3119,7 @@ export class AiMediaService {
             orgId: options?.orgId,
             artifactUrl: result,
             storeArtifact: options?.storeArtifact,
+            persistJobArtifact: options?.persistJobArtifact,
             reservationId,
           });
           spendRecorded = persisted.spendRecorded;

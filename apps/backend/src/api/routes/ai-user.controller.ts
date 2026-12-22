@@ -30,6 +30,9 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { rethrowAiRouteError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-ai-route-error';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
+import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
@@ -280,7 +283,35 @@ export class AiUserController {
     private _budget: BudgetService,
     private _analyticsService: AnalyticsService,
     private _aiDefaults: AiDefaultsService,
+    private _permissionsService: PermissionsService,
+    private _rolesService: RolesService,
   ) {}
+
+  private async _canStoreVisibleArtifact(org: Organization, user: User): Promise<boolean> {
+    try {
+      const effective = user.isSuperAdmin
+        ? null
+        : await this._rolesService.getEffectivePermissions(org.id, user.id);
+      const permissions = effective?.permissions ?? [];
+      if (
+        !user.isSuperAdmin &&
+        !permissions.includes('media:create') &&
+        !permissions.includes('media:manage')
+      ) {
+        return false;
+      }
+      const ability = await this._permissionsService.check(
+        org.id,
+        org.createdAt,
+        'USER',
+        [[AuthorizationActions.Create, Sections.STORAGE]]
+      );
+      return ability.can(AuthorizationActions.Create, Sections.STORAGE) &&
+        await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+    } catch {
+      return false;
+    }
+  }
 
   @Get('/usage')
   @Throttle({ default: { limit: 30, ttl: 60000 } })
@@ -390,10 +421,10 @@ export class AiUserController {
     try {
       switch (body.operation) {
         case 'image': {
-          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._canStoreVisibleArtifact(org, user);
           const generated = await this._aiMediaService.generateImageResult(
             body.prompt || '',
-            { size: body.size, orgId, userId, storeArtifact },
+            { size: body.size, orgId, userId, storeArtifact, persistJobArtifact: storeArtifact },
           );
           return {
             url: generated.image || '',
@@ -424,28 +455,28 @@ export class AiUserController {
           return { jobId };
         }
         case 'upscale': {
-          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._canStoreVisibleArtifact(org, user);
           const { url, storedFile } = await this._aiMediaService.upscaleImageResult(
             body.imageUrl || '',
-            { orgId, userId, storeArtifact },
+            { orgId, userId, storeArtifact, persistJobArtifact: storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'bg-remove': {
-          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._canStoreVisibleArtifact(org, user);
           const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(
             body.imageUrl || '',
-            { orgId, userId, storeArtifact },
+            { orgId, userId, storeArtifact, persistJobArtifact: storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'inpaint': {
-          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const storeArtifact = await this._canStoreVisibleArtifact(org, user);
           const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
-            { orgId, userId, storeArtifact },
+            { orgId, userId, storeArtifact, persistJobArtifact: storeArtifact },
           );
           return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }

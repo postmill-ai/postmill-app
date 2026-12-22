@@ -22,6 +22,7 @@ const mockGetTrashed = vi.fn();
 const mockSoftDelete = vi.fn();
 const mockRestore = vi.fn();
 const mockDeleteFile = vi.fn();
+const mockPromoteMediaQueueArtifact = vi.fn();
 const mockSaveMediaInformation = vi.fn();
 const mockNotifySavedWithoutDestination = vi.fn();
 const mockCreateFolder = vi.fn();
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     softDelete = mockSoftDelete;
     restore = mockRestore;
     deleteFile = mockDeleteFile;
+    promoteMediaQueueArtifact = mockPromoteMediaQueueArtifact;
     saveMediaInformation = mockSaveMediaInformation;
     notifySavedWithoutDestination = mockNotifySavedWithoutDestination;
     createFolder = mockCreateFolder;
@@ -178,6 +180,17 @@ describe('FilesController', () => {
     );
   });
 
+  it('promotes a queue artifact through the owning organization', async () => {
+    const controller = makeController();
+    mockPromoteMediaQueueArtifact.mockResolvedValue({ id: 'file-1', path: '/uploads/file-1.png' });
+
+    await expect(controller.promoteQueueArtifact(org, 'file-1')).resolves.toEqual({
+      id: 'file-1',
+      path: '/uploads/file-1.png',
+    });
+    expect(mockPromoteMediaQueueArtifact).toHaveBeenCalledWith('org-1', 'file-1');
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockListManifests.mockReturnValue([]);
@@ -195,6 +208,7 @@ describe('FilesController', () => {
       'saveMedia',
       'savedMediaNotice',
       'deleteFile',
+      'promoteQueueArtifact',
       'saveMediaInformation',
       'getFolderTree',
       'getUploadLimits',

@@ -9,6 +9,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { HeyGenJob } from './use-heygen';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { JobErrorText } from '@postmill-ai/frontend/components/media-tools/job-error';
+import { promoteQueueArtifact } from '@postmill-ai/frontend/components/media-tools/promote-queue-artifact';
 
 export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean }> = ({ jobs, isLoading }) => {
   const t = useT();
@@ -45,12 +46,28 @@ export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean
     [mediaDirectory, toaster, t]
   );
 
+  const promoteJob = useCallback(
+    async (job: HeyGenJob) => {
+      if (!job.fileId) return job;
+      try {
+        const file = await promoteQueueArtifact(fetch, job.fileId);
+        return { ...job, artifactUrl: file.path, fileId: file.id };
+      } catch {
+        toaster.show(t('could_not_save_artifact', 'Could not save this artifact to Files'), 'warning');
+        return null;
+      }
+    },
+    [fetch, toaster, t]
+  );
+
   const post = useCallback(
     async (job: HeyGenJob) => {
       if (!job.artifactUrl || !job.fileId) {
         toaster.show(t('heygen_render_not_ready_to_post', 'This render is not ready to post yet'), 'warning');
         return;
       }
+      const promoted = await promoteJob(job);
+      if (!promoted?.artifactUrl || !promoted.fileId) return;
       const integrationsRes = await fetch('/integrations');
       if (!integrationsRes.ok) {
         toaster.show(t('heygen_could_not_load_channels', 'Could not load channels'), 'warning');
@@ -65,14 +82,14 @@ export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean
           <Composer
             integrations={integrations}
             allIntegrations={integrations}
-            onlyValues={[{ content: '', id: 'new', image: [{ id: job.fileId, path: job.artifactUrl }] }]}
+            onlyValues={[{ content: '', id: 'new', image: [{ id: promoted.fileId, path: promoted.artifactUrl }] }]}
             mutate={() => {}}
             reopenModal={() => {}}
           />
         ),
       });
     },
-    [fetch, modal, toaster, t]
+    [fetch, modal, promoteJob, toaster, t]
   );
 
   if (!isLoading && (!jobs || jobs.length === 0)) {
@@ -127,7 +144,10 @@ export const RenderQueue: FC<{ jobs: HeyGenJob[] | undefined; isLoading: boolean
               <div className="flex gap-[6px] px-[10px] pb-[10px]">
                 <button
                   type="button"
-                  onClick={() => openInDesigner(job)}
+                  onClick={async () => {
+                    const promoted = await promoteJob(job);
+                    if (promoted) openInDesigner(promoted);
+                  }}
                   className="flex-1 px-[10px] py-[7px] rounded-[8px] bg-btnSimple text-textColor text-[12px] hover:bg-boxHover transition-all"
                 >
                   {t('edit_in_designer', 'Edit in Designer')}

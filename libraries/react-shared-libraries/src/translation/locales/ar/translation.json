@@ -1799,6 +1799,7 @@
   "render_op_audio": "صوت",
   "render_op_transcript": "النص المكتوب",
   "could_not_load_channels": "تعذر تحميل القنوات",
+  "could_not_save_artifact": "تعذر حفظ هذا الأصل في الملفات",
   "render_not_ready_to_post": "هذا التصيير غير جاهز للنشر بعد",
   "could_not_load_transcript": "تعذر تحميل النص المكتوب",
   "transcript_copied": "تم نسخ النص المكتوب",

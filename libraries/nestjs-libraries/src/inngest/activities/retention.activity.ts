@@ -87,6 +87,10 @@ export class RetentionActivity {
       )
     );
 
+    await this._safe('mediaQueueArtifacts', counts, async () =>
+      this._fileService.purgeExpiredMediaQueueArtifacts(new Date(now))
+    );
+
     await this._safe('softDeletedFiles', counts, async () =>
       this._fileService.purgeSoftDeletedFiles(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))

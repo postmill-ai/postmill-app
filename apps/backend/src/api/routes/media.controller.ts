@@ -18,6 +18,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -112,7 +113,8 @@ export class MediaController {
     private _brandsService: BrandsService,
     private _videoSegmentTransform: VideoSegmentTransformService,
     private _designerAssistant: DesignerAssistantService,
-    private _notificationService: NotificationService
+    private _notificationService: NotificationService,
+    private _permissionsService: PermissionsService
   ) {}
 
   @Post('/generate-video')
@@ -456,6 +458,21 @@ export class MediaController {
     }
   }
 
+  private async _canStoreVisibleArtifact(org: Organization): Promise<boolean> {
+    try {
+      const ability = await this._permissionsService.check(
+        org.id,
+        org.createdAt,
+        'USER',
+        [[AuthorizationActions.Create, Sections.STORAGE]]
+      );
+      return ability.can(AuthorizationActions.Create, Sections.STORAGE) &&
+        await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+    } catch {
+      return false;
+    }
+  }
+
   @Post('/remove-background')
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
@@ -464,10 +481,11 @@ export class MediaController {
     @Body() body: RemoveBackgroundDto
   ) {
     const storeArtifact = body.storeArtifact !== false &&
-      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+      await this._canStoreVisibleArtifact(org);
     const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(body.imageUrl, {
       orgId: org.id,
       storeArtifact,
+      persistJobArtifact: body.storeArtifact,
     });
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
@@ -480,12 +498,12 @@ export class MediaController {
     @Body() body: InpaintImageDto
   ) {
     const storeArtifact = body.storeArtifact !== false &&
-      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+      await this._canStoreVisibleArtifact(org);
     const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
       body.imageUrl,
       body.maskUrl,
       body.prompt,
-      { orgId: org.id, storeArtifact }
+      { orgId: org.id, storeArtifact, persistJobArtifact: body.storeArtifact }
     );
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
@@ -546,7 +564,7 @@ export class MediaController {
         body.imageUrl,
         body.mode,
         body.prompt,
-        { orgId: org.id, storeArtifact: false }
+        { orgId: org.id, storeArtifact: false, persistJobArtifact: false }
       ),
     };
   }
@@ -570,11 +588,12 @@ export class MediaController {
     @Body() body: UpscaleImageDto
   ) {
     const storeArtifact = body.storeArtifact !== false &&
-      await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+      await this._canStoreVisibleArtifact(org);
     const { url, storedFile } = await this._aiMediaService.upscaleImageResult(body.imageUrl, {
       orgId: org.id,
       scale: body.scale,
       storeArtifact,
+      persistJobArtifact: body.storeArtifact,
     });
     return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
   }
@@ -587,7 +606,7 @@ export class MediaController {
     @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
-    const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(org.id);
+    const storeArtifact = await this._canStoreVisibleArtifact(org);
     try {
       const generated = await this._aiDefaults.imageToImageResult(org.id, body.prompt, body.imageUrl, {
         userId: user.id,
