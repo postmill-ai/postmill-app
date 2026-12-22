@@ -1,7 +1,7 @@
 'use client';
 import 'reflect-metadata';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { FC, useEffect, useRef } from 'react';
+import { FC, useEffect } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
@@ -163,11 +163,15 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     setInternalValue,
     selectedIntegrations,
     integrations,
+    seededGroup,
+    setSeededGroup,
     setCurrent,
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
       selectedIntegrations: state.selectedIntegrations,
+      seededGroup: state.seededGroup,
+      setSeededGroup: state.setSeededGroup,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
       addInternalValue: state.addInternalValue,
       addRemoveInternal: state.addRemoveInternal,
@@ -176,17 +180,19 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     }))
   );
 
-  // The store's `integrations` are seeded by the parent `Composer` effect, but a
-  // child effect runs before its parent (React 19), so on first commit the store
-  // is still empty. Gate on store readiness — run once `integrations` is populated
-  // (guarded by `seededRef`) and null-guard every `find()` so a miss never reaches
-  // `addOrRemoveSelectedIntegration(undefined, …)` (which would `undefined.id`).
-  const seededRef = useRef(false);
+  // A child effect runs before its parent (React 19), so wait for the parent's
+  // integration seed and finish selecting channels before mounting ManageModal.
+  // Keying the seed to the group also remounts the modal with the new post's
+  // state after ComposerInnerInner's cleanup resets the store.
   useEffect(() => {
-    if (seededRef.current || !integrations.length) {
+    if (
+      (seededGroup && seededGroup.group === existingData.group) ||
+      (!integrations.length &&
+        ((props.allIntegrations?.length ?? 0) > 0 ||
+          (props.integrations?.length ?? 0) > 0))
+    ) {
       return;
     }
-    seededRef.current = true;
 
     if (props?.set?.posts?.length) {
       for (const post of props?.set?.posts) {
@@ -278,12 +284,18 @@ const ComposerInner: FC<ComposerProps> = (props) => {
         }
       }
     }
+
+    setSeededGroup(existingData.group);
   }, [
     integrations,
+    seededGroup,
+    setSeededGroup,
+    props.allIntegrations,
     props.integrations,
     props.set,
     props.selectedChannels,
     props.focusedChannel,
+    existingData.group,
     existingData.integration,
     existingData.posts,
     existingData.settings,
@@ -293,6 +305,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     addInternalValue,
     setCurrent,
   ]);
+
+  if (!seededGroup || seededGroup.group !== existingData.group) {
+    return null;
+  }
 
   if (
     existingData.integration &&
@@ -315,6 +331,8 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     global,
     setCurrent,
     internal,
+    contentInitialized,
+    setContentInitialized,
     setTags,
     setEditor,
     setRepeater,
@@ -325,6 +343,8 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       setCurrent: state.setCurrent,
       global: state.global,
       internal: state.internal,
+      contentInitialized: state.contentInitialized,
+      setContentInitialized: state.setContentInitialized,
       setTags: state.setTags,
       setEditor: state.setEditor,
       setRepeater: state.setRepeater,
@@ -480,6 +500,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       );
     }
 
+    setContentInitialized();
     return () => {
       reset();
     };
@@ -496,9 +517,10 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     setEditor,
     addGlobalValue,
     reset,
+    setContentInitialized,
   ]);
 
-  if (!global.length && !internal.length) {
+  if (!contentInitialized || (!global.length && !internal.length)) {
     // Seeding is still in flight (waiting on the auto-signature fetch and the init
     // effect) — show a loader rather than a blank frame.
     return <LoadingComponent />;

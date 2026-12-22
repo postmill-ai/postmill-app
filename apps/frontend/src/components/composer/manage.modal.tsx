@@ -582,29 +582,17 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   );
   const latestDirtyState = useRef(currentDirtyState);
   latestDirtyState.current = currentDirtyState;
-  const mountDirtyState = useRef({
-    group: existingData.group,
-    state: currentDirtyState,
-  });
+  const mountDirtyState = useRef(currentDirtyState);
   const initialDirtySnapshot = useRef<string | null>(null);
   const dirtyBaselineCaptured = useRef(false);
-  const dirtyBaselineGroup = useRef(existingData.group);
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
 
   useEffect(() => {
-    const sameGroup = dirtyBaselineGroup.current === existingData.group;
-    if (dirtyBaselineCaptured.current && sameGroup) return;
-    if (dirtyBaselineCaptured.current) setDirtyBaselineReady(false);
-    if (mountDirtyState.current.group !== existingData.group) {
-      mountDirtyState.current = {
-        group: existingData.group,
-        state: latestDirtyState.current,
-      };
-    }
+    if (dirtyBaselineCaptured.current) return;
     if (!providerFormsReady || !designFormatsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
-      const initialState = mountDirtyState.current.state;
+      const initialState = mountDirtyState.current;
       const initializedState = latestDirtyState.current;
       const baselineState = {
         ...initialState,
@@ -621,7 +609,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           ? createComposerDirtySnapshot(baselineState)
           : createEmptyComposerDirtySnapshot(baselineState);
       dirtyBaselineCaptured.current = true;
-      dirtyBaselineGroup.current = existingData.group;
       setDirtyBaselineReady(true);
     }, 0);
     return () => window.clearTimeout(timer);

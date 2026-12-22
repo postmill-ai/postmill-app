@@ -228,6 +228,7 @@ export const withProvider = function <T extends object>(params: {
       getInternalPlugs,
       {
         shouldRetryOnError: false,
+        revalidateOnFocus: false,
         revalidateOnReconnect: false,
       }
     );

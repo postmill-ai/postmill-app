@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Composer } from './composer';
 import { useLaunchStore } from './store';
+import { SWRConfig } from 'swr';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -207,6 +208,86 @@ describe('Composer existing-data initialization', () => {
     renderNewComposer(dayjs('2026-06-02T10:00:00Z'));
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
     expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(false);
+  });
+
+  it('selects a preselected channel before mounting with cached signatures', async () => {
+    let selectedAtFirstRender: string[] | undefined;
+    mockManageModal.mockImplementationOnce(() => {
+      selectedAtFirstRender = useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id);
+    });
+
+    render(
+      <SWRConfig value={{ fallback: { 'signatures-auto': [] } }}>
+        <ExistingDataContextProvider value={{} as any}>
+          <Composer
+            allIntegrations={[channel]}
+            integrations={[channel]}
+            selectedChannels={[channel.id]}
+          />
+        </ExistingDataContextProvider>
+      </SWRConfig>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(selectedAtFirstRender).toEqual([channel.id]);
+  });
+
+  it('mounts a switched group with its own content and channel selection', async () => {
+    const integrations = [channel];
+    const initialGroup = {
+      ...existingData,
+      integration: undefined,
+      posts: [
+        {
+          ...existingData.posts[0],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialGroup}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+    await expectLoadedPost();
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    let firstNewGroupRender:
+      | { content: string | undefined; selected: string[] }
+      | undefined;
+    mockManageModal.mockImplementationOnce(() => {
+      firstNewGroupRender = {
+        content: useLaunchStore.getState().global[0]?.content,
+        selected: useLaunchStore
+          .getState()
+          .selectedIntegrations.map((item) => item.integration.id),
+      };
+    });
+    const nextGroup = {
+      ...initialGroup,
+      group: 'group-2',
+      posts: [
+        {
+          ...initialGroup.posts[0],
+          id: 'post-2',
+          content: 'Second group content',
+        },
+      ],
+    };
+    view.rerender(
+      <ExistingDataContextProvider value={nextGroup}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() =>
+      expect(firstNewGroupRender).toEqual({
+        content: '<p>Second group content</p>',
+        selected: [channel.id],
+      })
+    );
   });
 
   it('restores a positive repeat interval when opening a template', async () => {

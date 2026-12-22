@@ -394,7 +394,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('keeps a failed internal-plugs request clean without retry or reconnect revalidation', async () => {
+  it('keeps a failed internal-plugs request clean without retry, focus, or reconnect revalidation', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('request failed');
     const addSpy = vi.spyOn(window, 'addEventListener');
@@ -411,6 +411,7 @@ describe('ManageModal provider-form dirty baseline', () => {
 
     expect(h.swrOptions).toMatchObject({
       shouldRetryOnError: false,
+      revalidateOnFocus: false,
       revalidateOnReconnect: false,
     });
     expect(

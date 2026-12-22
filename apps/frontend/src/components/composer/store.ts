@@ -75,6 +75,8 @@ interface StoreState {
   setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
+  seededGroup: { group?: string } | null;
+  contentInitialized: boolean;
   global: Values[];
   internal: Internal[];
   designAttachments: Record<string, DesignExportedFormatsResponse>;
@@ -139,6 +141,8 @@ interface StoreState {
     mediaIndex: number
   ) => void;
   setAllIntegrations: (integrations: Integrations[]) => void;
+  setSeededGroup: (group?: string) => void;
+  setContentInitialized: () => void;
   setCurrent: (current: string) => void;
   addOrRemoveSelectedIntegration: (
     integration: Integrations,
@@ -210,6 +214,8 @@ const initialState = {
   submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
+  seededGroup: null as { group?: string } | null,
+  contentInitialized: false,
   global: [] as Values[],
   internal: [] as Internal[],
   designAttachments: {} as Record<string, DesignExportedFormatsResponse>,
@@ -774,6 +780,9 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
     set((state) => ({
       integrations: integrations,
     })),
+  setSeededGroup: (group?: string) =>
+    set((state) => ({ seededGroup: { group } })),
+  setContentInitialized: () => set((state) => ({ contentInitialized: true })),
   setTab: (tab: 0 | 1) =>
     set((state) => ({
       tab: tab,
