@@ -55,6 +55,7 @@ import { VoiceoverClipSection } from './voiceover-clip-section';
 import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
+import { discardBackgroundRemovalAsset } from '../background-removal-asset';
 import { useContentPackImport } from '../use-content-pack-import';
 import { isContentPackSource } from '../../content-pack-sources';
 import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
@@ -917,7 +918,10 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             <BackgroundRemovalDialog
               originalUrl={candidate.before.src!}
               asset={candidate.asset}
-              onCancel={close}
+              onCancel={async () => {
+                await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+                close();
+              }}
               onApply={async (fit) => {
                 const output = store.getState().doc.outputs[outputIndex];
                 const applied = await applyClipImageBackground({

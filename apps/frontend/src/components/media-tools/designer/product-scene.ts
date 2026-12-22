@@ -295,7 +295,7 @@ export const prepareProductScene = async (
     let removal: Awaited<ReturnType<typeof aiRemoveBackground>>;
     let originalSubject: string | undefined;
     if (!hasExistingMask(active.before)) {
-      removal = await aiRemoveBackground({ fetch, store, elementId });
+      removal = await aiRemoveBackground({ fetch, store, elementId, storeArtifact: false });
       if (!removal) throw new Error('The design changed while the product was being extracted. Please try again.');
       originalSubject = await originalSubjectWithAlpha(active.before.src!, removal.asset.url);
     }
@@ -378,7 +378,7 @@ export const prepareProductScene = async (
           const response = await fetch('/media/inpaint', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageUrl, maskUrl, prompt }),
+            body: JSON.stringify({ imageUrl, maskUrl, prompt, storeArtifact: false }),
           });
           if (!response.ok) throw new Error(await readErrorMessage(response, 'Product background generation failed'));
           const data = await response.json() as { url?: string };

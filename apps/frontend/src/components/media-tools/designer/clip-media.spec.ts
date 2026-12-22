@@ -195,6 +195,27 @@ describe('removeClipImageBackground', () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ imageUrl: '/old.png' });
   });
 
+  it('opts intermediate Magic Grab extraction out of library storage', async () => {
+    const { store, target } = setup();
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ url: '/transparent.png' }),
+    });
+
+    await removeClipImageBackground({
+      fetch,
+      store,
+      target,
+      storeArtifact: false,
+      probe: async () => null,
+    });
+
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      imageUrl: '/old.png',
+      storeArtifact: false,
+    });
+  });
+
   it('surfaces provider errors without writing', async () => {
     const { store, trackId, target } = setup();
     const before = clip(store, trackId);

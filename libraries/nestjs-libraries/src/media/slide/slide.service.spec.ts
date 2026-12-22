@@ -89,6 +89,7 @@ function makeService() {
       default: { providerId: 'openai', model: 'gpt-4o-mini-tts' },
     }),
     textToSpeech: vi.fn().mockResolvedValue(Buffer.from('fake-mp3-bytes')),
+    readStoredImage: vi.fn().mockResolvedValue(null),
   };
   const lifecycle = {
     createPendingJob: vi.fn().mockResolvedValue({
@@ -239,6 +240,25 @@ describe('SlideService', () => {
       (call) => Buffer.isBuffer(call[1]) && call[1].toString() === 'inline-png-bytes',
     );
     expect(imageWrite).toBeTruthy();
+    expect(result).toBe('/uploads/slide-output.mp4');
+  });
+
+  it('reads a managed localhost image through storage instead of safeFetch', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.textToImage.mockResolvedValue('http://localhost:4200/uploads/org/slide.png');
+    mocks.aiMediaService.readStoredImage.mockResolvedValue(Buffer.from('stored-png-bytes'));
+
+    const result = await service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' });
+
+    expect(mocks.aiMediaService.readStoredImage).toHaveBeenCalledWith(
+      'http://localhost:4200/uploads/org/slide.png',
+      'org-1',
+      25 * 1024 * 1024,
+    );
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(mockWriteFileSync.mock.calls.some(
+      (call) => Buffer.isBuffer(call[1]) && call[1].toString() === 'stored-png-bytes',
+    )).toBe(true);
     expect(result).toBe('/uploads/slide-output.mp4');
   });
 

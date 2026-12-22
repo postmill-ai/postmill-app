@@ -68,6 +68,7 @@ import { beginDesignImport, settleDesignImport } from './design-import-guard';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
+import { discardBackgroundRemovalAsset } from './background-removal-asset';
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
 import { BackgroundRemovalDialog } from './background-removal-dialog';
@@ -1651,6 +1652,7 @@ const DesignerContent: FC<
         runAi(async (id) => {
           const candidate = await aiRemoveBackground({ fetch, store, elementId: id });
           if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+          let preserveAsset = false;
           modals.openModal({
             title: translate('designer_review_background_removal', 'Review background removal'),
             size: 720,
@@ -1659,11 +1661,14 @@ const DesignerContent: FC<
                 <BackgroundRemovalDialog
                   originalUrl={candidate.before.src!}
                   asset={candidate.asset}
-                  onCancel={close}
+                  onCancel={async () => {
+                    if (!preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+                    close();
+                  }}
                   onApply={async (fit, sticker) => {
                     const state = store.getState();
                     const output = state.doc.outputs[state.currentOutput];
-                    const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                    const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
                     if (applied) close();
                     else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
                   }}
@@ -1675,6 +1680,7 @@ const DesignerContent: FC<
                       settings,
                       brand,
                     });
+                    preserveAsset = true;
                   }}
                 />
               </BrandKitModalProvider>

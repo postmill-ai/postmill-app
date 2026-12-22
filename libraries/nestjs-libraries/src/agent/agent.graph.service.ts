@@ -351,10 +351,18 @@ export class AgentGraphService {
     const newContent: any[] = [];
     for (const p of items) {
       try {
-        const image = await this._aiMediaService.generateImage(p.prompt!, {
+        const generated = await this._aiMediaService.generateImageResult(p.prompt!, {
           orgId: state.orgId,
+          storeArtifact: true,
         });
-        newContent.push({ ...p, image });
+        if (generated.storageUncertain) {
+          throw new Error('Generated image storage outcome could not be confirmed');
+        }
+        newContent.push({
+          ...p,
+          image: generated.image,
+          ...(generated.storedFile ? { storedFile: generated.storedFile } : {}),
+        });
       } catch (err) {
         this._logger.warn(
           `Image generation failed for a generated post: ${(err as Error)?.message}`
@@ -378,6 +386,11 @@ export class AgentGraphService {
     > | null = null;
     for (const p of items) {
       if (p.image) {
+        const storedFile = (p as { storedFile?: { id: string; path: string; name: string } }).storedFile;
+        if (storedFile) {
+          all.push({ ...p, image: storedFile });
+          continue;
+        }
         let upload: string | undefined;
         // Durable identity for the File row this attempt may commit. If
         // saveFile rejects after commit, reconcile the row before cleanup.

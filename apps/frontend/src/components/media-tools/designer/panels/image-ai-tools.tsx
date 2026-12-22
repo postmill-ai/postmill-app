@@ -24,6 +24,7 @@ import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prep
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
 import { BrandKitModalProvider } from '../brand-kit-context';
 import { saveStickerToBrand } from '../sticker-export';
+import { discardBackgroundRemovalAsset } from '../background-removal-asset';
 import { prepareStaticMagicGrab, applyStaticMagicGrab } from '../magic-grab';
 import { openMagicGrabReview } from '../magic-grab-modal';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -89,6 +90,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         outdated();
         return;
       }
+      let preserveAsset = false;
       modals.openModal({
         title: t('designer_review_background_removal', 'Review background removal'),
         size: 720,
@@ -97,11 +99,14 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             <BackgroundRemovalDialog
               originalUrl={candidate.before.src!}
               asset={candidate.asset}
-              onCancel={close}
+              onCancel={async () => {
+                if (!preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+                close();
+              }}
               onApply={async (fit, sticker) => {
                 const state = store.getState();
                 const output = state.doc.outputs[state.currentOutput];
-                const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
                 if (applied) close();
                 else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
               }}
@@ -113,6 +118,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                   settings,
                   brand,
                 });
+                preserveAsset = true;
               }}
             />
           </BrandKitModalProvider>

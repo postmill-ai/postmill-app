@@ -43,7 +43,15 @@ function build(
 ) {
   const aiDefaults = {
     imageToImage: vi.fn().mockResolvedValue('https://cdn/out.png'),
-    textToImage: vi.fn().mockResolvedValue('https://cdn/gen.png'),
+    imageToImageResult: vi.fn().mockResolvedValue({
+      image: 'https://cdn/out.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/out.png', name: 'out.png' },
+    }),
+    textToImageResult: vi.fn().mockResolvedValue({
+      multi: false,
+      image: 'https://cdn/gen.png',
+      images: ['https://cdn/gen.png'],
+    }),
     lowReasoningText: vi.fn().mockResolvedValue('a vivid cat'),
     textToVideo: vi.fn().mockResolvedValue('job-t2v'),
     imageToVideo: vi.fn().mockResolvedValue('job-i2v'),
@@ -59,6 +67,22 @@ function build(
     urlToBase64Image: vi.fn().mockResolvedValue('data:image/png;base64,abc'),
     outpaintImage: vi.fn().mockResolvedValue('https://cdn/expanded.png'),
     outpaintPage: vi.fn().mockResolvedValue('https://cdn/expanded-page.png'),
+    upscaleImage: vi.fn().mockResolvedValue('https://cdn/upscaled.png'),
+    removeBackground: vi.fn().mockResolvedValue('https://cdn/nobg.png'),
+    inpaintImage: vi.fn().mockResolvedValue('https://cdn/inpainted.png'),
+    upscaleImageResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/upscaled.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/upscaled.png', name: 'upscaled.png' },
+    }),
+    removeBackgroundResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/nobg.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/nobg.png', name: 'nobg.png' },
+    }),
+    inpaintImageResult: vi.fn().mockResolvedValue({
+      url: 'https://cdn/inpainted.png',
+      storedFile: { id: 'file-1', path: 'https://cdn/inpainted.png', name: 'inpainted.png' },
+    }),
+    hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
     saveUrlToFile: vi.fn().mockResolvedValue({
       id: 'file-1',
       path: 'http://localhost/uploads/file-1.png',
@@ -109,11 +133,87 @@ afterEach(() => {
 
 describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
-    it('image-to-image delegates (org, prompt, imageUrl) and returns { url }', async () => {
-      const { controller, aiDefaults } = build();
+    it('image-to-image stores and returns the visible artifact id', async () => {
+      const { controller, aiDefaults, aiMediaService } = build();
       const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
-      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', 'user-1');
-      expect(res).toEqual({ url: 'https://cdn/out.png' });
+      expect(aiDefaults.imageToImageResult).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', {
+        userId: 'user-1',
+        storeArtifact: true,
+      });
+      expect(res).toEqual({ url: 'https://cdn/out.png', fileId: 'file-1' });
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
+    });
+
+    it('returns visible file ids for direct image edits', async () => {
+      const { controller, aiMediaService, storageService } = build();
+
+      await expect(controller.upscale(org, { imageUrl: '/source.png', scale: 4 } as any))
+        .resolves.toEqual({ url: 'https://cdn/upscaled.png', fileId: 'file-1' });
+      await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
+        .resolves.toEqual({ url: 'https://cdn/nobg.png', fileId: 'file-1' });
+      await expect(controller.inpaint(org, {
+        imageUrl: '/source.png',
+        maskUrl: '/mask.png',
+        prompt: 'fill sky',
+      } as any)).resolves.toEqual({ url: 'https://cdn/inpainted.png', fileId: 'file-1' });
+
+      expect(aiMediaService.upscaleImageResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        scale: 4,
+        storeArtifact: true,
+      });
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+      expect(aiMediaService.inpaintImageResult).toHaveBeenCalledWith('/source.png', '/mask.png', 'fill sky', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledTimes(3);
+      expect(aiMediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
+    });
+
+    it('keeps intermediate edit results out of the library', async () => {
+      const { controller, aiMediaService, storageService } = build({}, {
+        removeBackgroundResult: vi.fn().mockResolvedValue({ url: 'https://cdn/nobg.png' }),
+      } as any);
+      const res = await controller.removeBackground(org, {
+        imageUrl: '/source.png',
+        storeArtifact: false,
+      } as any);
+
+      expect(res).toEqual({ url: 'https://cdn/nobg.png' });
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      });
+      expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
+    });
+
+    it('keeps the provider result without a file id when hosted storage is full', async () => {
+      const { controller, aiMediaService } = build({}, {
+        removeBackgroundResult: vi.fn().mockResolvedValue({ url: 'https://cdn/nobg.png' }),
+      } as any);
+      aiMediaService.hasHostedStorageHeadroom.mockResolvedValue(false);
+
+      await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
+        .resolves.toEqual({ url: 'https://cdn/nobg.png' });
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      });
+    });
+
+    it('does not report the source file when upscale falls back to its input', async () => {
+      const { controller } = build({}, {
+        upscaleImageResult: vi.fn().mockResolvedValue({ url: '/source.png' }),
+      } as any);
+
+      await expect(controller.upscale(org, {
+        imageUrl: '/source.png',
+        storeArtifact: true,
+      } as any)).resolves.toEqual({ url: '/source.png' });
     });
 
     it('upscale-video delegates (org, videoUrl) and returns { id, status:pending }', async () => {
@@ -357,7 +457,7 @@ describe('MediaController — Designer AI-media routes', () => {
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
 
-    it('outpaint delegates (imageUrl, mode, prompt, { orgId }) and returns { url }', async () => {
+    it('outpaint opts out of central storage for the caller-owned canvas flow', async () => {
       const { controller, aiMediaService } = build();
       const res = await controller.outpaint(org, {
         imageUrl: 'https://x/a.png',
@@ -368,7 +468,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'https://x/a.png',
         'zoom-2x',
         'more sky',
-        { orgId: 'org-1' }
+        { orgId: 'org-1', storeArtifact: false }
       );
       expect(res).toEqual({ url: 'https://cdn/expanded.png' });
     });
@@ -432,8 +532,8 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImage(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
-      expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png');
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
+      expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png', 'org-1');
       expect(res).toEqual({ output: 'data:image/png;base64,abc' });
     });
 
@@ -453,6 +553,54 @@ describe('MediaController — Designer AI-media routes', () => {
         path: 'http://localhost/uploads/file-1.png',
         name: 'generated-123.png',
       });
+    });
+
+    it('reuses the file stored by the media service without downloading or saving twice', async () => {
+      const storedFile = {
+        id: 'stored-file',
+        path: 'http://localhost/uploads/stored.png',
+        name: 'ai-image-1.png',
+      };
+      const { controller, aiMediaService, notificationService } = build({
+        textToImageResult: vi.fn().mockResolvedValue({
+          multi: false,
+          image: storedFile.path,
+          images: [storedFile.path],
+          storedFile,
+        }),
+      });
+
+      const res = await controller.generateImageFromText(org, user, 'a cat');
+
+      expect(res).toEqual(storedFile);
+      expect(aiMediaService.urlToBase64Image).not.toHaveBeenCalled();
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        storedFile,
+      );
+    });
+
+    it('does not save a second copy when the first save outcome is uncertain', async () => {
+      const { controller, aiMediaService, notificationService } = build({
+        textToImageResult: vi.fn().mockResolvedValue({
+          multi: false,
+          image: 'https://cdn/gen.png',
+          images: ['https://cdn/gen.png'],
+          storageUncertain: true,
+        }),
+      });
+
+      await expect(controller.generateImageFromText(org, user, 'a cat'))
+        .rejects.toMatchObject({ status: HttpStatus.INTERNAL_SERVER_ERROR });
+      expect(aiMediaService.urlToBase64Image).not.toHaveBeenCalled();
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed',
+      );
     });
 
     it('leaves a persistent in-app notification linking to the saved image', async () => {
@@ -542,7 +690,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('records no loss notice when generation is refused before it is billed', async () => {
       const { controller, notificationService } = build();
-      vi.spyOn(controller as any, '_generateImageUrl').mockRejectedValue(
+      vi.spyOn(controller as any, '_generateImageResult').mockRejectedValue(
         new Error('refused before billing')
       );
 
@@ -558,10 +706,10 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiDefaults.lowReasoningText).toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith(
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
         'org-1',
         'a vivid cat\nOriginal request: a cat',
-        { userId: 'user-1' },
+        { userId: 'user-1', storeArtifact: true },
       );
     });
 
@@ -573,7 +721,11 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
+        'org-1',
+        detailed,
+        { userId: 'user-1', storeArtifact: true },
+      );
     });
 
     it('falls back to the original prompt when the rewrite fails', async () => {
@@ -583,7 +735,11 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledWith(
+        'org-1',
+        'a cat',
+        { userId: 'user-1', storeArtifact: true },
+      );
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
@@ -635,7 +791,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('does not record a loss notice when the provider call fails before billing', async () => {
       const { controller, notificationService } = build({
-        textToImage: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
+        textToImageResult: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
       });
 
       await expect(
@@ -682,7 +838,7 @@ describe('MediaController — Designer AI-media routes', () => {
         null
       );
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+      expect(aiDefaults.textToImageResult).not.toHaveBeenCalled();
       expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
@@ -696,7 +852,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'org-1',
         null
       );
-      expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+      expect(aiDefaults.textToImageResult).toHaveBeenCalledTimes(1);
     });
   });
 

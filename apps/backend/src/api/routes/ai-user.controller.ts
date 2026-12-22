@@ -390,11 +390,15 @@ export class AiUserController {
     try {
       switch (body.operation) {
         case 'image': {
-          const url = await this._aiMediaService.generateImage(
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const generated = await this._aiMediaService.generateImageResult(
             body.prompt || '',
-            { size: body.size, orgId, userId },
+            { size: body.size, orgId, userId, storeArtifact },
           );
-          return { url };
+          return {
+            url: generated.image || '',
+            ...(generated.storedFile ? { fileId: generated.storedFile.id } : {}),
+          };
         }
         case 'video': {
           // Async like audio/avatar: generateVideo returns a job id, not a URL —
@@ -420,27 +424,30 @@ export class AiUserController {
           return { jobId };
         }
         case 'upscale': {
-          const url = await this._aiMediaService.upscaleImage(
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.upscaleImageResult(
             body.imageUrl || '',
-            { orgId },
+            { orgId, userId, storeArtifact },
           );
-          return { url };
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'bg-remove': {
-          const url = await this._aiMediaService.removeBackground(
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.removeBackgroundResult(
             body.imageUrl || '',
-            { orgId },
+            { orgId, userId, storeArtifact },
           );
-          return { url };
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'inpaint': {
-          const url = await this._aiMediaService.inpaintImage(
+          const storeArtifact = await this._aiMediaService.hasHostedStorageHeadroom(orgId);
+          const { url, storedFile } = await this._aiMediaService.inpaintImageResult(
             body.imageUrl || '',
             body.maskUrl || '',
             body.prompt || '',
-            { orgId },
+            { orgId, userId, storeArtifact },
           );
-          return { url };
+          return { url, ...(storedFile ? { fileId: storedFile.id } : {}) };
         }
         case 'tts': {
           const buffer = await this._aiMediaService.textToSpeech(

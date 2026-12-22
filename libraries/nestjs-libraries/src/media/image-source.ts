@@ -9,13 +9,14 @@ export interface ValidatedImageSource {
   mime: 'image/png' | 'image/jpeg' | 'image/webp';
 }
 
-const imageTooLarge = () => new BadRequestException('The image exceeds the 20 MB size limit.');
+const imageTooLarge = (maxBytes: number) =>
+  new BadRequestException(`The image exceeds the ${Math.floor(maxBytes / 1024 / 1024)} MB size limit.`);
 
-const readResponseBody = async (response: Response): Promise<Buffer> => {
+const readResponseBody = async (response: Response, maxBytes: number): Promise<Buffer> => {
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > IMAGE_SOURCE_MAX_BYTES) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    throw imageTooLarge();
+    throw imageTooLarge(maxBytes);
   }
   if (!response.body) return Buffer.alloc(0);
 
@@ -28,9 +29,9 @@ const readResponseBody = async (response: Response): Promise<Buffer> => {
       if (done) break;
       const chunk = Buffer.from(value);
       total += chunk.length;
-      if (total > IMAGE_SOURCE_MAX_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw imageTooLarge();
+        throw imageTooLarge(maxBytes);
       }
       chunks.push(chunk);
     }
@@ -40,24 +41,27 @@ const readResponseBody = async (response: Response): Promise<Buffer> => {
   return Buffer.concat(chunks, total);
 };
 
-export const readValidatedImageSource = async (url: string): Promise<ValidatedImageSource> => {
+export const readValidatedImageSource = async (
+  url: string,
+  maxBytes = IMAGE_SOURCE_MAX_BYTES,
+): Promise<ValidatedImageSource> => {
   let bytes: Buffer;
   if (url.startsWith('data:')) {
     const commaIdx = url.indexOf(',');
     const header = url.slice(5, commaIdx);
     const payload = url.slice(commaIdx + 1);
     const isBase64 = header.endsWith(';base64');
-    if (isBase64 && payload.length > 4 * Math.ceil(IMAGE_SOURCE_MAX_BYTES / 3)) {
-      throw imageTooLarge();
+    if (isBase64 && payload.length > 4 * Math.ceil(maxBytes / 3)) {
+      throw imageTooLarge(maxBytes);
     }
     bytes = isBase64
       ? Buffer.from(payload, 'base64')
       : Buffer.from(decodeURIComponent(payload), 'utf-8');
-    if (bytes.length > IMAGE_SOURCE_MAX_BYTES) throw imageTooLarge();
+    if (bytes.length > maxBytes) throw imageTooLarge(maxBytes);
   } else {
     const response = await safeFetch(url);
     if (!response.ok) throw new Error(`Download failed (${response.status})`);
-    bytes = await readResponseBody(response);
+    bytes = await readResponseBody(response, maxBytes);
   }
 
   const detected = await fromBuffer(bytes).catch(() => undefined);

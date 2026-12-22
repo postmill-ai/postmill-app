@@ -1,5 +1,6 @@
 import type { VideoClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { probeImageNaturalSize } from './elements';
+import { discardBackgroundRemovalAsset } from './background-removal-asset';
 import { readErrorMessage } from './read-error-message';
 import { replacementCrop } from './image-replacement';
 import {
@@ -143,11 +144,13 @@ export const removeClipImageBackground = async ({
   fetch,
   store,
   target,
+  storeArtifact,
   probe = probeImageNaturalSize,
 }: {
   fetch: Fetch;
   store: Store;
   target: ClipMediaTarget;
+  storeArtifact?: boolean;
   probe?: (src: string) => Promise<{ width: number; height: number } | null>;
 }): Promise<ClipBackgroundRemovalCandidate | null> => {
   const before = clipAt(store, target);
@@ -156,7 +159,10 @@ export const removeClipImageBackground = async ({
   const response = await fetch('/media/remove-background', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageUrl: before.src }),
+    body: JSON.stringify({
+      imageUrl: before.src,
+      ...(storeArtifact === false ? { storeArtifact: false } : {}),
+    }),
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, 'Background removal failed'));
@@ -208,7 +214,10 @@ export const applyClipImageBackground = async ({
   createMask?: typeof uploadBackgroundRemovalMask;
 }): Promise<boolean> => {
   if (!clipMediaOperationIsCurrent(store, target, candidate.operation) ||
-    !clipMediaSourceMatches(candidate.before, clipAt(store, target))) return false;
+    !clipMediaSourceMatches(candidate.before, clipAt(store, target))) {
+    await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+    return false;
+  }
   const reviewedPatch = backgroundRemovalPatch({
     source: candidate.source,
     mask: candidate.asset,
@@ -236,6 +245,7 @@ export const applyClipImageBackground = async ({
   if (!clipMediaOperationIsCurrent(store, target, candidate.operation) ||
     !clipMediaSourceMatches(candidate.before, clipAt(store, target))) {
     if (mask) await discardBackgroundRemovalMask(fetch, mask);
+    await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
     return false;
   }
   const updated = store.getState().updateClipSilent(
@@ -250,5 +260,7 @@ export const applyClipImageBackground = async ({
     }
   );
   if (updated) store.getState().pushHistory();
+  if (!updated && mask) await discardBackgroundRemovalMask(fetch, mask);
+  if (mask) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
   return updated;
 };

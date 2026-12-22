@@ -17,6 +17,7 @@ import {
 } from './background-removal-mask';
 import { stickerPatch, type StickerSettings } from './sticker-preset';
 import { readErrorMessage as readSharedErrorMessage } from './read-error-message';
+import { discardBackgroundRemovalAsset } from './background-removal-asset';
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -27,6 +28,7 @@ interface AiActionArgs {
   fetch: FetchLike;
   store: StoreApi;
   elementId: string;
+  storeArtifact?: boolean;
   probe?: (src: string) => Promise<{ width: number; height: number } | null>;
 }
 
@@ -80,6 +82,7 @@ export const aiRemoveBackground = async ({
   fetch,
   store,
   elementId,
+  storeArtifact,
   probe = probeImageNaturalSize,
 }: AiActionArgs): Promise<StaticBackgroundRemovalCandidate | null> => {
   const before = getElement(store, elementId);
@@ -88,7 +91,10 @@ export const aiRemoveBackground = async ({
   const res = await fetch('/media/remove-background', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageUrl: before.src }),
+    body: JSON.stringify({
+      imageUrl: before.src,
+      ...(storeArtifact === false ? { storeArtifact: false } : {}),
+    }),
   });
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Background removal failed'));
   const data = await res.json() as { url?: string; fileId?: string };
@@ -116,9 +122,9 @@ export const aiRemoveBackground = async ({
       naturalHeight: natural?.height,
     },
   };
-  return store.getState().history === history && staticMediaMatches(before, getElement(store, elementId))
-    ? candidate
-    : null;
+  const current = store.getState().history === history && staticMediaMatches(before, getElement(store, elementId));
+  if (!current) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+  return current ? candidate : null;
 };
 
 export const applyAiRemoveBackground = async ({
@@ -129,6 +135,7 @@ export const applyAiRemoveBackground = async ({
   fetch,
   createMask = uploadBackgroundRemovalMask,
   sticker,
+  preserveAsset = false,
 }: {
   store: StoreApi;
   candidate: StaticBackgroundRemovalCandidate;
@@ -137,9 +144,13 @@ export const applyAiRemoveBackground = async ({
   fetch: FetchLike;
   createMask?: typeof uploadBackgroundRemovalMask;
   sticker?: StickerSettings;
+  preserveAsset?: boolean;
 }): Promise<boolean> => {
   if (store.getState().history !== candidate.history ||
-    !staticMediaMatches(candidate.before, getElement(store, candidate.before.id))) return false;
+    !staticMediaMatches(candidate.before, getElement(store, candidate.before.id))) {
+    if (!preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
+    return false;
+  }
   const reviewedPatch = backgroundRemovalPatch({
     source: candidate.source,
     mask: candidate.asset,
@@ -167,6 +178,7 @@ export const applyAiRemoveBackground = async ({
   if (store.getState().history !== candidate.history ||
     !staticMediaMatches(candidate.before, getElement(store, candidate.before.id))) {
     if (mask) await discardBackgroundRemovalMask(fetch, mask);
+    if (!preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
     return false;
   }
   const removalPatch = mask
@@ -176,6 +188,7 @@ export const applyAiRemoveBackground = async ({
     ? { ...removalPatch, ...stickerPatch(sticker, getElement(store, candidate.before.id)?.styles) }
     : removalPatch);
   store.getState().pushHistory(sticker ? 'turn_into_sticker' : 'remove_background');
+  if (mask && !preserveAsset) await discardBackgroundRemovalAsset(fetch, candidate.asset.fileId);
   return true;
 };
 
@@ -194,7 +207,7 @@ const runDirectImageEdit = async ({
   body: Record<string, unknown>;
   fallback: string;
   label: string;
-  patch: (url: string) => Partial<DesignerElement>;
+  patch: (url: string, fileId?: string) => Partial<DesignerElement>;
 }): Promise<boolean> => {
   const { fetch, store, elementId } = args;
   const before = getElement(store, elementId);
@@ -214,12 +227,18 @@ const runDirectImageEdit = async ({
     body: JSON.stringify({ imageUrl: before.src, ...body }),
   });
   if (!res.ok) throw new Error(await readErrorMessage(res, fallback));
-  const data = await res.json() as { url?: string };
+  const data = await res.json() as { url?: string; fileId?: string };
   if (!data.url) throw new Error(fallback);
   if (sequences.get(elementId) !== sequence || store.getState().history !== history ||
-    !staticMediaMatches(before, getElement(store, elementId))) return false;
+    !staticMediaMatches(before, getElement(store, elementId))) {
+    await discardBackgroundRemovalAsset(fetch, data.fileId);
+    return false;
+  }
 
-  if (!store.getState().updateElement(elementId, patch(data.url))) return false;
+  if (!store.getState().updateElement(elementId, patch(data.url, data.fileId))) {
+    await discardBackgroundRemovalAsset(fetch, data.fileId);
+    return false;
+  }
   store.getState().pushHistory(label);
   return true;
 };
@@ -231,9 +250,9 @@ export const aiUpscale = async (args: AiActionArgs, scale: number): Promise<bool
     body: { scale },
     fallback: 'Upscale failed',
     label: 'Upscale image',
-    patch: (url) => ({
+    patch: (url, fileId) => ({
       src: url,
-      fileId: undefined,
+      fileId,
       maskSrc: undefined,
       maskFileId: undefined,
       maskEnabled: undefined,
@@ -250,7 +269,7 @@ export const aiInpaint = async (
     body: { maskUrl, prompt },
     fallback: 'Inpaint failed',
     label: 'Inpaint image',
-    patch: (url) => ({ src: url, fileId: undefined }),
+    patch: (url, fileId) => ({ src: url, fileId }),
   });
 
 export const aiImageToImage = async (args: AiActionArgs, prompt: string): Promise<boolean> =>
@@ -260,7 +279,7 @@ export const aiImageToImage = async (args: AiActionArgs, prompt: string): Promis
     body: { prompt },
     fallback: 'Image-to-image failed',
     label: 'Image to image',
-    patch: (url) => ({ src: url, fileId: undefined }),
+    patch: (url, fileId) => ({ src: url, fileId }),
   });
 
 export const aiDetectSubject = async ({ fetch, store, elementId }: AiActionArgs): Promise<void> => {

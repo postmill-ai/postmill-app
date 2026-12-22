@@ -75,6 +75,7 @@ describe.skipIf(!FFMPEG)('SlideService — real ffmpeg pipeline', () => {
         default: { providerId: 'openai', model: 'tts-1' },
       }),
       textToSpeech: vi.fn().mockResolvedValue(audioBuffer),
+      readStoredImage: vi.fn().mockResolvedValue(null),
     };
     const lifecycle = {
       createPendingJob: vi.fn().mockResolvedValue({ id: 'slide-pipeline-1' }),

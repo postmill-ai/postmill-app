@@ -1,4 +1,4 @@
-import { IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 import { IsImageSource } from '@postmill-ai/nestjs-libraries/dtos/ai/image-source.validator';
 
 export class UpscaleImageDto {
@@ -11,4 +11,8 @@ export class UpscaleImageDto {
   @Min(1)
   @Max(8)
   scale?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  storeArtifact?: boolean;
 }

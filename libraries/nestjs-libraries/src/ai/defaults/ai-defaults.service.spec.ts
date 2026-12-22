@@ -30,6 +30,7 @@ describe('AiDefaultsService', () => {
 
   const mockMediaService = {
     generateImage: vi.fn(),
+    generateImageResult: vi.fn(),
     generateVideo: vi.fn(),
     generateVideoResult: vi.fn(),
     textToSpeech: vi.fn(),
@@ -226,6 +227,25 @@ describe('AiDefaultsService', () => {
       });
     });
 
+    it('textToImageResult returns stored file metadata with the generated image', async () => {
+      const generated = {
+        multi: false,
+        image: '/uploads/org/image.png',
+        images: ['/uploads/org/image.png'],
+        storedFile: { id: 'file-1', path: '/uploads/org/image.png', name: 'image.png' },
+      };
+      vi.mocked(mockMediaService.generateImageResult).mockResolvedValue(generated);
+
+      await expect(service.textToImageResult('org-1', 'a cat', {
+        userId: 'user-1',
+        storeArtifact: true,
+      })).resolves.toEqual(generated);
+      expect(mockMediaService.generateImageResult).toHaveBeenCalledWith(
+        'a cat',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', storeArtifact: true }),
+      );
+    });
+
     it('textToImage delegates to AiMediaService.generateImage with text input', async () => {
       vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
       const result = await service.textToImage('org-1', 'a cat');
@@ -252,22 +272,22 @@ describe('AiDefaultsService', () => {
     });
 
     it('imageToImage passes sourceUrl', async () => {
-      vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
+      vi.mocked(mockMediaService.generateImageResult).mockResolvedValue({ image: 'url' } as any);
       await service.imageToImage('org-1', 'prompt', 'https://img');
-      expect(mockMediaService.generateImage).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateImageResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
       });
     });
 
     it('imageToImage forwards the signal and requester', async () => {
-      vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
+      vi.mocked(mockMediaService.generateImageResult).mockResolvedValue({ image: 'url' } as any);
       const controller = new AbortController();
       await service.imageToImage('org-1', 'prompt', 'https://img', {
         signal: controller.signal,
         userId: 'user-1',
       });
-      expect(mockMediaService.generateImage).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateImageResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
         signal: controller.signal,
@@ -548,8 +568,9 @@ describe('AiDefaultsService', () => {
         'p',
         expect.objectContaining({ orgId: 'org-1', userId: 'user-1', aspect: 'tall' }),
       );
+      vi.mocked(mockMediaService.generateImageResult).mockResolvedValue({ image: 'url' } as any);
       await service.imageToImage('org-1', 'p', 'https://img', 'user-1');
-      expect(mockMediaService.generateImage).toHaveBeenLastCalledWith(
+      expect(mockMediaService.generateImageResult).toHaveBeenLastCalledWith(
         'p',
         expect.objectContaining({ orgId: 'org-1', userId: 'user-1', sourceUrl: 'https://img' }),
       );

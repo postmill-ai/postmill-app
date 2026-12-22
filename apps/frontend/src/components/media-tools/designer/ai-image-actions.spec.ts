@@ -49,11 +49,12 @@ describe('AI background removal review', () => {
     expect(candidate).not.toBeNull();
     expect(element(store).src).toBe('/before.png');
     expect(store.getState().history).toHaveLength(historyLength);
+    const applyFetch = vi.fn();
     await expect(applyAiRemoveBackground({
       store,
       candidate: candidate!,
       output: { width: 1080, height: 1080 },
-      fetch: vi.fn(),
+      fetch: applyFetch,
       createMask: async () => ({ src: '/mask.png', fileId: 'mask-file' }),
     })).resolves.toBe(true);
     expect(element(store)).toMatchObject({
@@ -74,6 +75,7 @@ describe('AI background removal review', () => {
     });
     expect(element(store).smartFilters).toBeUndefined();
     expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(applyFetch).toHaveBeenCalledWith('/files/transparent-file', { method: 'DELETE' });
   });
 
   it('rejects an Apply after the source changes without creating a mask', async () => {
@@ -81,16 +83,18 @@ describe('AI background removal review', () => {
     const candidate = await candidateFor(store);
     store.getState().updateElement('image-1', { src: '/newer.png' });
     const createMask = vi.fn(async () => ({ src: '/mask.png', fileId: 'mask-file' }));
+    const applyFetch = vi.fn();
 
     await expect(applyAiRemoveBackground({
       store,
       candidate: candidate!,
       output: { width: 1080, height: 1080 },
-      fetch: vi.fn(),
+      fetch: applyFetch,
       createMask,
     })).resolves.toBe(false);
     expect(createMask).not.toHaveBeenCalled();
     expect(element(store).src).toBe('/newer.png');
+    expect(applyFetch).toHaveBeenCalledWith('/files/transparent-file', { method: 'DELETE' });
   });
 
   it('discards an uploaded mask instead of overwriting a newer edit', async () => {
@@ -209,14 +213,16 @@ describe('AI background removal review', () => {
   it('applies the flattened cutout when mask preparation fails', async () => {
     const store = setup();
     const candidate = await candidateFor(store);
+    const applyFetch = vi.fn();
 
     await expect(applyAiRemoveBackground({
       store,
       candidate: candidate!,
       output: { width: 1080, height: 1080 },
-      fetch: vi.fn(),
+      fetch: applyFetch,
       createMask: async () => { throw new Error('CORS blocked'); },
     })).resolves.toBe(true);
+    expect(applyFetch).not.toHaveBeenCalled();
 
     expect(element(store)).toMatchObject({
       src: '/transparent.png',
@@ -236,9 +242,9 @@ describe('direct image AI actions', () => {
   it('keeps request payloads and commits one labeled history entry per accepted result', async () => {
     const store = setup();
     const fetch = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/upscaled.png' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/inpainted.png' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/transformed.png' }) });
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/upscaled.png', fileId: 'upscaled-file' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/inpainted.png', fileId: 'inpainted-file' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: '/transformed.png', fileId: 'transformed-file' }) });
     const depth = store.getState().history.length;
 
     await expect(aiUpscale({ store, elementId: 'image-1', fetch }, 4)).resolves.toBe(true);
@@ -254,6 +260,7 @@ describe('direct image AI actions', () => {
       { path: '/media/image-to-image', body: { imageUrl: '/inpainted.png', prompt: 'make it a sketch' } },
     ]);
     expect(element(store).src).toBe('/transformed.png');
+    expect(element(store).fileId).toBe('transformed-file');
     expect(store.getState().history).toHaveLength(depth + 3);
     expect(store.getState().historyLabels.slice(-3)).toEqual(['Upscale image', 'Inpaint image', 'Image to image']);
   });
@@ -261,15 +268,18 @@ describe('direct image AI actions', () => {
   it('rejects a response after the source changes', async () => {
     const store = setup();
     let resolve!: (response: Response) => void;
-    const fetch = vi.fn(() => new Promise<Response>((done) => { resolve = done; }));
+    const fetch = vi.fn((_url: string, init?: RequestInit) => init?.method === 'DELETE'
+      ? Promise.resolve({ ok: true } as Response)
+      : new Promise<Response>((done) => { resolve = done; }));
     const pending = aiImageToImage({ store, elementId: 'image-1', fetch }, 'sketch');
     const depth = store.getState().history.length;
     store.getState().updateElement('image-1', { src: '/newer.png' });
-    resolve({ ok: true, json: async () => ({ url: '/stale.png' }) } as Response);
+    resolve({ ok: true, json: async () => ({ url: '/stale.png', fileId: 'stale-file' }) } as Response);
 
     await expect(pending).resolves.toBe(false);
     expect(element(store).src).toBe('/newer.png');
     expect(store.getState().history).toHaveLength(depth);
+    expect(fetch).toHaveBeenCalledWith('/files/stale-file', { method: 'DELETE' });
   });
 
   it('rejects an older out-of-order response', async () => {

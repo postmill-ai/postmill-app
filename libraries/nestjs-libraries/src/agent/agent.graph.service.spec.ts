@@ -155,7 +155,7 @@ describe('AgentGraphService', () => {
   let postsService: PostsService;
   let fileService: FileService;
   let storageService: StorageService;
-  let aiMediaService: { generateImage: ReturnType<typeof vi.fn> };
+  let aiMediaService: { generateImageResult: ReturnType<typeof vi.fn> };
   let budget: { checkBudget: ReturnType<typeof vi.fn>; recordSpend: ReturnType<typeof vi.fn> };
   let guardrails: { checkOutput: ReturnType<typeof vi.fn> };
   let notificationService: { notify: ReturnType<typeof vi.fn> };
@@ -167,7 +167,11 @@ describe('AgentGraphService', () => {
     aiModelProvider = new (AIModelProvider as any)();
     storageService = new (StorageService as any)();
     aiMediaService = {
-      generateImage: vi.fn().mockResolvedValue('https://cdn.example.com/agent-image.png'),
+      generateImageResult: vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://cdn.example.com/agent-image.png',
+        images: ['https://cdn.example.com/agent-image.png'],
+      }),
     };
     budget = {
       checkBudget: vi.fn().mockResolvedValue({ allowed: true }),
@@ -279,7 +283,7 @@ describe('AgentGraphService', () => {
   });
 
   describe('generatePictures (§10.3 — routed through the media surface)', () => {
-    it('calls AiMediaService.generateImage with the prompt and orgId', async () => {
+    it('calls AiMediaService.generateImageResult with the prompt and orgId', async () => {
       const state = {
         isPicture: true,
         orgId: 'org-1',
@@ -288,11 +292,64 @@ describe('AgentGraphService', () => {
 
       const result = await service.generatePictures(state);
 
-      expect(aiMediaService.generateImage).toHaveBeenCalledWith(
+      expect(aiMediaService.generateImageResult).toHaveBeenCalledWith(
         'A scenic landscape at sunset',
-        { orgId: 'org-1' },
+        { orgId: 'org-1', storeArtifact: true },
       );
       expect(result.content[0].image).toBe('https://cdn.example.com/agent-image.png');
+    });
+
+    it('reuses a localhost stored file instead of uploading it again', async () => {
+      const storedFile = {
+        id: 'stored-image',
+        name: 'ai-image-1.png',
+        path: 'http://localhost:4200/uploads/org-1/image.png',
+      };
+      aiMediaService.generateImageResult.mockResolvedValue({
+        multi: false,
+        image: storedFile.path,
+        images: [storedFile.path],
+        storedFile,
+      });
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+      const uploaded = await service.uploadPictures({
+        ...state,
+        content: generated.content,
+      });
+
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(uploaded.content[0].image).toEqual(storedFile);
+    });
+
+    it('does not upload a second copy when centralized storage is uncertain', async () => {
+      aiMediaService.generateImageResult.mockResolvedValue({
+        multi: false,
+        image: 'https://cdn.example.com/agent-image.png',
+        images: ['https://cdn.example.com/agent-image.png'],
+        storageUncertain: true,
+      });
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+      await service.uploadPictures({ ...state, content: generated.content });
+
+      expect(generated.content).toHaveLength(1);
+      expect(generated.content[0].image).toBeUndefined();
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
     it('returns unchanged state when isPicture is false', async () => {
@@ -304,7 +361,7 @@ describe('AgentGraphService', () => {
 
       const result = await service.generatePictures(state);
 
-      expect(aiMediaService.generateImage).not.toHaveBeenCalled();
+      expect(aiMediaService.generateImageResult).not.toHaveBeenCalled();
       expect(result).toEqual({});
     });
 
@@ -317,13 +374,13 @@ describe('AgentGraphService', () => {
 
       const result = await service.generatePictures(state);
 
-      expect(aiMediaService.generateImage).toHaveBeenCalledTimes(10);
+      expect(aiMediaService.generateImageResult).toHaveBeenCalledTimes(10);
       expect(result.content).toHaveLength(10);
     });
 
     it('handles image generation failure gracefully', async () => {
       const failingMedia = {
-        generateImage: vi.fn().mockRejectedValue(new Error('Image gen failed')),
+        generateImageResult: vi.fn().mockRejectedValue(new Error('Image gen failed')),
       };
       const svc = new AgentGraphService(
         postsService,
