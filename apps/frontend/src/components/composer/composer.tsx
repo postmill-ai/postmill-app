@@ -165,6 +165,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     integrations,
     seededGroup,
     setSeededGroup,
+    reset,
     setCurrent,
   } = useLaunchStore(
     useShallow((state) => ({
@@ -172,6 +173,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       selectedIntegrations: state.selectedIntegrations,
       seededGroup: state.seededGroup,
       setSeededGroup: state.setSeededGroup,
+      reset: state.reset,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
       addInternalValue: state.addInternalValue,
       addRemoveInternal: state.addRemoveInternal,
@@ -179,6 +181,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       setCurrent: state.setCurrent,
     }))
   );
+
+  useEffect(() => () => reset(), [reset]);
 
   // A child effect runs before its parent (React 19), so wait for the parent's
   // integration seed and finish selecting channels before mounting ManageModal.
@@ -502,7 +506,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
 
     setContentInitialized();
     return () => {
-      reset();
+      reset({ preserveContext: true });
     };
   }, [
     existingData,

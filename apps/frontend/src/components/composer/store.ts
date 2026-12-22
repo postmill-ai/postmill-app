@@ -148,7 +148,10 @@ interface StoreState {
     integration: Integrations,
     settings: any
   ) => void;
-  reset: (preserveInitialization?: boolean) => void;
+  reset: (options?: {
+    preserveInitialization?: boolean;
+    preserveContext?: boolean;
+  }) => void;
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) => void;
@@ -770,7 +773,9 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
           : item
       ),
     })),
-  reset: (preserveInitialization = false) =>
+  reset: (
+    { preserveInitialization = false, preserveContext = false } = {}
+  ) =>
     set((state) => ({
       ...state,
       ...initialState,
@@ -779,6 +784,16 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         ? {
             seededGroup: state.seededGroup,
             contentInitialized: state.contentInitialized,
+          }
+        : {}),
+      ...(preserveContext
+        ? {
+            integrations: state.integrations,
+            date: state.date,
+            brandId: state.brandId,
+            campaignId: state.campaignId,
+            dummy: state.dummy,
+            isCreateSet: state.isCreateSet,
           }
         : {}),
     })),

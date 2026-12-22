@@ -238,8 +238,9 @@ describe('Composer existing-data initialization', () => {
     expect(selectedAtFirstRender).toEqual([channel.id]);
   });
 
-  it('mounts a switched group with its own content and channel selection', async () => {
+  it('mounts a switched group with its own content and composer context', async () => {
     const integrations = [channel];
+    const initialDate = dayjs('2030-06-01T10:00:00Z');
     const initialGroup = {
       ...existingData,
       integration: undefined,
@@ -252,21 +253,36 @@ describe('Composer existing-data initialization', () => {
     };
     const view = render(
       <ExistingDataContextProvider value={initialGroup}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
       </ExistingDataContextProvider>
     );
     await expectLoadedPost();
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
 
     let firstNewGroupRender:
-      | { content: string | undefined; selected: string[] }
+      | {
+          content: string | undefined;
+          selected: string[];
+          integrations: string[];
+          date: string;
+          brandId: string | null;
+        }
       | undefined;
     mockManageModal.mockImplementationOnce(() => {
+      const state = useLaunchStore.getState();
       firstNewGroupRender = {
-        content: useLaunchStore.getState().global[0]?.content,
-        selected: useLaunchStore
-          .getState()
-          .selectedIntegrations.map((item) => item.integration.id),
+        content: state.global[0]?.content,
+        selected: state.selectedIntegrations.map(
+          (item) => item.integration.id
+        ),
+        integrations: state.integrations.map((item) => item.id),
+        date: state.date.toISOString(),
+        brandId: state.brandId,
       };
     });
     const nextGroup = {
@@ -282,7 +298,12 @@ describe('Composer existing-data initialization', () => {
     };
     view.rerender(
       <ExistingDataContextProvider value={nextGroup}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
       </ExistingDataContextProvider>
     );
 
@@ -290,8 +311,77 @@ describe('Composer existing-data initialization', () => {
       expect(firstNewGroupRender).toEqual({
         content: '<p>Second group content</p>',
         selected: [channel.id],
+        integrations: [channel.id],
+        date: '2030-06-01T10:00:00.000Z',
+        brandId: 'brand-1',
       })
     );
+  });
+
+  it('preserves composer context when switching channels within a group', async () => {
+    const integrations = [channel, secondChannel];
+    const initialDate = dayjs('2030-06-01T10:00:00Z');
+    const initialPost = {
+      ...existingData,
+      posts: [
+        {
+          ...existingData.posts[0],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialPost}>
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    const nextPost = {
+      ...initialPost,
+      integration: secondChannel.id,
+      posts: [
+        {
+          ...initialPost.posts[0],
+          id: 'post-2',
+          integration: { id: secondChannel.id },
+          content: 'Second channel content',
+        },
+      ],
+    };
+    view.rerender(
+      <ExistingDataContextProvider value={nextPost}>
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(
+        state.internal.find(
+          (item) => item.integration.id === secondChannel.id
+        )?.integrationValue[0]?.content
+      ).toBe('<p>Second channel content</p>');
+      expect(
+        state.selectedIntegrations.map((item) => item.integration.id)
+      ).toEqual([secondChannel.id]);
+      expect(state.integrations.map((item) => item.id)).toEqual([
+        channel.id,
+        secondChannel.id,
+      ]);
+      expect(state.date.toISOString()).toBe('2030-06-01T10:00:00.000Z');
+      expect(state.brandId).toBe('brand-1');
+    });
   });
 
   it('keeps an applied template and the modal mounted after initialization', async () => {
