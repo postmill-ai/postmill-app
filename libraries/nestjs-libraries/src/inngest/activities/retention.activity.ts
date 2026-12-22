@@ -138,6 +138,10 @@ export class RetentionActivity {
     return counts;
   }
 
+  purgeMediaQueueArtifacts(): Promise<number> {
+    return this._fileService.purgeExpiredMediaQueueArtifacts(new Date());
+  }
+
   /**
    * Parse a retention window in days. Fractional days are valid (0.5 = 12h)
    * and must not be floored to zero: a zero-day cutoff is "now", which makes

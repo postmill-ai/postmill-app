@@ -14,6 +14,7 @@ export interface MediaJob {
   artifactUrl: string | null;
   /** Set once the artifact has landed in /files; required by the composer handoff. */
   fileId: string | null;
+  queueArtifact: boolean;
   /**
    * Content-classified type of the stored File ('image' | 'video' | 'audio' | …).
    * May differ from `operation` when a provider returns another content type.

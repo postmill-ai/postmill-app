@@ -1274,6 +1274,29 @@ describe('MediaStudioService', () => {
       );
     });
 
+    it('marks only expiring queue files for promotion', async () => {
+      const { service, aiSettings, fileService } = makeService();
+      aiSettings.getMediaJobsByProvider.mockResolvedValue([
+        {
+          id: 'job-permanent', status: 'completed', operation: 'video',
+          artifactUrl: '/uploads/org-1/permanent.mp4', error: null, createdAt: new Date(),
+        },
+        {
+          id: 'job-queue', status: 'completed', operation: 'image',
+          artifactUrl: '/uploads/org-1/queue.png', error: null, createdAt: new Date(),
+        },
+      ]);
+      fileService.getFilesByPaths.mockResolvedValue([
+        { id: 'file-permanent', path: '/uploads/org-1/permanent.mp4', type: 'video', queueArtifactExpiresAt: null },
+        { id: 'file-queue', path: '/uploads/org-1/queue.png', type: 'image', queueArtifactExpiresAt: new Date() },
+      ]);
+
+      const result = await service.listJobs('org-1', 'test-provider');
+
+      expect(result.find((job) => job.id === 'job-permanent')?.queueArtifact).toBe(false);
+      expect(result.find((job) => job.id === 'job-queue')?.queueArtifact).toBe(true);
+    });
+
     it('exposes only safe canonical video metadata from the batched file rows', async () => {
       const { service, aiSettings, fileService } = makeService();
       aiSettings.getMediaJobsByProvider.mockResolvedValue([

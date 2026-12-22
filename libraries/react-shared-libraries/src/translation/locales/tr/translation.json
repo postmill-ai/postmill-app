@@ -1783,6 +1783,7 @@
   "render_op_audio": "Ses",
   "render_op_transcript": "Transkript",
   "could_not_load_channels": "Kanallar yüklenemedi",
+  "could_not_save_artifact": "Bu yapıt Dosyalar'a kaydedilemedi",
   "render_not_ready_to_post": "Bu render henüz paylaşıma hazır değil",
   "could_not_load_transcript": "Transkript yüklenemedi",
   "transcript_copied": "Transkript kopyalandı",

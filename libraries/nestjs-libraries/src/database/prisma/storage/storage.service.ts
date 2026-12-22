@@ -35,6 +35,7 @@ import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storag
 // explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
 // a real foreign-key value (MediaProviderConfig.storageProviderId = null means LOCAL).
 export const VIRTUAL_LOCAL_STORAGE_PROVIDER_ID = '__virtual_local__';
+export const MEDIA_QUEUE_ARTIFACT_CAP_BYTES = 512 * 1024 * 1024;
 
 const UNMOUNTED_FOLDER_WRITE =
   'This folder belongs to an unmounted storage provider. Remount it or move the files first.';
@@ -1108,6 +1109,24 @@ export class StorageService {
     if (used + incomingBytes > capBytes) {
       throw this.#hostedQuotaError();
     }
+  }
+
+  async withMediaQueueArtifactCapacity<T>(
+    orgId: string,
+    incomingBytes: number,
+    write: (tx: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    const { capBytes } = await this.#hostedStorageMeter(orgId);
+    if (capBytes !== null && capBytes <= 0) {
+      throw this.#hostedQuotaError();
+    }
+    return this._fileRepository.withOrgQuotaLock(orgId, async (tx) => {
+      const used = await this._fileRepository.getMediaQueueArtifactBytes(orgId, tx);
+      if (used + incomingBytes > MEDIA_QUEUE_ARTIFACT_CAP_BYTES) {
+        throw this.#hostedQuotaError();
+      }
+      return write(tx);
+    });
   }
 
   /**

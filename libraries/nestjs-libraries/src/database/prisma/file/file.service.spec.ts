@@ -30,6 +30,7 @@ function makeModel() {
       findMany: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      updateManyAndReturn: vi.fn(),
       delete: vi.fn(),
       deleteMany: vi.fn(),
       count: vi.fn(),
@@ -1066,6 +1067,98 @@ describe('FileService — retention hard-purge', () => {
     const service = new FileService(fileRepo, storageService as any);
     return { service, model, resolveAdapterForFile, referenceRows };
   }
+
+  it('expires the job before hard-deleting a bounded page of queue artifacts', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    const now = new Date('2026-12-22T00:00:00Z');
+    const path = '/uploads/org-1/queue.png';
+    model.file.findMany.mockResolvedValue([]).mockResolvedValueOnce([
+      { id: 'queue-1', organizationId: 'org-1', path, metadata: { jobId: 'job-1' } },
+    ]);
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const aiSettings = {
+      getMediaJobById: vi.fn().mockResolvedValue({
+        artifactUrl: path,
+        extraArtifactsJson: JSON.stringify({ urls: [path, '/uploads/org-1/other.png'], total: 2 }),
+      }),
+      updateMediaJob: vi.fn().mockResolvedValue(undefined),
+    };
+    (service as any)._aiSettingsService = aiSettings;
+    const deleteFile = vi.spyOn(service, 'deleteFile').mockResolvedValue(undefined);
+
+    await expect(service.purgeExpiredMediaQueueArtifacts(now)).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: now },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        OR: [
+          { metadata: { path: ['queuePurgeRetryAt'], equals: expect.anything() } },
+          { metadata: { path: ['queuePurgeRetryAt'], lte: now.toISOString() } },
+        ],
+      },
+      select: { id: true, organizationId: true, path: true, metadata: true },
+      orderBy: { id: 'asc' },
+      take: 25,
+    });
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'queue-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: now },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      artifactUrl: null,
+      status: 'expired',
+      error: 'Artifact expired',
+      extraArtifactsJson: JSON.stringify({ urls: ['/uploads/org-1/other.png'], total: 2, expired: 1 }),
+    });
+    expect(deleteFile).toHaveBeenCalledWith('org-1', 'queue-1');
+    expect(aiSettings.updateMediaJob.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteFile.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('pages past a failing queue artifact and backs it off', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    const now = new Date('2026-12-22T00:00:00Z');
+    const rows = Array.from({ length: 25 }, (_, index) => ({
+      id: `queue-${index + 1}`,
+      organizationId: 'org-1',
+      path: `/uploads/org-1/queue-${index + 1}.png`,
+      metadata: index === 0 ? { internal: 'media-job-artifact' } : { jobId: `job-${index + 1}` },
+    }));
+    model.file.findMany.mockResolvedValue([]).mockResolvedValueOnce(rows);
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    (service as any)._aiSettingsService = {
+      getMediaJobById: vi.fn().mockResolvedValue(null),
+      updateMediaJob: vi.fn().mockResolvedValue(undefined),
+    };
+    const deleteFile = vi.spyOn(service, 'deleteFile').mockResolvedValue(undefined);
+
+    await expect(service.purgeExpiredMediaQueueArtifacts(now)).resolves.toBe(24);
+
+    expect(deleteFile).toHaveBeenCalledTimes(24);
+    expect(model.file.findMany).toHaveBeenCalledTimes(2);
+    expect(model.file.findMany.mock.calls[1][0].where.id).toEqual({ gt: 'queue-25' });
+    expect(model.file.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'queue-1', purgeClaimedAt: { not: null } }),
+      data: {
+        metadata: expect.objectContaining({
+          queuePurgeAttempts: 1,
+          queuePurgeRetryAt: '2026-12-22T00:05:00.000Z',
+        }),
+      },
+    }));
+  });
 
   it('removes each storage object before hard-deleting the expired row', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
@@ -2946,6 +3039,96 @@ describe('FileService — save attempt identity', () => {
     const data = model.file.create.mock.calls[0][0].data;
     expect(data.saveAttemptKey).toBe('attempt-1');
     expect(data.metadata.saveAttemptKey).toBeUndefined();
+  });
+});
+
+describe('FileService — media queue artifacts', () => {
+  it('persists expiry without admitting the operational copy against library quota', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const { storageService } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+    const queueArtifactExpiresAt = new Date('2026-12-29T00:00:00Z');
+
+    await service.saveFile(
+      'org-1',
+      'queue.png',
+      '/uploads/org-1/queue.png',
+      undefined,
+      undefined,
+      4,
+      { internal: 'media-job-artifact', jobId: 'job-1', queueArtifactExpiresAt },
+    );
+
+    expect(storageService.withHostedStorageQuota).not.toHaveBeenCalled();
+    expect(model.file.create.mock.calls[0][0].data).toMatchObject({
+      queueArtifactExpiresAt,
+      metadata: expect.objectContaining({ internal: 'media-job-artifact', jobId: 'job-1' }),
+    });
+  });
+
+  it('promotes a queue artifact into the metered library without changing its path', async () => {
+    const { fileRepo, model } = makeRepo();
+    const queueArtifactExpiresAt = new Date('2026-12-29T00:00:00Z');
+    model.file.findUnique.mockResolvedValue({
+      id: 'queue-1',
+      path: '/uploads/org-1/queue.png',
+      fileSize: 4,
+      storageProviderId: null,
+      queueArtifactExpiresAt,
+      metadata: { internal: 'media-job-artifact', jobId: 'job-1' },
+    });
+    model.file.updateManyAndReturn.mockResolvedValue([{ id: 'queue-1', path: '/uploads/org-1/queue.png' }]);
+    const { storageService } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.promoteMediaQueueArtifact('org-1', 'queue-1')).resolves.toEqual({
+      id: 'queue-1',
+      path: '/uploads/org-1/queue.png',
+    });
+
+    expect(storageService.withHostedStorageQuota).toHaveBeenCalledWith(
+      'org-1',
+      4,
+      expect.any(Function),
+      null,
+    );
+    expect(model.file.updateManyAndReturn).toHaveBeenCalledWith({
+      where: {
+        id: 'queue-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null },
+        purgeClaimedAt: null,
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+      },
+      data: {
+        queueArtifactExpiresAt: null,
+        metadata: { jobId: 'job-1' },
+      },
+    });
+  });
+
+  it('refuses to report promotion when the purge claimed the row first', async () => {
+    const { fileRepo, model } = makeRepo();
+    const claimed = {
+      id: 'queue-1',
+      path: '/uploads/org-1/queue.png',
+      fileSize: 4,
+      storageProviderId: null,
+      queueArtifactExpiresAt: new Date('2026-12-22T00:00:00Z'),
+      purgeClaimedAt: new Date('2026-12-22T00:01:00Z'),
+      metadata: { internal: 'media-job-artifact', jobId: 'job-1' },
+    };
+    model.file.findUnique.mockResolvedValue(claimed);
+    model.file.updateManyAndReturn.mockResolvedValue([]);
+    const { storageService } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.promoteMediaQueueArtifact('org-1', 'queue-1')).rejects.toThrow(
+      'This queue artifact is being expired'
+    );
+    expect(model.file.findUnique).toHaveBeenCalledTimes(2);
   });
 });
 

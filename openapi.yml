@@ -4393,6 +4393,20 @@ paths:
         copy or canonicalization changed the stored path.
       tags:
         - Files
+  /files/{id}/promote-queue-artifact:
+    post:
+      operationId: FilesController_promoteQueueArtifact
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Files
   /files/{id}:
     delete:
       operationId: FilesController_deleteFile

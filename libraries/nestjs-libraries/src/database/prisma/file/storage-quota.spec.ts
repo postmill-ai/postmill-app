@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HttpException } from '@nestjs/common';
 import { FileRepository } from './file.repository';
-import { StorageService } from '../storage/storage.service';
+import { MEDIA_QUEUE_ARTIFACT_CAP_BYTES, StorageService } from '../storage/storage.service';
 import { StorageProviderType } from '@prisma/client';
 
 describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
@@ -44,6 +44,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         where: {
           organizationId: 'org-1',
           deletedAt: null,
+          queueArtifactExpiresAt: null,
         },
       });
     });
@@ -60,6 +61,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         where: {
           organizationId: 'org-1',
           deletedAt: null,
+          queueArtifactExpiresAt: null,
         },
       });
     });
@@ -79,6 +81,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         where: {
           organizationId: 'org-1',
           deletedAt: null,
+          queueArtifactExpiresAt: null,
           id: { not: 'file-1' },
         },
       });
@@ -122,6 +125,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         where: {
           organizationId: 'org-1',
           deletedAt: null,
+          queueArtifactExpiresAt: null,
           id: { not: 'file-1' },
           OR: [
             { storageProviderId: null },
@@ -180,6 +184,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(fileModel.aggregate.mock.calls[0][0].where).toEqual({
         organizationId: 'org-1',
         deletedAt: null,
+          queueArtifactExpiresAt: null,
       });
     });
   });
@@ -194,6 +199,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     };
     const fileRepository = {
       getStorageBytes: vi.fn().mockResolvedValue(0),
+      getMediaQueueArtifactBytes: vi.fn().mockResolvedValue(0),
       lockOrgQuota: vi.fn().mockResolvedValue(undefined),
       withOrgQuotaLock: vi
         .fn()
@@ -218,6 +224,37 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     );
     return { service, subscriptionService, fileRepository, storageRepository };
   }
+
+  describe('StorageService.withMediaQueueArtifactCapacity', () => {
+    it('refuses queue writes above the per-org operational cap', async () => {
+      const { service, fileRepository } = buildStorageService();
+      fileRepository.getMediaQueueArtifactBytes.mockResolvedValue(
+        MEDIA_QUEUE_ARTIFACT_CAP_BYTES - 10,
+      );
+      const write = vi.fn();
+
+      await expect(
+        service.withMediaQueueArtifactCapacity('org-1', 11, write),
+      ).rejects.toThrow('Hosted storage limit reached');
+      expect(write).not.toHaveBeenCalled();
+      expect(fileRepository.withOrgQuotaLock).toHaveBeenCalledWith(
+        'org-1',
+        expect.any(Function),
+      );
+    });
+
+    it('writes within the operational cap without charging library quota', async () => {
+      const { service, fileRepository } = buildStorageService();
+      fileRepository.getMediaQueueArtifactBytes.mockResolvedValue(10);
+      const write = vi.fn().mockResolvedValue('saved');
+
+      await expect(
+        service.withMediaQueueArtifactCapacity('org-1', 10, write),
+      ).resolves.toBe('saved');
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+      expect(fileRepository.getMediaQueueArtifactBytes).toHaveBeenCalled();
+    });
+  });
 
   describe('StorageService.assertWithinQuota', () => {
     beforeEach(() => {

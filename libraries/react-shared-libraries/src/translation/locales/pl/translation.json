@@ -1822,6 +1822,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transkrypcja",
   "could_not_load_channels": "Nie można wczytać kanałów",
+  "could_not_save_artifact": "Nie można zapisać tego artefaktu w Plikach",
   "render_not_ready_to_post": "Ten render nie jest jeszcze gotowy do publikacji",
   "could_not_load_transcript": "Nie można wczytać transkrypcji",
   "transcript_copied": "Skopiowano transkrypcję",

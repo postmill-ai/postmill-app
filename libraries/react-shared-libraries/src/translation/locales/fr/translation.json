@@ -1786,6 +1786,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transcription",
   "could_not_load_channels": "Impossible de charger les canaux",
+  "could_not_save_artifact": "Impossible d’enregistrer cet artefact dans Fichiers",
   "render_not_ready_to_post": "Ce rendu n'est pas encore prêt à être publié",
   "could_not_load_transcript": "Impossible de charger la transcription",
   "transcript_copied": "Transcription copiée",

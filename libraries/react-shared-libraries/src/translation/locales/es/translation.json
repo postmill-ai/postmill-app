@@ -1786,6 +1786,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transcripción",
   "could_not_load_channels": "No se pudieron cargar los canales",
+  "could_not_save_artifact": "No se pudo guardar este recurso en Archivos",
   "render_not_ready_to_post": "Este renderizado aún no está listo para publicarse",
   "could_not_load_transcript": "No se pudo cargar la transcripción",
   "transcript_copied": "Transcripción copiada",

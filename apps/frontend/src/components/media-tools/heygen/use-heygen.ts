@@ -32,6 +32,7 @@ export interface HeyGenJob {
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'done';
   artifactUrl: string | null;
   fileId: string | null;
+  queueArtifact?: boolean;
   error: string | null;
   createdAt: string;
 }

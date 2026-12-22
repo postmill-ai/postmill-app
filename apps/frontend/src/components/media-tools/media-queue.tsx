@@ -38,6 +38,7 @@ const toStudioJobs = (jobs: MediaJob[]): StudioJob[] =>
     status: job.status as StudioJob['status'],
     artifactUrl: job.artifactUrl,
     fileId: job.fileId,
+    queueArtifact: job.queueArtifact,
     fileType: job.fileType,
     error: job.error,
     createdAt: job.createdAt,

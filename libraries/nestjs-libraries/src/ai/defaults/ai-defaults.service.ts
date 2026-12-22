@@ -401,7 +401,7 @@ export class AiDefaultsService {
   async textToImageResult(
     orgId: string,
     prompt: string,
-    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean },
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ) {
     await this._requireMedia(orgId, 'text-to-image');
     return this._aiMediaService.generateImageResult(prompt, {
@@ -409,6 +409,7 @@ export class AiDefaultsService {
       aspect: opts?.aspect,
       signal: opts?.signal,
       storeArtifact: opts?.storeArtifact,
+      persistJobArtifact: opts?.persistJobArtifact,
       ...(opts?.userId ? { userId: opts.userId } : {}),
     });
   }
@@ -416,7 +417,7 @@ export class AiDefaultsService {
   async textToImage(
     orgId: string,
     prompt: string,
-    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean },
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean },
   ) {
     await this._requireMedia(orgId, 'text-to-image');
     return this._aiMediaService.generateImage(prompt, {
@@ -424,6 +425,7 @@ export class AiDefaultsService {
       aspect: opts?.aspect,
       signal: opts?.signal,
       ...(opts?.storeArtifact !== undefined ? { storeArtifact: opts.storeArtifact } : {}),
+      ...(opts?.persistJobArtifact !== undefined ? { persistJobArtifact: opts.persistJobArtifact } : {}),
       ...(opts?.userId ? { userId: opts.userId } : {}),
     });
   }
@@ -481,13 +483,16 @@ export class AiDefaultsService {
     orgId: string,
     imageUrl: string,
     userId?: string,
-    options?: { storeArtifact?: boolean },
+    options?: { storeArtifact?: boolean; persistJobArtifact?: boolean },
   ) {
     await this._requireMedia(orgId, 'image-bg-remove');
     return this._aiMediaService.removeBackground(imageUrl, {
       orgId,
       ...(options?.storeArtifact !== undefined
         ? { storeArtifact: options.storeArtifact }
+        : {}),
+      ...(options?.persistJobArtifact !== undefined
+        ? { persistJobArtifact: options.persistJobArtifact }
         : {}),
       ...(userId ? { userId } : {}),
     });
@@ -516,7 +521,7 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrl: string,
-    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean } | string,
+    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean } | string,
   ) {
     await this._requireMedia(orgId, 'image-to-image');
     const options = typeof opts === 'string' ? { userId: opts } : opts;
@@ -524,6 +529,7 @@ export class AiDefaultsService {
       orgId,
       sourceUrl: imageUrl,
       ...(options?.storeArtifact !== undefined ? { storeArtifact: options.storeArtifact } : {}),
+      ...(options?.persistJobArtifact !== undefined ? { persistJobArtifact: options.persistJobArtifact } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
       ...(options?.userId ? { userId: options.userId } : {}),
     });
@@ -533,7 +539,7 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrl: string,
-    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean } | string,
+    opts?: { signal?: AbortSignal; userId?: string; storeArtifact?: boolean; persistJobArtifact?: boolean } | string,
   ) {
     return (await this.imageToImageResult(orgId, prompt, imageUrl, opts)).image || '';
   }

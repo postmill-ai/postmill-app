@@ -538,6 +538,7 @@ export class AiDesignerAssetService implements OnModuleInit {
             signal: attempt.signal,
             userId,
             storeArtifact: false,
+            persistJobArtifact: false,
           }),
           timeoutMs,
           {
@@ -569,6 +570,7 @@ export class AiDesignerAssetService implements OnModuleInit {
           signal: attempt.signal,
           userId,
           storeArtifact: false,
+          persistJobArtifact: false,
         }),
         timeoutMs,
         {

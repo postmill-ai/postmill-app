@@ -1783,6 +1783,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transkript",
   "could_not_load_channels": "Kanäle konnten nicht geladen werden",
+  "could_not_save_artifact": "Dieses Artefakt konnte nicht in Dateien gespeichert werden",
   "render_not_ready_to_post": "Dieses Render ist noch nicht bereit zum Posten",
   "could_not_load_transcript": "Transkript konnte nicht geladen werden",
   "transcript_copied": "Transkript kopiert",

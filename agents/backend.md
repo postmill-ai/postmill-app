@@ -77,6 +77,11 @@ Verified sites (grep `layering: sanctioned leaf-read`):
    | RBAC | `@RequirePermission(resource, action)` (`apps/backend/src/services/auth/rbac/require-permission.decorator.ts`) | `OrgRbacGuard` | **403** `ForbiddenException` | Is this member allowed? |
 
    `User.isSuperAdmin` bypasses RBAC, **not** billing.
+   `/ai/media` keeps operation-level access: alt-text and paid media operations remain available,
+   but visible library Files are written only for members with `media:create`/`media:manage` and an
+   allowed STORAGE plan with hosted headroom. Otherwise the route returns the provider URL. Any
+   job-owned internal queue copy requires the same plan plus the separate 512 MiB/org queue cap;
+   callers that produce intermediates opt out with `persistJobArtifact: false`.
 4. Keep the handler a thin delegation: extract `@GetOrgFromRequest() org: Organization` /
    `@GetUserFromRequest() user: User`, call one nestjs-libraries service, return its result.
    **No business logic in the controller.**

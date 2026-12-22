@@ -485,6 +485,13 @@ describe('StorageService — quota enforcement (#57)', () => {
     expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
   });
 
+  it('fails open when the storage meter fails unexpectedly', async () => {
+    const service = makeStorageService(makeRepo());
+    vi.spyOn(service, 'assertWithinQuota').mockRejectedValue(new Error('meter down'));
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+  });
+
   // F2: a mounted non-LOCAL provider only waives the hosted meter when the
   // plan entitles the org to BYO storage (TEAM/AGENCY) — a STARTER mount is metered.
   it('meters a STARTER org even when a non-LOCAL provider is mounted', async () => {

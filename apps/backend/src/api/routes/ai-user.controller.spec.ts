@@ -140,6 +140,8 @@ describe('AiUserController', () => {
   let ragService: RagService;
   let aiModelProvider: AIModelProvider;
   let aiDefaults: AiDefaultsService;
+  let permissionsService: any;
+  let rolesService: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -149,6 +151,12 @@ describe('AiUserController', () => {
     ragService = new (RagService as any)();
     aiModelProvider = new (AIModelProvider as any)();
     aiDefaults = { altText: vi.fn().mockResolvedValue({ altText: 'A cat' }) } as any;
+    permissionsService = {
+      check: vi.fn().mockResolvedValue({ can: vi.fn().mockReturnValue(true) }),
+    };
+    rolesService = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({ permissions: ['media:create'] }),
+    };
     controller = new AiUserController(
       aiSettings as any,
       settingsManager as any,
@@ -159,6 +167,8 @@ describe('AiUserController', () => {
       {} as BudgetService,
       new (AnalyticsService as any)(),
       aiDefaults as any,
+      permissionsService,
+      rolesService,
     );
   });
 
@@ -305,7 +315,7 @@ describe('AiUserController', () => {
         size: '1024x1024',
         orgId: 'org-1',
         userId: 'user-1',
-        storeArtifact: true,
+        storeArtifact: true, persistJobArtifact: true,
       });
       expect(mediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
@@ -331,7 +341,7 @@ describe('AiUserController', () => {
       expect(mediaService.upscaleImageResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
-        storeArtifact: true,
+        storeArtifact: true, persistJobArtifact: true,
       });
       expect(mediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
@@ -345,7 +355,7 @@ describe('AiUserController', () => {
       expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
-        storeArtifact: true,
+        storeArtifact: true, persistJobArtifact: true,
       });
       expect(mediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });
@@ -363,8 +373,44 @@ describe('AiUserController', () => {
       expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
         orgId: 'org-1',
         userId: 'user-1',
-        storeArtifact: false,
+        storeArtifact: false, persistJobArtifact: true,
       });
+    });
+
+    it('bg-remove skips only the visible save when the member lacks media:create', async () => {
+      rolesService.getEffectivePermissions.mockResolvedValue({ permissions: ['posts:update'] });
+      (mediaService.removeBackgroundResult as any).mockResolvedValue({ url: 'https://cdn/nobg.png' });
+
+      const result: any = await controller.createMediaJob(mockOrg, mockUser, {
+        operation: 'bg-remove',
+        imageUrl: 'https://cdn/in.png',
+      });
+
+      expect(result).toEqual({ url: 'https://cdn/nobg.png' });
+      expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        storeArtifact: false, persistJobArtifact: false,
+      });
+      expect(permissionsService.check).not.toHaveBeenCalled();
+    });
+
+    it('bg-remove skips only the visible save when the storage plan is denied', async () => {
+      permissionsService.check.mockResolvedValue({ can: vi.fn().mockReturnValue(false) });
+      (mediaService.removeBackgroundResult as any).mockResolvedValue({ url: 'https://cdn/nobg.png' });
+
+      const result: any = await controller.createMediaJob(mockOrg, mockUser, {
+        operation: 'bg-remove',
+        imageUrl: 'https://cdn/in.png',
+      });
+
+      expect(result).toEqual({ url: 'https://cdn/nobg.png' });
+      expect(mediaService.removeBackgroundResult).toHaveBeenCalledWith('https://cdn/in.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        storeArtifact: false, persistJobArtifact: false,
+      });
+      expect(mediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
     });
 
     it('inpaint → inpaintImage returns url', async () => {
@@ -379,7 +425,7 @@ describe('AiUserController', () => {
         'https://cdn/in.png',
         'https://cdn/mask.png',
         'add a hat',
-        { orgId: 'org-1', userId: 'user-1', storeArtifact: true },
+        { orgId: 'org-1', userId: 'user-1', storeArtifact: true, persistJobArtifact: true },
       );
       expect(mediaService.hasHostedStorageHeadroom).toHaveBeenCalledWith('org-1');
     });

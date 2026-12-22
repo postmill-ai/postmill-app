@@ -706,6 +706,16 @@ export class FilesController {
     }
   }
 
+  @Post('/:id/promote-queue-artifact')
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
+  @RequirePermission('media', 'create')
+  promoteQueueArtifact(@GetOrgFromRequest() org: Organization, @Param('id') id: string) {
+    return this._fileService.promoteMediaQueueArtifact(org.id, id);
+  }
+
   @Delete('/:id')
   @CheckPolicies([AuthorizationActions.Delete, Sections.MEDIA])
   @RequirePermission('media', 'delete')

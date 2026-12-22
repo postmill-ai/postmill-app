@@ -33,6 +33,7 @@ function makeRepository() {
 function makeFileService() {
   return {
     purgeSoftDeletedFiles: vi.fn().mockResolvedValue(2),
+    purgeExpiredMediaQueueArtifacts: vi.fn().mockResolvedValue(2),
   } as unknown as FileService;
 }
 
@@ -60,6 +61,7 @@ describe('RetentionActivity', () => {
     const counts = await activity.runRetention();
 
     expect(fileService.purgeSoftDeletedFiles).toHaveBeenCalledTimes(1);
+    expect(fileService.purgeExpiredMediaQueueArtifacts).not.toHaveBeenCalled();
     expect(counts.softDeletedFiles).toBe(2);
     expect(repository.deleteErrorsOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.deleteNotificationsOlderThan).toHaveBeenCalledTimes(1);
@@ -80,6 +82,14 @@ describe('RetentionActivity', () => {
     // Blank-canvas purge: 24h-untouched rows that are still using the default/generated name.
     expect(repository.purgeBlankDesigns).toHaveBeenCalledTimes(1);
     expect(counts.blankDesigns).toBe(2);
+  });
+
+  it('runs queue-artifact retention independently of the general sweep', async () => {
+    const fileService = makeFileService();
+    const activity = new RetentionActivity(makeRepository(), fileService, makeStorageCleanup());
+
+    await expect(activity.purgeMediaQueueArtifacts()).resolves.toBe(2);
+    expect(fileService.purgeExpiredMediaQueueArtifacts).toHaveBeenCalledTimes(1);
   });
 
   it('is non-fatal: one prune throwing does not abort the rest', async () => {

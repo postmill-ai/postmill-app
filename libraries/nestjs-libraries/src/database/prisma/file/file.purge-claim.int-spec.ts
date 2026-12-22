@@ -129,6 +129,46 @@ describe('File retention purge claim (integration)', () => {
     }
   });
 
+  it('serializes queue promotion and expiry claims against real rows', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgId = `queue-claim-org-${suffix}`;
+    const claimedId = `queue-claim-claimed-${suffix}`;
+    const promotedId = `queue-claim-promoted-${suffix}`;
+    const cutoff = new Date('2026-12-22T00:00:00Z');
+
+    try {
+      await prisma.organization.create({ data: { id: orgId, name: 'Queue claim org' } });
+      await prisma.file.createMany({
+        data: [claimedId, promotedId].map((id) => ({
+          id,
+          organizationId: orgId,
+          name: `${id}.png`,
+          path: `/uploads/${orgId}/${id}.png`,
+          queueArtifactExpiresAt: new Date('2026-12-21T00:00:00Z'),
+          metadata: { internal: 'media-job-artifact', jobId: `job-${id}` },
+        })),
+      });
+
+      await expect(repository.claimExpiredMediaQueueArtifact(orgId, claimedId, cutoff)).resolves.toBe(true);
+      await expect(repository.promoteMediaQueueArtifact(orgId, claimedId, { jobId: `job-${claimedId}` })).resolves.toEqual([]);
+
+      await expect(repository.promoteMediaQueueArtifact(orgId, promotedId, { jobId: `job-${promotedId}` })).resolves.toHaveLength(1);
+      await expect(repository.claimExpiredMediaQueueArtifact(orgId, promotedId, cutoff)).resolves.toBe(false);
+      await expect(repository.findExpiredMediaQueueArtifacts(cutoff, undefined, 25)).resolves.toEqual([
+        expect.objectContaining({ id: claimedId }),
+      ]);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('keeps a partially deleted row non-restorable and finishes it on the next sweep', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new FileRepository(

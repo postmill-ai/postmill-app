@@ -1783,6 +1783,7 @@
   "render_op_audio": "音声",
   "render_op_transcript": "文字起こし",
   "could_not_load_channels": "チャンネルを読み込めませんでした",
+  "could_not_save_artifact": "このアーティファクトをファイルに保存できませんでした",
   "render_not_ready_to_post": "このレンダリングはまだ投稿できる状態ではありません",
   "could_not_load_transcript": "文字起こしを読み込めませんでした",
   "transcript_copied": "文字起こしをコピーしました",

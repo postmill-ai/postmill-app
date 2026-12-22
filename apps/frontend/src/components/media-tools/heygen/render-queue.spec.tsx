@@ -33,6 +33,11 @@ vi.mock('@postmill-ai/frontend/components/media-tools/open-in-designer', () => (
   openInDesigner: vi.fn(),
 }));
 
+vi.mock('@postmill-ai/frontend/components/media-tools/promote-queue-artifact', () => ({
+  promoteQueueArtifact: vi.fn(async () => ({ id: 'f1', path: '/uploads/avatar.mp4' })),
+}));
+
+import { promoteQueueArtifact } from '@postmill-ai/frontend/components/media-tools/promote-queue-artifact';
 import { RenderQueue } from './render-queue';
 
 const job = (over: Record<string, unknown> = {}) => ({
@@ -64,6 +69,7 @@ describe('HeyGen RenderQueue', () => {
       children: React.ReactElement;
     };
     expect(options.children.props.date).toBeUndefined();
+    expect(promoteQueueArtifact).not.toHaveBeenCalled();
   });
 
   it('copies the public artifact URL from a completed job', async () => {

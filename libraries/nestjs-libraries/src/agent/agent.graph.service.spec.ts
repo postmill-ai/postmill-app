@@ -158,7 +158,10 @@ describe('AgentGraphService', () => {
   let aiMediaService: { generateImageResult: ReturnType<typeof vi.fn> };
   let budget: { checkBudget: ReturnType<typeof vi.fn>; recordSpend: ReturnType<typeof vi.fn> };
   let guardrails: { checkOutput: ReturnType<typeof vi.fn> };
-  let notificationService: { notify: ReturnType<typeof vi.fn> };
+  let notificationService: {
+    notify: ReturnType<typeof vi.fn>;
+    notifyGeneratedImageNotSaved: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -180,7 +183,10 @@ describe('AgentGraphService', () => {
     guardrails = {
       checkOutput: vi.fn().mockImplementation((c: string) => Promise.resolve(c)),
     };
-    notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
+    };
     service = new AgentGraphService(
       postsService,
       fileService,
@@ -294,7 +300,7 @@ describe('AgentGraphService', () => {
 
       expect(aiMediaService.generateImageResult).toHaveBeenCalledWith(
         'A scenic landscape at sunset',
-        { orgId: 'org-1', storeArtifact: true },
+        { orgId: 'org-1', userId: undefined, storeArtifact: true },
       );
       expect(result.content[0].image).toBe('https://cdn.example.com/agent-image.png');
     });
@@ -350,6 +356,11 @@ describe('AgentGraphService', () => {
       expect(generated.content[0].image).toBeUndefined();
       expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed',
+      );
     });
 
     it('returns unchanged state when isPicture is false', async () => {

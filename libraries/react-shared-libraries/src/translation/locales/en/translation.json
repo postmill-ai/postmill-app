@@ -1822,6 +1822,7 @@
   "render_op_audio": "Audio",
   "render_op_transcript": "Transcript",
   "could_not_load_channels": "Could not load channels",
+  "could_not_save_artifact": "Could not save this artifact to Files",
   "render_not_ready_to_post": "This render is not ready to post yet",
   "could_not_load_transcript": "Could not load transcript",
   "transcript_copied": "Transcript copied",

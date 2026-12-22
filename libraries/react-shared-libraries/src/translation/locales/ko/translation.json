@@ -1783,6 +1783,7 @@
   "render_op_audio": "오디오",
   "render_op_transcript": "스크립트",
   "could_not_load_channels": "채널을 불러오지 못했습니다",
+  "could_not_save_artifact": "이 아티팩트를 파일에 저장할 수 없습니다",
   "render_not_ready_to_post": "이 렌더링은 아직 게시할 준비가 되지 않았습니다",
   "could_not_load_transcript": "스크립트를 불러오지 못했습니다",
   "transcript_copied": "스크립트가 복사되었습니다",

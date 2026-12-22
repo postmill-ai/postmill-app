@@ -266,7 +266,9 @@ rethrown regardless, so the notice never masks it.
 requester (`media` category, no email/push/comms) for a synchronous generation that was billed but
 could not be filed: `storage-quota` (hosted cap reached; links to `/billing`) or `download-failed` /
 `save-failed` (links to `/files`). The controller's notice call is best-effort; it must never mask the
-original generation/save error.
+original generation/save error. `AgentGraphService.generatePictures` sends the same `save-failed`
+notice when centralized storage has an uncertain outcome, then leaves the image unset instead of
+silently dropping the paid result or attempting a duplicate save.
 
 Media-job ready/failure notices (`MediaJobLifecycleService._notify`) target only the initiating
 member via `targetUserIds: [job.userId]` — never the whole organization, since failure text names

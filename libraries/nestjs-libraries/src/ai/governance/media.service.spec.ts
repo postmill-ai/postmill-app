@@ -1958,17 +1958,48 @@ describe('AiMediaService', () => {
       expect(mockCreateMediaJob).not.toHaveBeenCalled();
     });
 
-    it('does not create a hidden queue or library copy by default', async () => {
+    it('stores an expiring queue copy without creating a visible library file by default', async () => {
       const adapter = makeAdapter('replicate', { image: true });
       const { service } = setup([adapter]);
       const save = mockArtifactStorage(service);
 
       const result = await service.generateImageResult('a cat', { orgId: 'org-1' });
 
-      expect(save).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        [{ url: 'https://provider.example.com/replicate.png', namePrefix: 'ai-image-queue-0' }],
+        expect.objectContaining({
+          source: 'ai-media-queue',
+          internal: 'media-job-artifact',
+          jobId: 'job-1',
+          queueArtifactExpiresAt: expect.any(Date),
+        }),
+      );
       expect(result.image).toBe('https://provider.example.com/replicate.png');
       expect(result.storedFile).toBeUndefined();
-      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        artifactUrl: stored.path,
+      });
+    });
+
+    it('retains a queue copy when the visible save is refused', async () => {
+      const adapter = makeAdapter('replicate', { image: true });
+      const { service } = setup([adapter]);
+      const queueFile = { id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png' };
+      mockArtifactStorage(service)
+        .mockResolvedValueOnce([null])
+        .mockResolvedValueOnce([queueFile]);
+
+      const result = await service.generateImageResult('a cat', {
+        orgId: 'org-1',
+        storeArtifact: true,
+      });
+
+      expect(result.image).toBe('https://provider.example.com/replicate.png');
+      expect(result.storedFile).toBeUndefined();
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        artifactUrl: queueFile.path,
+      });
     });
 
     it('keeps the provider primary and stores only that image visibly', async () => {
@@ -1984,7 +2015,10 @@ describe('AiMediaService', () => {
       });
       const { service } = setup([adapter]);
       const storedPrimary = { id: 'primary-id', path: '/uploads/org-1/primary.png', name: 'primary.png' };
-      const save = mockArtifactStorage(service).mockResolvedValue([storedPrimary]);
+      const queueExtra = { id: 'extra-id', path: '/uploads/org-1/extra.png', name: 'extra.png' };
+      const save = mockArtifactStorage(service)
+        .mockResolvedValueOnce([storedPrimary])
+        .mockResolvedValueOnce([queueExtra]);
 
       const result = await service.generateImageResult('two cats', { orgId: 'org-1', storeArtifact: true });
 
@@ -1999,10 +2033,19 @@ describe('AiMediaService', () => {
         'https://replicate.delivery/second.png',
       ]);
       expect(result.storedFiles).toEqual([storedPrimary]);
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        [{ url: 'https://replicate.delivery/second.png', namePrefix: 'ai-image-queue-1' }],
+        expect.objectContaining({
+          internal: 'media-job-artifact',
+          jobId: 'job-1',
+          queueArtifactExpiresAt: expect.any(Date),
+        }),
+      );
       expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
         artifactUrl: storedPrimary.path,
         extraArtifactsJson: JSON.stringify({
-          urls: ['https://replicate.delivery/second.png'],
+          urls: [queueExtra.path],
           total: 1,
         }),
       });
@@ -2049,6 +2092,67 @@ describe('AiMediaService', () => {
       expect(writeBuffer).toHaveBeenCalledTimes(2);
       expect(saveFile).toHaveBeenCalledTimes(2);
       expect(result.map((file) => file?.id)).toEqual(['first-id', 'second-id']);
+    });
+
+    it('uploads queue bytes before taking the capacity lock and inserts through its transaction', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const url = `data:image/png;base64,${png.toString('base64')}`;
+      const tx = { file: {} };
+      const writeBuffer = vi.fn().mockResolvedValue('/uploads/org-1/queue.png');
+      const withMediaQueueArtifactCapacity = vi.fn().mockImplementation(
+        async (_orgId, _bytes, write: (tx: unknown) => Promise<unknown>) => write(tx)
+      );
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+        withMediaQueueArtifactCapacity,
+      };
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png',
+      });
+      (service as any)._fileService = { saveFile };
+
+      await expect((service as any)._saveImageBatchToFiles('org-1', [
+        { url, namePrefix: 'ai-image-queue-0' },
+      ], {
+        internal: 'media-job-artifact', queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z'),
+      })).resolves.toEqual([{ id: 'queue-id', path: '/uploads/org-1/queue.png', name: 'queue.png' }]);
+
+      expect(writeBuffer.mock.invocationCallOrder[0]).toBeLessThan(
+        withMediaQueueArtifactCapacity.mock.invocationCallOrder[0]
+      );
+      expect(saveFile.mock.calls[0][7]).toBe(tx);
+    });
+
+    it('removes a queue object when capacity refuses it before the row insert', async () => {
+      const service = bareService();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+          writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/queue.png'), removeFile,
+        }),
+        withMediaQueueArtifactCapacity: vi.fn().mockRejectedValue(new Error('queue full')),
+      };
+      const saveFile = vi.fn();
+      (service as any)._fileService = { saveFile };
+
+      const result = await (service as any)._saveImageBatchToFiles('org-1', [
+        { url: `data:image/png;base64,${png.toString('base64')}`, namePrefix: 'queue' },
+      ], { queueArtifactExpiresAt: new Date('2026-12-29T00:00:00Z') });
+
+      expect(result).toEqual([null]);
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/queue.png');
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('treats a storage headroom probe failure as no visible storage', async () => {
+      const service = bareService();
+      (service as any)._storageService = {
+        hasHostedStorageHeadroom: vi.fn().mockRejectedValue(new Error('meter down')),
+      };
+
+      await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(false);
     });
 
     it('signs provenance from the provider artifact before replacing it with a storage path', async () => {
@@ -2213,7 +2317,7 @@ describe('AiMediaService', () => {
       });
     });
 
-    it('does not store caller-owned outpaint artifacts', async () => {
+    it('skips queue copies for caller-owned outpaint intermediates', async () => {
       const adapter = makeAdapter('replicate', { outpaint: true, inpaint: true }, {
         outpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/element.png'),
         inpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/page.png'),
@@ -2224,6 +2328,7 @@ describe('AiMediaService', () => {
       await expect(service.outpaintImage('https://x/source.png', 'left', 'more ocean', {
         orgId: 'org-1',
         storeArtifact: false,
+        persistJobArtifact: false,
       })).resolves.toBe('https://replicate.delivery/element.png');
       await expect(service.outpaintPage('https://x/page.png', 'https://x/mask.png', undefined, {
         orgId: 'org-1',
@@ -2237,6 +2342,7 @@ describe('AiMediaService', () => {
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ artifactUrl: 'https://replicate.delivery/page.png' }),
       );
+      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
     });
 
     it('marks internal inpaint results as temporary design assets', async () => {
@@ -2264,7 +2370,7 @@ describe('AiMediaService', () => {
       );
     });
 
-    it('skips storage entirely for the Magic Grab inpaint intermediate', async () => {
+    it('skips visible storage for the Magic Grab inpaint intermediate and retains only its queue copy', async () => {
       const adapter = makeAdapter('replicate', { inpaint: true }, {
         inpaintImage: vi.fn().mockResolvedValue('https://replicate.delivery/inpaint.png'),
       });
@@ -2278,11 +2384,17 @@ describe('AiMediaService', () => {
         { orgId: 'org-1', internal: 'design-asset', storeArtifact: false },
       )).resolves.toBe('https://replicate.delivery/inpaint.png');
 
-      expect(save).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledWith(
+        'org-1',
+        [{ url: 'https://replicate.delivery/inpaint.png', namePrefix: 'ai-inpaint-queue-0' }],
+        expect.objectContaining({ internal: 'media-job-artifact', queueArtifactExpiresAt: expect.any(Date) }),
+      );
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ artifactUrl: 'https://replicate.delivery/inpaint.png' }),
       );
-      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        artifactUrl: stored.path,
+      });
     });
 
     it('reports an uncertain storage outcome without a stored file or fallback URL change', async () => {
@@ -3379,6 +3491,7 @@ describe('AiMediaService', () => {
           orgId: 'org-1',
           internal: 'design-asset',
           storeArtifact: false,
+          persistJobArtifact: false,
           modelByProvider: { replicate: 'bria/eraser' },
           input: { negative_prompt: expect.stringContaining('chair') },
         },
@@ -3717,6 +3830,7 @@ describe('AiMediaService', () => {
         {
           orgId: 'org-1',
           storeArtifact: false,
+          persistJobArtifact: false,
           modelByProvider: { replicate: 'black-forest-labs/flux-fill-pro' },
           input: { prompt_upsampling: false },
         },

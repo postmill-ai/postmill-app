@@ -35,5 +35,11 @@
   link).
 - For **long-running media generation** (video, music), create a job and poll the
   studio jobs endpoint; the artifact lands in `/files` and can then be placed.
+- For **synchronous image generation and edits**, the caller response may stay on the provider URL
+  while the media job points at a separate `media-job-artifact` File. These job-owned internal queue
+  copies include extra images, never appear in the library, and require the STORAGE plan plus a
+  separate 512 MiB/org queue cap. Caller-owned Designer intermediates use `persistJobArtifact: false`.
+  Expired copies mark their jobs `expired` before up to 25 are hard-deleted by each `retention-purge`.
+  Designer/composer handoffs promote the File first, clearing expiry after RBAC and quota checks.
 - For **captions**, `DeepgramService.transcribe` reads the source file bytes
   directly from storage, so it works for both local and cloud storage backends.

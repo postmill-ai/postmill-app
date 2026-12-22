@@ -1303,13 +1303,13 @@ describe('FileRepository — transient inline-edit input visibility', () => {
       INTERNAL_EXCLUSION,
     ]);
 
-    // Storage usage sums every non-deleted row, internal or not, so the
+    // Storage usage sums non-deleted library rows, internal or not, so the
     // transient input still counts against quota while it exists.
     model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
     await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
     expect(model.file.aggregate).toHaveBeenCalledWith({
       _sum: { fileSize: true },
-      where: { organizationId: 'org-1', deletedAt: null },
+      where: { organizationId: 'org-1', deletedAt: null, queueArtifactExpiresAt: null },
     });
   });
 });
@@ -2009,5 +2009,41 @@ describe('FileRepository — storage identity metadata fail-closed (KAN-2486)', 
     expect(model.file.create.mock.calls[0][0].data.storageIdentityKeys).toEqual([
       'unresolved',
     ]);
+  });
+});
+
+
+describe('FileRepository — media queue lifecycle', () => {
+  it('counts only unexpired queue artifacts toward the operational cap', async () => {
+    const { repo, model } = makeRepo();
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 12 } });
+
+    await expect(repo.getMediaQueueArtifactBytes('org-1')).resolves.toBe(12);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        queueArtifactExpiresAt: { gt: expect.any(Date) },
+      },
+    });
+  });
+
+  it('claims only rows that are still expired queue artifacts', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const cutoff = new Date('2026-12-22T00:00:00Z');
+
+    await expect(repo.claimExpiredMediaQueueArtifact('org-1', 'queue-1', cutoff)).resolves.toBe(true);
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'queue-1', organizationId: 'org-1', deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: cutoff },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 });

@@ -1791,6 +1791,7 @@
   "render_op_audio": "Аудио",
   "render_op_transcript": "Расшифровка",
   "could_not_load_channels": "Не удалось загрузить каналы",
+  "could_not_save_artifact": "Не удалось сохранить этот артефакт в Файлах",
   "render_not_ready_to_post": "Этот рендер ещё не готов к публикации",
   "could_not_load_transcript": "Не удалось загрузить расшифровку",
   "transcript_copied": "Расшифровка скопирована",

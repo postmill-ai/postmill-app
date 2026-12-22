@@ -6624,7 +6624,7 @@ export class AiDesignerComposerService implements OnModuleInit {
             org ?? orgId,
             url,
             undefined,
-            { storeArtifact: false },
+            { storeArtifact: false, persistJobArtifact: false },
           ),
           importFromUrl: async (url) => {
             const stored = await fileService.getFileByPath?.(orgId, url).catch(() => null);

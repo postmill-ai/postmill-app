@@ -111,6 +111,9 @@ function build(
   const storageService = {
     assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
+  const permissionsService = {
+    check: vi.fn().mockResolvedValue({ can: vi.fn().mockReturnValue(true) }),
+  };
   const controller = new MediaController(
     aiDefaults as any,
     aiMediaService as any,
@@ -121,9 +124,10 @@ function build(
     {} as any, // _brandsService
     {} as any, // _videoSegmentTransform
     designerAssistant as any,
-    notificationService as any
+    notificationService as any,
+    permissionsService as any
   );
-  return { controller, aiDefaults, aiMediaService, fileService, designerAssistant, notificationService, storageService };
+  return { controller, aiDefaults, aiMediaService, fileService, designerAssistant, notificationService, storageService, permissionsService };
 }
 
 afterEach(() => {
@@ -187,6 +191,7 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
         orgId: 'org-1',
         storeArtifact: false,
+        persistJobArtifact: false,
       });
       expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
     });
@@ -203,6 +208,21 @@ describe('MediaController — Designer AI-media routes', () => {
         orgId: 'org-1',
         storeArtifact: false,
       });
+    });
+
+    it('keeps the edit available without a visible save when the storage plan is denied', async () => {
+      const { controller, aiMediaService, permissionsService } = build({}, {
+        removeBackgroundResult: vi.fn().mockResolvedValue({ url: 'https://cdn/nobg.png' }),
+      } as any);
+      permissionsService.check.mockResolvedValue({ can: vi.fn().mockReturnValue(false) });
+
+      await expect(controller.removeBackground(org, { imageUrl: '/source.png' } as any))
+        .resolves.toEqual({ url: 'https://cdn/nobg.png' });
+      expect(aiMediaService.removeBackgroundResult).toHaveBeenCalledWith('/source.png', {
+        orgId: 'org-1',
+        storeArtifact: false,
+      });
+      expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
     });
 
     it('does not report the source file when upscale falls back to its input', async () => {
@@ -468,7 +488,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'https://x/a.png',
         'zoom-2x',
         'more sky',
-        { orgId: 'org-1', storeArtifact: false }
+        { orgId: 'org-1', storeArtifact: false, persistJobArtifact: false }
       );
       expect(res).toEqual({ url: 'https://cdn/expanded.png' });
     });
@@ -992,6 +1012,7 @@ describe('MediaController — Designer AI-media routes', () => {
         artifactUrl: '/uploads/video-job-1.mp4',
         fileId: 'file-9',
         fileType: 'video',
+        queueArtifact: false,
         metadata: {
           dimensions: { width: 1280, height: 720 },
           durationMs: 5000,
