@@ -822,6 +822,33 @@ describe('DashboardService.getMediaJobs', () => {
     expect(result.jobs[1].fileType).toBeNull();
   });
 
+  it('marks only expiring files for promotion before Post or Designer handoffs', async () => {
+    const { service, aiSettingsService, fileRepository } = buildService();
+    aiSettingsService.getMediaJobsWithCounts = vi.fn().mockResolvedValue({
+      jobs: [jobRow(), jobRow({ id: 'job-2', artifactUrl: '/uploads/b.mp4' })],
+      counts,
+    });
+    fileRepository.getFilesByPaths = vi.fn().mockResolvedValue([
+      {
+        path: '/uploads/a.mp4',
+        id: 'file-a',
+        type: 'video',
+        queueArtifactExpiresAt: new Date('2026-06-17T00:00:00.000Z'),
+      },
+      {
+        path: '/uploads/b.mp4',
+        id: 'file-b',
+        type: 'video',
+        queueArtifactExpiresAt: null,
+      },
+    ]);
+
+    const result = await service.getMediaJobs('org-1', {});
+
+    expect(result.jobs[0].queueArtifact).toBe(true);
+    expect(result.jobs[1].queueArtifact).toBe(false);
+  });
+
   it("presents the synchronous writer's 'done' as 'completed'", async () => {
     const { service, aiSettingsService, fileRepository } = buildService();
     // AiMediaService._persistJob writes 'done'; the async lifecycle writes

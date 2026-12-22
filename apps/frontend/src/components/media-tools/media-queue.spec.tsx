@@ -51,7 +51,11 @@ vi.mock('@postmill-ai/frontend/components/media-tools/studio-kit/render-queue', 
   RenderQueue: ({ jobs, variant, highlightJobId }: any) => (
     <div data-testid="render-queue" data-variant={variant} data-highlight={highlightJobId ?? ''}>
       {(jobs ?? []).map((j: any) => (
-        <div key={j.id} data-testid="queue-job">
+        <div
+          key={j.id}
+          data-testid="queue-job"
+          data-queue-artifact={String(j.queueArtifact)}
+        >
           {j.id}
         </div>
       ))}
@@ -68,6 +72,7 @@ const job = (id: string, status = 'completed') => ({
   status,
   artifactUrl: '/uploads/a.mp4',
   fileId: 'file-1',
+  queueArtifact: false,
   error: null,
   createdAt: '2026-07-01T00:00:00.000Z',
 });
@@ -102,6 +107,16 @@ describe('MediaQueue', () => {
     expect(screen.getByText('1')).toBeTruthy();
     expect(screen.getByText('3')).toBeTruthy();
     expect(screen.getAllByTestId('queue-job').length).toBe(2);
+  });
+
+  it('keeps promotion metadata for the shared Post and Designer actions', () => {
+    queueState = {
+      ...queueState,
+      jobs: [{ ...job('job-queue'), queueArtifact: true }],
+    };
+    render(<MediaQueue />);
+
+    expect(screen.getByTestId('queue-job').getAttribute('data-queue-artifact')).toBe('true');
   });
 
   it('requests the status from the URL, not from local state', () => {

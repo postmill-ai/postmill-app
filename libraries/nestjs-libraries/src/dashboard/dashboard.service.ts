@@ -92,6 +92,8 @@ export interface DashboardMediaJobsResponse {
     artifactUrl: string | null;
     /** File row for a completed artifact, so the queue's composer handoff can attach it. */
     fileId: string | null;
+    /** Temporary queue copies must be promoted before a post or design references them. */
+    queueArtifact: boolean;
     /** Content-classified File type — may differ from `operation` (e.g. slideshow → image). */
     fileType: string | null;
     /** Design that owns a timeline job; null for dashboard/API/legacy jobs. */
@@ -340,7 +342,12 @@ export class DashboardService {
     const files = completedPaths.length
       ? ((await this._fileRepository
           .getFilesByPaths(orgId, completedPaths)
-          .catch(() => [])) as Array<{ path: string; id: string; type: string }>)
+          .catch(() => [])) as Array<{
+        path: string;
+        id: string;
+        type: string;
+        queueArtifactExpiresAt: Date | null;
+      }>)
       : [];
     const fileByPath = new Map(files.map((f) => [f.path, f]));
 
@@ -357,6 +364,7 @@ export class DashboardService {
           status: isFinished(j.status) ? 'completed' : j.status,
           artifactUrl: completed ? j.artifactUrl : null,
           fileId: file?.id ?? null,
+          queueArtifact: !!file?.queueArtifactExpiresAt,
           // Content-classified File type (image/audio/video/…). A video-operation
           // job can land an image artifact (e.g. a Reel.Farm slideshow completed
           // without a video export) — consumers must key previews off this, not
