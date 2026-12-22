@@ -23,12 +23,17 @@ export class AgentRun {
       throw new Error('An organization id is required: run:agent <org>');
     }
     // start() is async (up-front budget gate); await it before iterating.
-    const stream = await this._agentGraphService.start(org, {
-      research: 'Write a short post about scheduling social media content',
-      isPicture: false,
-      format: 'one_short',
-      tone: 'company',
-    });
+    const stream = await this._agentGraphService.start(
+      org,
+      {
+        research: 'Write a short post about scheduling social media content',
+        isPicture: false,
+        format: 'one_short',
+        tone: 'company',
+      },
+      undefined,
+      { storeArtifact: true }
+    );
     for await (const event of stream) {
       console.log(event);
     }

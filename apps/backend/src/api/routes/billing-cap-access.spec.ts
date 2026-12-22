@@ -260,7 +260,6 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       service as any,
-      {} as any,
       {} as any
     );
 
@@ -382,7 +381,6 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       service as any,
-      {} as any,
       {} as any
     );
 
@@ -446,7 +444,6 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       service as any,
-      {} as any,
       {} as any
     );
 
@@ -498,7 +495,6 @@ describe('billing plan caps keep management routes usable — KAN-2812', () => {
       {} as any,
       {} as any,
       service as any,
-      {} as any,
       {} as any
     );
 

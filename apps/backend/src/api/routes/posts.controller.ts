@@ -27,10 +27,8 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
-import {
-  AgentGraphService,
-  GeneratorPictureStorageOptions,
-} from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
+import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
+import { GeneratorPictureStorageService } from '@postmill-ai/nestjs-libraries/agent/generator-picture-storage.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { rethrowProviderError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-provider-error';
 import { Request, Response } from 'express';
@@ -58,8 +56,6 @@ import { PermissionsService } from '@postmill-ai/backend/services/auth/permissio
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
-import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 
 @ApiTags('Posts')
 @Controller('/posts')
@@ -72,44 +68,8 @@ export class PostsController {
     private _shortLinkService: ShortLinkService,
     private _postDeletionService: PostDeletionService,
     private _permissionsService: PermissionsService,
-    private _rolesService: RolesService,
-    private _aiMediaService: AiMediaService
+    private _generatorPictureStorage: GeneratorPictureStorageService
   ) {}
-
-  private async _generatorPictureStorageOptions(
-    org: Organization,
-    user: User
-  ): Promise<GeneratorPictureStorageOptions> {
-    try {
-      const effective = user.isSuperAdmin
-        ? null
-        : await this._rolesService.getEffectivePermissions(org.id, user.id);
-      const permissions = effective?.permissions ?? [];
-      if (
-        !user.isSuperAdmin &&
-        !permissions.includes('media:create') &&
-        !permissions.includes('media:manage')
-      ) {
-        return { storeArtifact: false, skipReason: 'media-permission' };
-      }
-
-      const ability = await this._permissionsService.check(
-        org.id,
-        org.createdAt,
-        'USER',
-        [[AuthorizationActions.Create, Sections.STORAGE]]
-      );
-      if (!ability.can(AuthorizationActions.Create, Sections.STORAGE)) {
-        return { storeArtifact: false, skipReason: 'storage-plan' };
-      }
-
-      return (await this._aiMediaService.hasHostedStorageHeadroom(org.id))
-        ? { storeArtifact: true }
-        : { storeArtifact: false, skipReason: 'storage-quota' };
-    } catch {
-      return { storeArtifact: false, skipReason: 'storage-unavailable' };
-    }
-  }
 
   // Moves into the scheduled queue consume the monthly post allowance, but the
   // status/date decorators run before the body or post state is available. The
@@ -461,7 +421,7 @@ export class PostsController {
     let stream: AsyncIterable<unknown>;
     try {
       const pictureStorage = body.isPicture
-        ? await this._generatorPictureStorageOptions(org, user)
+        ? await this._generatorPictureStorage.resolve(org, user.id)
         : undefined;
       stream = await this._agentGraphService.start(
         org.id,

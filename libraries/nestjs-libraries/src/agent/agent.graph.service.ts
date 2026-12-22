@@ -361,11 +361,11 @@ export class AgentGraphService {
     // Sequential (not an unbounded Promise.all) so N model-chosen items can't fan
     // out into N concurrent generations; failures are logged, not silently dropped.
     const items = (state.content || []).slice(0, MAX_GENERATED_ITEMS);
-    if (state.pictureStorage?.storeArtifact === false) {
+    if (state.pictureStorage?.storeArtifact !== true) {
       await this._notifyPicturesSkipped(
         state.orgId,
         state.userId,
-        state.pictureStorage.skipReason ?? 'storage-unavailable'
+        state.pictureStorage?.skipReason ?? 'storage-unavailable'
       );
       return {
         content: items.map((p) => ({
@@ -411,7 +411,10 @@ export class AgentGraphService {
     // Resolve the org's local adapter once (was N lookups + a createIfMissing race
     // inside the per-item map). Sequential upload, bounded by the item cap.
     const items = (state.content || []).slice(0, MAX_GENERATED_ITEMS);
-    if (state.pictureStorage?.storeArtifact === false) {
+    if (
+      state.pictureStorage?.storeArtifact === false ||
+      (state.isPicture && state.pictureStorage?.storeArtifact !== true)
+    ) {
       return { content: items };
     }
 

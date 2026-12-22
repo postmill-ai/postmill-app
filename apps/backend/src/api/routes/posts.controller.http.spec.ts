@@ -38,7 +38,6 @@ class TestPostsController extends PostsController {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
       {} as any
     );
   }

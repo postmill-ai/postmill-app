@@ -25,12 +25,8 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.servi
   },
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service', () => ({
-  RolesService: class MockRolesService {},
-}));
-
-vi.mock('@postmill-ai/nestjs-libraries/ai/governance/media.service', () => ({
-  AiMediaService: class MockAiMediaService {},
+vi.mock('@postmill-ai/nestjs-libraries/agent/generator-picture-storage.service', () => ({
+  GeneratorPictureStorageService: class MockGeneratorPictureStorageService {},
 }));
 
 import { PostsController } from './posts.controller';
@@ -63,21 +59,15 @@ describe('PostsController', () => {
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
   let permissionsService: { check: ReturnType<typeof vi.fn> };
-  let rolesService: { getEffectivePermissions: ReturnType<typeof vi.fn> };
-  let aiMediaService: { hasHostedStorageHeadroom: ReturnType<typeof vi.fn> };
+  let pictureStorageService: { resolve: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
     permissionsService = {
       check: vi.fn().mockResolvedValue({ can: () => true }),
     };
-    rolesService = {
-      getEffectivePermissions: vi.fn().mockResolvedValue({
-        permissions: ['posts:create', 'media:create'],
-      }),
-    };
-    aiMediaService = {
-      hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
+    pictureStorageService = {
+      resolve: vi.fn().mockResolvedValue({ storeArtifact: true }),
     };
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
@@ -104,8 +94,7 @@ describe('PostsController', () => {
       shortLinkService,
       postDeletionService,
       permissionsService as any,
-      rolesService as any,
-      aiMediaService as any,
+      pictureStorageService as any,
     );
   });
 
@@ -347,8 +336,7 @@ describe('PostsController', () => {
         shortLinkService,
         actualDeletionService,
         permissionsService as any,
-        rolesService as any,
-        aiMediaService as any
+        pictureStorageService as any
       );
 
       const capabilities = await actualController.getDeletionCapabilities(
@@ -481,8 +469,7 @@ describe('PostsController', () => {
         shortLinkService,
         postDeletionService,
         permissionsService as any,
-        rolesService as any,
-        aiMediaService as any
+        pictureStorageService as any
       );
       const writes: string[] = [];
       const req = { on: vi.fn() } as any;
@@ -508,6 +495,10 @@ describe('PostsController', () => {
     it('passes the requesting user id and storage eligibility to the graph', async () => {
       const { agentGraphService, writes, res } = await runGenerator();
 
+      expect(pictureStorageService.resolve).toHaveBeenCalledWith(
+        { id: 'org-1' },
+        'user-1'
+      );
       expect(agentGraphService.start).toHaveBeenCalledWith(
         'org-1',
         body,
@@ -519,8 +510,9 @@ describe('PostsController', () => {
     });
 
     it('still generates text without media:create but disables picture storage', async () => {
-      rolesService.getEffectivePermissions.mockResolvedValue({
-        permissions: ['posts:create'],
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'media-permission',
       });
 
       const { agentGraphService, writes, res } = await runGenerator();
@@ -531,14 +523,15 @@ describe('PostsController', () => {
         'user-1',
         { storeArtifact: false, skipReason: 'media-permission' }
       );
-      expect(permissionsService.check).not.toHaveBeenCalled();
-      expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
       expect(writes).toHaveLength(1);
       expect(res.end).toHaveBeenCalled();
     });
 
     it('disables picture storage when the STORAGE plan is unavailable', async () => {
-      permissionsService.check.mockResolvedValue({ can: () => false });
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'storage-plan',
+      });
 
       const { agentGraphService } = await runGenerator();
 
@@ -548,11 +541,13 @@ describe('PostsController', () => {
         'user-1',
         { storeArtifact: false, skipReason: 'storage-plan' }
       );
-      expect(aiMediaService.hasHostedStorageHeadroom).not.toHaveBeenCalled();
     });
 
     it('disables picture storage when hosted headroom is exhausted', async () => {
-      aiMediaService.hasHostedStorageHeadroom.mockResolvedValue(false);
+      pictureStorageService.resolve.mockResolvedValue({
+        storeArtifact: false,
+        skipReason: 'storage-quota',
+      });
 
       const { agentGraphService } = await runGenerator();
 

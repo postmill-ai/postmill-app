@@ -293,6 +293,7 @@ describe('AgentGraphService', () => {
       const state = {
         isPicture: true,
         orgId: 'org-1',
+        pictureStorage: { storeArtifact: true },
         content: [{ prompt: 'A scenic landscape at sunset' }],
       } as any;
 
@@ -303,6 +304,31 @@ describe('AgentGraphService', () => {
         { orgId: 'org-1', userId: undefined, storeArtifact: true },
       );
       expect(result.content[0].image).toBe('https://cdn.example.com/agent-image.png');
+    });
+
+    it('defaults to denying picture generation when storage options are missing', async () => {
+      const state = {
+        isPicture: true,
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ content: 'Post text', prompt: 'A scenic landscape' }],
+      } as any;
+
+      const generated = await service.generatePictures(state);
+      const uploaded = await service.uploadPictures({
+        ...state,
+        content: generated.content,
+      });
+
+      expect(aiMediaService.generateImageResult).not.toHaveBeenCalled();
+      expect(mockUploadAdapter.uploadSimple).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(uploaded.content[0].image).toBeUndefined();
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: { reason: 'storage-unavailable', operation: 'generator' },
+        })
+      );
     });
 
     it('skips paid generation and both library writes without media:create', async () => {
@@ -385,6 +411,7 @@ describe('AgentGraphService', () => {
         isPicture: true,
         orgId: 'org-1',
         userId: 'user-1',
+        pictureStorage: { storeArtifact: true },
         content: [{ prompt: 'A scenic landscape' }],
       } as any;
 
@@ -410,6 +437,7 @@ describe('AgentGraphService', () => {
         isPicture: true,
         orgId: 'org-1',
         userId: 'user-1',
+        pictureStorage: { storeArtifact: true },
         content: [{ prompt: 'A scenic landscape' }],
       } as any;
 
@@ -444,6 +472,7 @@ describe('AgentGraphService', () => {
       const state = {
         isPicture: true,
         orgId: 'org-cap',
+        pictureStorage: { storeArtifact: true },
         content: Array.from({ length: 15 }, (_, i) => ({ prompt: `p${i}` })),
       } as any;
 
@@ -470,6 +499,7 @@ describe('AgentGraphService', () => {
       const state = {
         isPicture: true,
         orgId: 'org-3',
+        pictureStorage: { storeArtifact: true },
         content: [{ prompt: 'will fail' }, { prompt: 'second' }],
       } as any;
 

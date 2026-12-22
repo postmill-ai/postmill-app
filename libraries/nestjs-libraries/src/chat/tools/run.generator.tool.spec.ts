@@ -15,6 +15,7 @@ describe('RunGeneratorTool', () => {
   let notificationService: {
     notifyGeneratedPicturesSaved: ReturnType<typeof vi.fn>;
   };
+  let pictureStorageService: { resolve: ReturnType<typeof vi.fn> };
   let tool: RunGeneratorTool;
 
   beforeEach(() => {
@@ -27,9 +28,13 @@ describe('RunGeneratorTool', () => {
     notificationService = {
       notifyGeneratedPicturesSaved: vi.fn().mockResolvedValue(undefined),
     };
+    pictureStorageService = {
+      resolve: vi.fn().mockResolvedValue({ storeArtifact: true }),
+    };
     tool = new RunGeneratorTool(
       agentGraphService as unknown as AgentGraphService,
       ragService as unknown as RagService,
+      pictureStorageService as any,
       notificationService as any
     );
   });
@@ -152,12 +157,21 @@ describe('RunGeneratorTool', () => {
       makeContext() as any
     );
 
-    expect(agentGraphService.start).toHaveBeenCalledWith('org-1', {
-      research: 'Write about cats',
-      isPicture: true,
-      format: 'one_short',
-      tone: 'personal',
-    });
+    expect(pictureStorageService.resolve).toHaveBeenCalledWith(
+      { id: 'org-1' },
+      'user-1'
+    );
+    expect(agentGraphService.start).toHaveBeenCalledWith(
+      'org-1',
+      {
+        research: 'Write about cats',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'personal',
+      },
+      undefined,
+      { storeArtifact: true }
+    );
     expect(res).toEqual({
       content: ['Post with picture'],
       pictureFileIds: ['file-pic'],
@@ -167,6 +181,92 @@ describe('RunGeneratorTool', () => {
       'org-1',
       'user-1',
       [{ id: 'file-pic' }]
+    );
+  });
+
+  it('blocks generation and library writes for a STORAGE-denied org', async () => {
+    pictureStorageService.resolve.mockResolvedValue({
+      storeArtifact: false,
+      skipReason: 'storage-plan',
+    });
+    const generateImageResult = vi.fn();
+    const saveFile = vi.fn().mockResolvedValue({
+      id: 'file-denied',
+      name: 'denied.png',
+      path: '/uploads/denied.png',
+    });
+    const adapter = {
+      uploadSimple: vi.fn().mockResolvedValue('https://storage.example.com/denied.png'),
+      readFile: vi.fn().mockResolvedValue(Buffer.from('denied')),
+      removeFile: vi.fn(),
+    };
+    const storageService = {
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn(),
+    };
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const graph = new AgentGraphService(
+      {} as any,
+      { saveFile } as any,
+      {} as any,
+      storageService as any,
+      { generateImageResult } as any,
+      {} as any,
+      {} as any,
+      { ...notificationService, notify } as any
+    );
+    vi.spyOn(graph, 'start').mockImplementation(
+      async (_orgId, _body, userId, pictureStorage) => {
+        const state = {
+          isPicture: true,
+          orgId: 'org-1',
+          userId,
+          pictureStorage,
+          content: [{ content: 'Text-only result', prompt: 'A picture' }],
+        } as any;
+        const generated = await graph.generatePictures(state);
+        const uploaded = await graph.uploadPictures({
+          ...state,
+          content: generated.content,
+        });
+        return (async function* () {
+          yield { data: { output: { content: uploaded.content } } };
+        })();
+      }
+    );
+    const localTool = new RunGeneratorTool(
+      graph,
+      ragService as unknown as RagService,
+      pictureStorageService as any,
+      notificationService as any
+    );
+    ragService.searchBrandMemory.mockResolvedValue([]);
+
+    const result = await localTool.run().execute(
+      {
+        research: 'Write without file storage',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'personal',
+      },
+      makeContext() as any
+    );
+
+    expect(graph.start).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ isPicture: true }),
+      'user-1',
+      { storeArtifact: false, skipReason: 'storage-plan' }
+    );
+    expect(generateImageResult).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(result).toEqual({ content: ['Text-only result'], pictureFileIds: [] });
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: { reason: 'storage-plan', operation: 'generator' },
+        targetUserIds: ['user-1'],
+      })
     );
   });
 
