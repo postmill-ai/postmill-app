@@ -5,6 +5,7 @@ import apertusModules from '@postmill-ai/provider-apertus';
 import appleModules from '@postmill-ai/provider-apple';
 import azureModules from '@postmill-ai/provider-azure';
 import backblazeb2Modules from '@postmill-ai/provider-backblaze-b2';
+import beatapiModules from '@postmill-ai/provider-beatapi';
 import bedrockModules from '@postmill-ai/provider-bedrock';
 import bitdeerModules from '@postmill-ai/provider-bitdeer';
 import bitlyModules from '@postmill-ai/provider-bitly';
@@ -173,6 +174,7 @@ export const providerModules: ProviderModule<any, any>[] = [
   ...appleModules,
   ...azureModules,
   ...backblazeb2Modules,
+  ...beatapiModules,
   ...bedrockModules,
   ...bitdeerModules,
   ...bitlyModules,

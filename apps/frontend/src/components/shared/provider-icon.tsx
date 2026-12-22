@@ -50,6 +50,7 @@ const ICONS: Record<string, Entry> = {
   fal: { viewBox: '0 0 24 24', color: '#FF6B35', node: (<path d="M5 3h6v6H5V3Zm8 0h6v6h-6V3ZM5 11h6v6H5v-6Zm8 0h6v6h-6v-6ZM5 19h6v2H5v-2Zm8 0h6v2h-6v-2Z" />) },
   elevenlabs: { viewBox: '0 0 24 24', color: '#4A154B', node: (<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Zm-2 7v6l5-3-5-3Z" />) },
   heygen: { viewBox: '0 0 24 24', color: '#6C47FF', node: (<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2ZM8 8h8v8H8V8Zm2 2v4h4v-4h-4Z" />) },
+  beatapi: { viewBox: '0 0 24 24', color: 'currentColor', node: (<path d="M2 12h5l3-9 4 18 3-9h5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />) },
   runway: { viewBox: '0 0 24 24', color: '#000000', node: (<path d="M12 2 2 7v10l10 5 10-5V7Zm0 3 6 3v5l-6 3-6-3V8Z" />) },
   suno: { viewBox: '0 0 24 24', color: '#000000', node: (<path d="M9 18V6l10-2v12h-2V6.56l-6 1.2V18a3 3 0 1 1-2-2.83V18Zm10 0a3 3 0 1 1-2-2.83V18Z" />) },
   'black-forest-labs': { viewBox: '0 0 24 24', color: '#1F2937', node: (<path d="M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z" />) },

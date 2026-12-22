@@ -7,13 +7,13 @@ single place you browse, organise, and reuse everything you've generated or uplo
 
 ## Nav structure
 
-The `/media` sidebar groups 46 tools into three sections, with a pinned **Render queue** link
+The `/media` sidebar groups 47 tools into three sections, with a pinned **Render queue** link
 (`/media/queue`) above them that lists renders in flight across every studio:
 
 | Section | Contents |
 |---|---|
 | **Platform** (header-less, at the top) | [Designer](./designer) (manual Konva canvas/timeline editor) and [AI Designer](./ai-designer) (chat-driven canvas assistant). |
-| **AI Media** | 38 generation studios, one per provider — text-to-image/video/audio models, AI avatar video, music, and more. |
+| **AI Media** | 39 generation studios, one per provider — text-to-image/video/audio models, AI avatar video, music, and more. |
 | **Content Pack** | 6 stock browsers — Stock Photos, Stock Videos, Vectors, Stickers, Stock Audio, Icons. |
 
 Only provider studios whose provider is configured **and** enabled appear in the sidebar and on
@@ -91,7 +91,7 @@ of riding the generic Studio Kit form:
 [Together AI](./togetherai) · [Runway](./runway) · [Suno](./suno) · [Wan](./wan) ·
 [SiliconFlow](./siliconflow) · [Groq](./groq) · [OpenRouter](./openrouter) ·
 [Fireworks AI](./fireworks) · [DeepInfra](./deepinfra) · [xAI Grok](./xai) · [Vercel AI](./gateway) ·
-[Amazon Bedrock](./bedrock) · [Azure OpenAI](./azure) · [Google AI Studio](./google-ai) ·
+[Amazon Bedrock](./bedrock) · [Azure OpenAI](./azure) · [BeatAPI](./beatapi) · [Google AI Studio](./google-ai) ·
 [Google Vertex](./vertex) · [Black Forest Labs](./black-forest-labs) · [Stability AI](./stability-ai) ·
 [Recraft](./recraft) · [Ideogram](./ideogram) · [Leonardo.ai](./leonardo) · [OpenAI](./openai) ·
 [ElevenLabs](./elevenlabs) · [D-ID](./did) · [Hedra](./hedra) · [Tavus](./tavus)

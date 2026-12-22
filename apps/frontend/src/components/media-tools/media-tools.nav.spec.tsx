@@ -16,6 +16,7 @@ import {
 // they'd get identical chips). The duplication is safe only because this spec fails the
 // moment the two disagree — a test can afford the heavy import.
 import { azureDescriptor } from './azure/descriptor';
+import { beatapiDescriptor } from './beatapi/descriptor';
 import { bedrockDescriptor } from './bedrock/descriptor';
 import { blackForestLabsDescriptor } from './black-forest-labs/descriptor';
 import { deepgramDescriptor } from './deepgram/descriptor';
@@ -60,6 +61,7 @@ import { REPLICATE_LANDING } from './replicate/landing';
 /** Route slug -> the landing object that owns the canonical badge list. */
 const LANDINGS: Record<string, { badges?: string[] } | undefined> = {
   azure: azureDescriptor.landing,
+  beatapi: beatapiDescriptor.landing,
   bedrock: bedrockDescriptor.landing,
   'black-forest-labs': blackForestLabsDescriptor.landing,
   deepgram: deepgramDescriptor.landing,
@@ -105,13 +107,13 @@ const providers = MEDIA_TABS.filter((t) => t.section === 'Providers');
 describe('MEDIA_TABS composition', () => {
   // These counts are the ones AGENTS.md states; if a tool is added or removed,
   // that doc has to move in the same change.
-  it('holds all 46 media tools', () => {
-    expect(MEDIA_TABS).toHaveLength(46);
+  it('holds all 47 media tools', () => {
+    expect(MEDIA_TABS).toHaveLength(47);
   });
 
   it.each([
     ['Platform', 2],
-    ['Providers', 38],
+    ['Providers', 39],
     ['Content Pack', 6],
   ])('has %i %s tools', (section, count) => {
     expect(MEDIA_TABS.filter((t) => t.section === section)).toHaveLength(count as number);

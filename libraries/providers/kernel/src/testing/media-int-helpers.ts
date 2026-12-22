@@ -53,5 +53,5 @@ export const res = (body: any, ok = true, status = 200) => ({
     typeof body === 'string'
       ? new TextEncoder().encode(body).buffer
       : new TextEncoder().encode(JSON.stringify(body)).buffer,
-  headers: { get: () => null },
+  headers: { get: (): null => null },
 });

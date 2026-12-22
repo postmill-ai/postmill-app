@@ -46,6 +46,76 @@ export const STUDIO_DESCRIPTOR_REGISTRY: Record<string, StudioDescriptorSchema> 
       }
     ]
   },
+  "beatapi": {
+    "provider": "beatapi",
+    "tabs": [
+      {
+        "key": "text-to-image",
+        "operation": "image",
+        "model": "muse-image-2",
+        "fields": [
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "aspect_ratio",
+            "type": "select"
+          }
+        ]
+      },
+      {
+        "key": "text-to-video",
+        "operation": "video",
+        "model": "muse-video-2",
+        "fields": [
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "duration",
+            "type": "number"
+          },
+          {
+            "name": "aspect_ratio",
+            "type": "select"
+          },
+          {
+            "name": "generate_audio",
+            "type": "toggle"
+          }
+        ]
+      },
+      {
+        "key": "image-to-video",
+        "operation": "video",
+        "model": "muse-video-2",
+        "fields": [
+          {
+            "name": "reference_image",
+            "type": "media"
+          },
+          {
+            "name": "prompt",
+            "type": "prompt"
+          },
+          {
+            "name": "duration",
+            "type": "number"
+          },
+          {
+            "name": "aspect_ratio",
+            "type": "select"
+          },
+          {
+            "name": "generate_audio",
+            "type": "toggle"
+          }
+        ]
+      }
+    ]
+  },
   "bedrock": {
     "provider": "bedrock",
     "tabs": [

@@ -70,6 +70,7 @@ export default defineConfig({
               items: [
                 { text: 'Amazon Bedrock', link: '/user-guide/media/bedrock' },
                 { text: 'Azure OpenAI', link: '/user-guide/media/azure' },
+                { text: 'BeatAPI', link: '/user-guide/media/beatapi' },
                 { text: 'Black Forest Labs', link: '/user-guide/media/black-forest-labs' },
                 { text: 'D-ID', link: '/user-guide/media/did' },
                 { text: 'Deepgram', link: '/user-guide/media/deepgram' },

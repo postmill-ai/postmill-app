@@ -1,6 +1,7 @@
 import type { GeneratedMediaMetadata, StudioDescriptor, StudioLanding, StudioTab } from './types';
 import { studioNs } from './i18n-keys';
 import { azureDescriptor } from '../azure/descriptor';
+import { beatapiDescriptor } from '../beatapi/descriptor';
 import { bedrockDescriptor } from '../bedrock/descriptor';
 import { blackForestLabsDescriptor } from '../black-forest-labs/descriptor';
 import { deepgramDescriptor } from '../deepgram/descriptor';
@@ -41,6 +42,7 @@ import { xaiDescriptor } from '../xai/descriptor';
 // branded standalone Pika descriptor is deliberately not merged a second time.
 const ALL_DESCRIPTORS: StudioDescriptor[] = [
   azureDescriptor,
+  beatapiDescriptor,
   bedrockDescriptor,
   blackForestLabsDescriptor,
   deepgramDescriptor,
@@ -147,7 +149,7 @@ export const BESPOKE_COMPACT_PROVIDERS: readonly string[] = ['replicate', 'heyge
 // when the tab is actually an avatar tool. Reel.Farm's video tab is a slideshow
 // generator whose prompt semantics ("describe your slideshow") clash with the
 // dialog's script textarea, so it is excluded even though it embeds technically.
-const AVATAR_COMPACT_EXCLUDE: readonly string[] = ['reelfarm'];
+const AVATAR_COMPACT_EXCLUDE: readonly string[] = ['beatapi', 'reelfarm'];
 
 /**
  * Does this provider have an embeddable studio for the given operation?

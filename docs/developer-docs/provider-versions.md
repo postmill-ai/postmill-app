@@ -94,12 +94,13 @@ The table below shows each provider's registered domains. A provider that appear
 | ses | `ses` |
 | smtp | `smtp` |
 
-## Media (`media`) — 37 providers
+## Media (`media`) — 38 providers
 
 | Provider | ID | Domains | Kind / Notes |
 |---|---|---|---|
 | Amazon Bedrock | `bedrock` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
 | Azure OpenAI | `azure` | ai, media | hub; low-reasoning, high-reasoning, workflow, vision; image-focal-point, image-slide, text-to-image |
+| BeatAPI | `beatapi` | media | direct; image-to-video, text-to-image, text-to-video |
 | Black Forest Labs | `black-forest-labs` | media | direct; image-slide, text-to-image |
 | D-ID | `did` | media | action; image-to-video, text-to-video, video-avatar |
 | Deepgram | `deepgram` | media | action; video-caption |
