@@ -795,7 +795,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   fails, Apply falls back to the old flattened cutout rather than discarding the provider result.
   Cancel, stale results, mask-path Apply, dialog close, backdrop dismissal, and modal-host teardown
   discard the unreferenced cutout exactly once; cleanup is deferred while Apply or a brand-sticker
-  save is in flight, with dismissal re-checked on settlement, and successful operations retain it. Queue handoffs first promote temporary artifacts
+  save is in flight, with dismissal re-checked on settlement. Only Apply retains the original cutout;
+  a brand-sticker save retains its separate sticker File and Brand Kit entry, while Cancel, close, or
+  dismissal still discards the cutout. Queue handoffs first promote temporary artifacts
   through `POST /files/:id/promote-queue-artifact`, which clears expiry after RBAC and quota checks.
   A later aspect-changing resize remaps the box-space mask through the old and new media geometry and
   uploads it in the same history commit; no provider call is made. It first samples the old box rect
