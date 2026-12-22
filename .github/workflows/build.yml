@@ -2,9 +2,20 @@
 name: Build
 
 on:
+  # Branch pushes are covered by their pull_request run; push runs only for the
+  # branches PRs land on, so one commit is not tested twice.
   push:
+    branches:
+      - main
+      - 'release/**'
   merge_group:
   pull_request:
+
+# A newer commit on a PR cancels that PR's in-flight run. Push and merge-queue runs
+# get a unique group (run_id), so they never cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

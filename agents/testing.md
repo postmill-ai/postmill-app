@@ -390,8 +390,13 @@ explicit authorization and no automatic retries.
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
-  runs plain eslint and `pnpm run typecheck:providers`, job `test` runs `pnpm run test`,
-  `test:coverage`, `test:int`, and the migration gates). `.github/workflows/eslint.yml`
+  runs plain eslint and `pnpm run typecheck:providers`; the `unit` matrix runs each Vitest
+  root once on its own runner, the six covered roots with `--coverage` only and sdk +
+  extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
+  `test` is the required check and passes only when `unit` and `db` both succeed). Test, Build
+  and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only;
+  a newer commit on a PR cancels its in-flight runs. A new Vitest root needs a `unit` matrix
+  entry in `test.yml` as well as the root `test` script. `.github/workflows/eslint.yml`
   (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
   code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
   before upload.
