@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   changedPackageVersions,
@@ -282,4 +286,51 @@ test('manual and tag runs compare against the default branch', async () => {
   assert.match(action, /elif \[ -n "\$DEFAULT_BRANCH" \]; then\n\s+BASE_REF="origin\/\$DEFAULT_BRANCH"/);
   assert.match(action, /git cat-file -e "\$EVENT_BEFORE\^\{commit\}"/);
   assert.match(action, /GITHUB_REF" = "refs\/heads\/\$DEFAULT_BRANCH"/);
+});
+
+test('action checks both the root and e2e lockfiles', async () => {
+  const action = await readFile(new URL('../.github/actions/check-lockfile-policy/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /node tools\/check-lockfile-policy\.mjs --base "\$BASE_REF"\n/);
+  assert.match(action, /--lockfile e2e\/pnpm-lock\.yaml --workspace e2e\/pnpm-workspace\.yaml/);
+});
+
+test('CLI rejects a changed non-registry entry in a non-root lockfile', async () => {
+  const repository = await mkdtemp(join(tmpdir(), 'lockfile-policy-e2e-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore' });
+    await mkdir(join(repository, 'e2e'));
+    const lockfile = 'packages:\n  existing@1.0.0:\n    resolution: {integrity: sha512-existing}\n';
+    await writeFile(join(repository, 'e2e/pnpm-lock.yaml'), lockfile);
+    await writeFile(
+      join(repository, 'e2e/pnpm-workspace.yaml'),
+      'minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n',
+    );
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Lockfile Policy Test');
+    git('config', 'user.email', 'lockfile-policy@example.invalid');
+    git('add', 'e2e/pnpm-lock.yaml', 'e2e/pnpm-workspace.yaml');
+    git('commit', '-m', 'base');
+    await writeFile(
+      join(repository, 'e2e/pnpm-lock.yaml'),
+      `${lockfile}  evil@git+https://evil.example/e.git#abc:\n    resolution: {commit: abc, repo: git+https://evil.example/e.git, type: git}\n`,
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./check-lockfile-policy.mjs', import.meta.url)),
+        '--base',
+        'main',
+        '--lockfile',
+        'e2e/pnpm-lock.yaml',
+        '--workspace',
+        'e2e/pnpm-workspace.yaml',
+      ],
+      { cwd: repository, encoding: 'utf8' },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /evil@git\+https:\/\/evil\.example\/e\.git#abc.*non-semver, non-registry resolution/);
+  } finally {
+    await rm(repository, { recursive: true, force: true });
+  }
 });

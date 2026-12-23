@@ -298,17 +298,27 @@ function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
 }
 
-async function main() {
-  const baseArgument = process.argv.indexOf('--base');
-  if (baseArgument === -1 || !process.argv[baseArgument + 1]) {
-    throw new Error('Usage: node tools/check-lockfile-policy.mjs --base <base-ref>');
+function argumentValue(name, fallback) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return fallback;
+  if (!process.argv[index + 1]) {
+    throw new Error(`${name} requires a value`);
   }
-  const baseRef = process.argv[baseArgument + 1];
+  return process.argv[index + 1];
+}
+
+async function main() {
+  const baseRef = argumentValue('--base');
+  if (!baseRef) {
+    throw new Error('Usage: node tools/check-lockfile-policy.mjs --base <base-ref> [--lockfile <path> --workspace <path>]');
+  }
+  const lockfilePath = argumentValue('--lockfile', 'pnpm-lock.yaml');
+  const workspacePath = argumentValue('--workspace', 'pnpm-workspace.yaml');
   const mergeBase = git(['merge-base', baseRef, 'HEAD']);
   const [baseLockfileText, currentLockfileText, workspaceText] = await Promise.all([
-    Promise.resolve(git(['show', `${mergeBase}:pnpm-lock.yaml`])),
-    readFile('pnpm-lock.yaml', 'utf8'),
-    readFile('pnpm-workspace.yaml', 'utf8'),
+    Promise.resolve(git(['show', `${mergeBase}:${lockfilePath}`])),
+    readFile(lockfilePath, 'utf8'),
+    readFile(workspacePath, 'utf8'),
   ]);
   const result = await evaluateLockfilePolicy({
     baseLockfileText,
@@ -322,7 +332,7 @@ async function main() {
     }
     throw new Error(`${result.failures.length} changed lockfile ${result.failures.length === 1 ? 'entry fails' : 'entries fail'} the release policy`);
   }
-  console.log(`Lockfile release policy passed for ${result.changed.length} new or changed package ${result.changed.length === 1 ? 'entry' : 'entries'}.`);
+  console.log(`Lockfile release policy passed for ${lockfilePath}: ${result.changed.length} new or changed package ${result.changed.length === 1 ? 'entry' : 'entries'}.`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

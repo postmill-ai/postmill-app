@@ -22,3 +22,4 @@ runs:
           BASE_REF='HEAD^'
         fi
         node tools/check-lockfile-policy.mjs --base "$BASE_REF"
+        node tools/check-lockfile-policy.mjs --base "$BASE_REF" --lockfile e2e/pnpm-lock.yaml --workspace e2e/pnpm-workspace.yaml
