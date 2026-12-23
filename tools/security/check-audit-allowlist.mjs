@@ -18,65 +18,250 @@ const NESTJS_LIBRARY_ROUTES = [
 ];
 const throughNestjsLibraries = (suffix) =>
   NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
+const withSuffixPackages = (prefixes, suffixPackages) =>
+  Object.fromEntries(prefixes.map((prefix) => [prefix, suffixPackages]));
 const COPILOTKIT_TEAMS_ROUTE =
   '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
-const DOMUTILS_ROUTE_PREFIXES = [
+const MASTRA_ZOD_SUFFIX_PACKAGES = [
+  '@ag-ui/a2ui-middleware',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/langgraph',
+  '@ag-ui/mcp-apps-middleware',
+  '@ag-ui/mcp-middleware',
+  '@ag-ui/proto',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/gateway',
+  '@ai-sdk/google',
+  '@ai-sdk/google-vertex',
+  '@ai-sdk/mcp',
+  '@ai-sdk/openai',
+  '@ai-sdk/openai-compatible',
+  '@ai-sdk/provider-utils',
+  '@ai-sdk/ui-utils',
+  '@copilotkit/channels-core',
+  '@copilotkit/channels-intelligence',
+  '@copilotkit/channels-slack',
+  '@copilotkit/channels-teams',
+  '@copilotkit/channels-ui',
+  '@copilotkit/core',
+  '@copilotkit/runtime',
+  '@copilotkit/shared',
+  '@langchain/community',
+  '@mastra/client-js',
+  '@mastra/core',
+  '@mastra/schema-compat',
+  '@microsoft/agents-activity',
+  '@microsoft/agents-hosting',
+  '@microsoft/agents-telemetry',
+  '@modelcontextprotocol/sdk',
+  'ai',
+  'chromium-bidi',
+  'puppeteer',
+  'puppeteer-core',
+  'zod',
+  'zod-from-json-schema',
+  'zod-to-json-schema',
+];
+const ATPROTO_ZOD_SUFFIX_PACKAGES = [
+  '@atproto/common-web',
+  '@atproto/lexicon',
+  '@atproto/xrpc',
+  'zod',
+];
+const PUPPETEER_ZOD_SUFFIX_PACKAGES = [
+  'chromium-bidi',
+  'puppeteer-core',
+  'zod',
+];
+const BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES = [
+  '@ag-ui/a2ui-middleware',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/langgraph',
+  '@ag-ui/mcp-apps-middleware',
+  '@ag-ui/mcp-middleware',
+  '@ag-ui/proto',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/gateway',
+  '@ai-sdk/google',
+  '@ai-sdk/google-vertex',
+  '@ai-sdk/mcp',
+  '@ai-sdk/openai',
+  '@ai-sdk/openai-compatible',
+  '@ai-sdk/provider-utils',
+  '@copilotkit/channels-core',
+  '@copilotkit/channels-intelligence',
+  '@copilotkit/channels-slack',
+  '@copilotkit/channels-teams',
+  '@copilotkit/channels-ui',
+  '@copilotkit/core',
+  '@copilotkit/shared',
+  '@langchain/community',
+  '@microsoft/agents-activity',
+  '@microsoft/agents-hosting',
+  '@microsoft/agents-telemetry',
+  '@modelcontextprotocol/sdk',
+  'ai',
+  'chromium-bidi',
+  'puppeteer',
+  'puppeteer-core',
+  'zod',
+  'zod-to-json-schema',
+];
+const FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES = [
+  '@a2ui/web_core',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/proto',
+  '@copilotkit/a2ui-renderer',
+  '@copilotkit/core',
+  '@copilotkit/runtime-client-gql',
+  '@copilotkit/shared',
+  '@copilotkit/web-inspector',
+  'zod',
+  'zod-to-json-schema',
+];
+const COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES = [
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/proto',
+  'zod',
+  'zod-to-json-schema',
+];
+const NEYNAR_ZOD_SUFFIX_PACKAGES = [
+  '@farcaster/miniapp-core',
+  '@farcaster/miniapp-sdk',
+  '@farcaster/quick-auth',
+  'abitype',
+  'ox',
+  'zod',
+];
+const DOMUTILS_SUFFIX_PACKAGES = [
+  '@langchain/classic',
+  'cheerio',
+  'cheerio-select',
+  'css-select',
+  'domutils',
+  'html-to-text',
+  'htmlparser2',
+];
+const LANGCHAIN_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries(
     '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
   ),
   ...throughNestjsLibraries('@langchain/community'),
+  'postmill-backend>@copilotkit/runtime>@langchain/community',
+];
+const RAG_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries('@reaatech/hybrid-rag-ingestion'),
   ...throughNestjsLibraries(
     '@reaatech/hybrid-rag-retrieval>@reaatech/hybrid-rag-ingestion',
   ),
+];
+const EMAIL_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries('resend>@react-email/render>html-to-text'),
-  'postmill-backend>@copilotkit/runtime>@langchain/community',
   '@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
   'postmill-backend>@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
-  'postmill-extension>@crxjs/vite-plugin>node-html-parser',
-  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
 ];
+const DOMUTILS_ROUTE_SUFFIXES = {
+  ...withSuffixPackages(
+    LANGCHAIN_DOMUTILS_PREFIXES,
+    DOMUTILS_SUFFIX_PACKAGES,
+  ),
+  ...withSuffixPackages(RAG_DOMUTILS_PREFIXES, [
+    'cheerio',
+    'cheerio-select',
+    'css-select',
+    'domutils',
+    'htmlparser2',
+  ]),
+  ...withSuffixPackages(EMAIL_DOMUTILS_PREFIXES, [
+    'domutils',
+    'htmlparser2',
+  ]),
+  'postmill-extension>@crxjs/vite-plugin>node-html-parser': [
+    'css-select',
+    'domutils',
+  ],
+  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': [
+    'css-select',
+    'domutils',
+  ],
+};
 
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    routePrefixes: [
-      ...throughNestjsLibraries('@ag-ui/mastra'),
-      ...throughNestjsLibraries('@atproto/api'),
-      ...throughNestjsLibraries('@langchain/community>puppeteer'),
-      ...throughNestjsLibraries('puppeteer'),
-      'postmill-backend>@copilotkit/runtime',
-      'postmill-frontend>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
-      'postmill-frontend>@neynar/react',
-    ],
+    routeSuffixes: {
+      ...withSuffixPackages(
+        throughNestjsLibraries('@ag-ui/mastra'),
+        MASTRA_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
+        throughNestjsLibraries('@atproto/api'),
+        ATPROTO_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
+        [
+          ...throughNestjsLibraries('@langchain/community>puppeteer'),
+          ...throughNestjsLibraries('puppeteer'),
+        ],
+        PUPPETEER_ZOD_SUFFIX_PACKAGES,
+      ),
+      'postmill-backend>@copilotkit/runtime':
+        BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES,
+      ...withSuffixPackages(
+        [
+          'postmill-frontend>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
+        ],
+        FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
+        [
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
+        ],
+        COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES,
+      ),
+      'postmill-frontend>@neynar/react': NEYNAR_ZOD_SUFFIX_PACKAGES,
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    routePrefixes: [
-      ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
-      `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
-    ],
+    routeSuffixes: withSuffixPackages(
+      [
+        ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
+        `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
+      ],
+      ['@azure/msal-node'],
+    ),
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    routePrefixes: [
-      ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
-      'postmill-backend>@copilotkit/runtime',
-    ],
+    routeSuffixes: withSuffixPackages(
+      [
+        ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
+        'postmill-backend>@copilotkit/runtime',
+      ],
+      ['graphql-scalars', 'type-graphql'],
+    ),
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
+    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
+    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
   },
 ];
 
@@ -168,10 +353,20 @@ const failure = (advisory, paths) => ({
   paths,
 });
 
-const isReviewedRoute = (route, routePrefixes) =>
-  routePrefixes.some(
-    (prefix) => route === prefix || route.startsWith(`${prefix}>`),
-  );
+const isReviewedRoute = (route, reviewed) => {
+  // A nested prefix has its own more specific reviewed suffix family.
+  const prefix = [...reviewed.keys()]
+    .filter(
+      (candidate) => route === candidate || route.startsWith(`${candidate}>`),
+    )
+    .sort((left, right) => right.length - left.length)[0];
+  if (!prefix || route === prefix) return false;
+  const suffixPackages = reviewed.get(prefix);
+  return route
+    .slice(prefix.length + 1)
+    .split('>')
+    .every((part) => suffixPackages.has(part));
+};
 
 export const findUnreviewedAuditEntries = async (
   audit,
@@ -179,7 +374,15 @@ export const findUnreviewedAuditEntries = async (
   whyLoader = loadPnpmWhy,
 ) => {
   const reviewedPaths = new Map(
-    allowlist.map((entry) => [entry.url, entry.routePrefixes]),
+    allowlist.map((entry) => [
+      entry.url,
+      new Map(
+        Object.entries(entry.routeSuffixes).map(([prefix, packages]) => [
+          prefix,
+          new Set(packages),
+        ]),
+      ),
+    ]),
   );
   const whyCache = new Map();
   const results = [];
