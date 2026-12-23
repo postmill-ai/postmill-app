@@ -970,6 +970,7 @@
   "failed_loading_integrations": "連携の読み込みに失敗しました",
   "template_saved": "テンプレートを保存しました",
   "template_save_failed": "テンプレートの保存に失敗しました",
+  "template_unavailable_mixed_group": "利用できないチャンネルを含むグループにはこのテンプレートを適用できません",
   "template_deleted": "テンプレートを削除しました",
   "label_template_name": "テンプレート名",
   "save_as_template": "テンプレートとして保存",

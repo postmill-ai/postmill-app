@@ -970,6 +970,7 @@
   "failed_loading_integrations": "Integrationen konnten nicht geladen werden",
   "template_saved": "Vorlage erfolgreich gespeichert",
   "template_save_failed": "Vorlage konnte nicht gespeichert werden",
+  "template_unavailable_mixed_group": "Diese Vorlage kann nicht auf eine Gruppe mit einem nicht verfügbaren Kanal angewendet werden",
   "template_deleted": "Vorlage erfolgreich gelöscht",
   "label_template_name": "Vorlagenname",
   "save_as_template": "Als Vorlage speichern",

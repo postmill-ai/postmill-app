@@ -970,6 +970,7 @@
   "failed_loading_integrations": "Entegrasyonlar yüklenemedi",
   "template_saved": "Şablon başarıyla kaydedildi",
   "template_save_failed": "Şablon kaydedilemedi",
+  "template_unavailable_mixed_group": "Bu şablon, kullanılamayan bir kanal içeren gruba uygulanamaz",
   "template_deleted": "Şablon başarıyla silindi",
   "label_template_name": "Şablon Adı",
   "save_as_template": "Şablon Olarak Kaydet",

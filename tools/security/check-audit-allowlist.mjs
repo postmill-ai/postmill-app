@@ -7,48 +7,76 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+const NESTJS_LIBRARY_ROUTES = [
+  '@postmill-ai/nestjs-libraries',
+  '@postmill-ai/provider-generic>@postmill-ai/nestjs-libraries',
+  '@postmill-ai/provider-github>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/provider-generic>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/provider-github>@postmill-ai/nestjs-libraries',
+  'postmill-command>@postmill-ai/nestjs-libraries',
+];
+const throughNestjsLibraries = (suffix) =>
+  NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
+const COPILOTKIT_TEAMS_ROUTE =
+  '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
+const DOMUTILS_ROUTE_PREFIXES = [
+  ...throughNestjsLibraries(
+    '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
+  ),
+  ...throughNestjsLibraries('@langchain/community'),
+  ...throughNestjsLibraries('@reaatech/hybrid-rag-ingestion'),
+  ...throughNestjsLibraries(
+    '@reaatech/hybrid-rag-retrieval>@reaatech/hybrid-rag-ingestion',
+  ),
+  ...throughNestjsLibraries('resend>@react-email/render>html-to-text'),
+  'postmill-backend>@copilotkit/runtime>@langchain/community',
+  '@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
+  'postmill-backend>@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
+  'postmill-extension>@crxjs/vite-plugin>node-html-parser',
+  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
+];
+
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    paths: [
-      '@copilotkit/runtime',
-      '@copilotkit/react-core',
-      '@copilotkit/shared',
-      '@ag-ui/mastra',
-      '@atproto/api',
-      'puppeteer',
-      '@neynar/react',
+    routePrefixes: [
+      ...throughNestjsLibraries('@ag-ui/mastra'),
+      ...throughNestjsLibraries('@atproto/api'),
+      ...throughNestjsLibraries('@langchain/community>puppeteer'),
+      ...throughNestjsLibraries('puppeteer'),
+      'postmill-backend>@copilotkit/runtime',
+      'postmill-frontend>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
+      'postmill-frontend>@neynar/react',
     ],
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    paths: ['@microsoft/agents-hosting'],
+    routePrefixes: [
+      ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
+      `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
+    ],
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    paths: ['@copilotkit/runtime'],
+    routePrefixes: [
+      ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
+      'postmill-backend>@copilotkit/runtime',
+    ],
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
-    ],
+    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
-    ],
+    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
 ];
 
@@ -127,13 +155,18 @@ const failure = (advisory, paths) => ({
   paths,
 });
 
+const isReviewedRoute = (route, routePrefixes) =>
+  routePrefixes.some(
+    (prefix) => route === prefix || route.startsWith(`${prefix}>`),
+  );
+
 export const findUnreviewedAuditEntries = async (
   audit,
   allowlist = AUDIT_ALLOWLIST,
   whyLoader = loadPnpmWhy,
 ) => {
   const reviewedPaths = new Map(
-    allowlist.map((entry) => [entry.url, new Set(entry.paths)]),
+    allowlist.map((entry) => [entry.url, entry.routePrefixes]),
   );
   const whyCache = new Map();
   const results = [];
@@ -189,7 +222,7 @@ export const findUnreviewedAuditEntries = async (
       const unreviewed = routes.filter(
         (route) =>
           route.includes(UNRESOLVED_DEDUPED) ||
-          !route.split('>').some((part) => reviewed.has(part)),
+          !isReviewedRoute(route, reviewed),
       );
       if (unreviewed.length) results.push(failure(advisory, unreviewed));
     }
