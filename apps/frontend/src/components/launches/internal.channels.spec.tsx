@@ -66,6 +66,7 @@ describe('InternalChannels readiness', () => {
         omittedSavedPlugs={[
           {
             identifier: 'saved',
+            title: 'Saved automation',
             values: {
               'plug--saved--active': true,
               'plug--saved--delay': '3600000',
@@ -78,10 +79,13 @@ describe('InternalChannels readiness', () => {
     );
 
     const card = await screen.findByTestId('omitted-plug-saved');
-    expect(card.textContent).toContain('saved');
-    expect(card.textContent).toContain('delay');
-    expect(card.textContent).toContain('3600000');
-    expect(card.textContent).toContain('channel-1');
+    expect(card.textContent).toContain('Saved automation');
+    expect(card.textContent).toContain('Delay');
+    expect(card.textContent).toContain('1 hour');
+    expect(card.textContent).toContain('Accounts that will engage');
+    expect(card.textContent).toContain('1');
+    expect(card.textContent).not.toContain('3600000');
+    expect(card.textContent).not.toContain('channel-1');
     expect(card.querySelector('input, textarea, select')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from post' }));
     expect(onRemove).toHaveBeenCalledWith('saved');

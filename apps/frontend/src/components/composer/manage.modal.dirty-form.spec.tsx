@@ -1586,6 +1586,74 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(provider.getValues().settings).not.toHaveProperty('plug--saved--delay');
   });
 
+  it('keeps a saved plug removal dirty after an unrelated catalog omission', async () => {
+    h.internalPlugs = [{ identifier: 'other' }, { identifier: 'third' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'other' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('keeps a deliberately removed saved plug dirty when the catalog returns it', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--saved--delay']
+    ).toBe('0');
+  });
+
   it('restores the saved value when revalidation removes an edited saved plug', async () => {
     h.internalPlugs = [{ identifier: 'saved' }];
     useLaunchStore.getState().setSelectedIntegrations([

@@ -267,6 +267,8 @@ export const withProvider = function <T extends object>(params: {
     const [removedSavedPlugs, setRemovedSavedPlugs] = useState<Set<string>>(
       new Set()
     );
+    const removedSavedPlugIdentifiers = useRef(new Set<string>());
+    const knownPlugTitles = useRef(new Map<string, string>());
 
     const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
@@ -312,6 +314,7 @@ export const withProvider = function <T extends object>(params: {
         )
       )
     );
+    const originalSavedSettings = useRef(structuredClone(initialSettings.current));
     const earlyEditedSettings = useRef(new Set<string>());
     const editedBaselineValues = useRef<Record<string, any>>({});
     const capturedBaselineSettings = useRef<Record<string, any> | null>(null);
@@ -505,13 +508,16 @@ export const withProvider = function <T extends object>(params: {
       previousFormValues.current = structuredClone(form.getValues());
       baselineCaptured.current = false;
       clearPendingUserInteractions();
-      setRemovedSavedPlugs(new Set());
     }, [
       form,
       selectedIntegration.integration.identifier,
       selectedIntegration.settings,
       clearPendingUserInteractions,
     ]);
+    useEffect(() => {
+      removedSavedPlugIdentifiers.current.clear();
+      setRemovedSavedPlugs(new Set());
+    }, [selectedIntegration.integration.identifier]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -646,6 +652,16 @@ export const withProvider = function <T extends object>(params: {
         )
       );
       for (const key of earlyEditedSettings.current) {
+        const removedIdentifier = /^plug--(.+?)--/.exec(key)?.[1];
+        if (removedIdentifier && removedSavedPlugIdentifiers.current.has(removedIdentifier)) {
+          const savedValue = originalSavedSettings.current[key];
+          if (savedValue === undefined) {
+            delete settings[key];
+          } else {
+            settings[key] = structuredClone(savedValue);
+          }
+          continue;
+        }
         const captured = capturedBaselineSettings.current;
         const hasCaptured =
           !!captured && Object.prototype.hasOwnProperty.call(captured, key);
@@ -662,6 +678,12 @@ export const withProvider = function <T extends object>(params: {
           delete settings[key];
         } else {
           settings[key] = structuredClone(baselineValue);
+        }
+      }
+      for (const [key, value] of Object.entries(originalSavedSettings.current)) {
+        const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+        if (identifier && removedSavedPlugIdentifiers.current.has(identifier)) {
+          settings[key] = structuredClone(value);
         }
       }
       return structuredClone(
@@ -737,7 +759,12 @@ export const withProvider = function <T extends object>(params: {
           );
           const merged = { ...baseline, ...recoveredPlugs };
           for (const key of Object.keys(merged)) {
-            if (key.startsWith('plug--') && !hasOwn(liveSettings, key)) {
+            const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+            if (
+              key.startsWith('plug--') &&
+              !hasOwn(liveSettings, key) &&
+              !(identifier && removedSavedPlugIdentifiers.current.has(identifier))
+            ) {
               delete merged[key];
             }
           }
@@ -802,6 +829,7 @@ export const withProvider = function <T extends object>(params: {
     );
     const removeSavedPlug = useCallback(
       (identifier: string) => {
+        removedSavedPlugIdentifiers.current.add(identifier);
         setRemovedSavedPlugs((current) => new Set(current).add(identifier));
         for (const key of Object.keys(form.getValues())) {
           if (key.startsWith(`plug--${identifier}--`)) {
@@ -822,6 +850,11 @@ export const withProvider = function <T extends object>(params: {
         for (const plug of catalogPlugs) next.delete(plug.identifier);
         return next.size === current.size ? current : next;
       });
+    }, [catalogPlugs]);
+    useEffect(() => {
+      for (const plug of catalogPlugs) {
+        knownPlugTitles.current.set(plug.identifier, plug.title);
+      }
     }, [catalogPlugs]);
     const visibleInternalPlugs = catalogPlugs.filter(
       (plug: { identifier: string }) => !removedSavedPlugs.has(plug.identifier)
@@ -845,6 +878,7 @@ export const withProvider = function <T extends object>(params: {
       )
       .map((identifier) => ({
         identifier,
+        title: knownPlugTitles.current.get(identifier) ?? identifier,
         values: Object.fromEntries(
           Object.entries(savedSettings).filter(([key]) =>
             key.startsWith(`plug--${identifier}--`)

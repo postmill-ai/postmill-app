@@ -50,6 +50,7 @@ const delayOptions = [
 ];
 type OmittedSavedPlug = {
   identifier: string;
+  title?: string;
   values: Record<string, unknown>;
 };
 
@@ -75,17 +76,42 @@ type InternalChannelsProps = {
 const settingText = (value: unknown) =>
   typeof value === 'string' ? value : JSON.stringify(value);
 
+const settingLabel = (key: string, identifier: string) => {
+  const suffix = key.slice(`plug--${identifier}--`.length);
+  if (suffix === 'delay') return 'label_delay';
+  if (suffix === 'integrations') return 'accounts_that_will_engage';
+  return suffix.replaceAll('_', ' ');
+};
+
 const OmittedSavedPlugCard: FC<{
   plug: OmittedSavedPlug;
   onRemove?: (identifier: string) => void;
 }> = ({ plug, onRemove }) => {
   const t = useT();
+  const { allIntegrations } = useIntegration();
+  const settingValue = (key: string, value: unknown) => {
+    const suffix = key.slice(`plug--${plug.identifier}--`.length);
+    if (suffix === 'delay') {
+      return (
+        delayOptions.find((option) => String(option.value) === String(value))
+          ?.name ?? settingText(value)
+      );
+    }
+    if (suffix === 'integrations' && Array.isArray(value)) {
+      const names = value.map((entry) => {
+        const id = typeof entry === 'string' ? entry : entry?.id;
+        return allIntegrations.find((integration) => integration.id === id)?.name;
+      });
+      return names.every((name) => !!name) ? names.join(', ') : String(value.length);
+    }
+    return settingText(value);
+  };
   return (
     <div
       data-testid={`omitted-plug-${plug.identifier}`}
       className="flex flex-col gap-[10px] border-newTableBorder border p-[15px] rounded-lg"
     >
-      <div className="font-[500]">{plug.identifier}</div>
+      <div className="font-[500]">{plug.title ?? plug.identifier}</div>
       <div className="text-[12px] text-newTableText">
         {t(
           'saved_plug_unavailable',
@@ -93,12 +119,15 @@ const OmittedSavedPlugCard: FC<{
         )}
       </div>
       <dl className="text-[12px]">
-        {Object.entries(plug.values).map(([key, value]) => (
-          <div key={key} className="flex gap-[8px]">
-            <dt>{key.slice(`plug--${plug.identifier}--`.length)}</dt>
-            <dd className="break-all">{settingText(value)}</dd>
-          </div>
-        ))}
+        {Object.entries(plug.values).map(([key, value]) => {
+          const label = settingLabel(key, plug.identifier);
+          return (
+            <div key={key} className="flex gap-[8px]">
+              <dt>{t(label, label === 'label_delay' ? 'Delay' : label === 'accounts_that_will_engage' ? 'Accounts that will engage:' : label)}</dt>
+              <dd className="break-all">{settingValue(key, value)}</dd>
+            </div>
+          );
+        })}
       </dl>
       {onRemove && (
         <Button secondary onClick={() => onRemove(plug.identifier)}>
