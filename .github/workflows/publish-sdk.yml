@@ -116,7 +116,11 @@ jobs:
           node <<'NODE'
           const { execFileSync } = require('node:child_process');
           const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
-          const [major, minor, patch] = npmVersion.split('.').map(Number);
+          const match = npmVersion.match(/^(\d+)\.(\d+)\.(\d+)$/);
+          if (!match) {
+            throw new Error(`npm version "${npmVersion}" is not an exact numeric major.minor.patch release.`);
+          }
+          const [major, minor, patch] = match.slice(1).map(Number);
           if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
             throw new Error(`npm ${npmVersion} is too old; trusted publishing requires npm >= 11.5.1.`);
           }

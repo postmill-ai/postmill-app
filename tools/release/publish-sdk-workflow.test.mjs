@@ -130,6 +130,15 @@ test('enforces the npm trusted-publishing floor', (t) => {
   assert.match(rejected.stderr, /trusted publishing requires npm >= 11\.5\.1/);
 });
 
+test('rejects malformed npm version output', (t) => {
+  for (const npmCliVersion of ['11.5.0-rc.1', 'warning: npm unavailable']) {
+    const state = fixture(t, { npmCliVersion });
+    const result = run(npmVersionStep.run, state.env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /not an exact numeric major\.minor\.patch release/);
+  }
+});
+
 test('keeps the release-notes install command unchanged', () => {
   assert.match(
     releaseStep.run,
