@@ -1157,7 +1157,9 @@ describe('withProvider selection lifecycle', () => {
     });
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
-  it('removes an omitted saved plug without restoring it if the catalog returns it', async () => {
+  });
+
+  it('restores the normal plug UI if the catalog returns a removed saved plug', async () => {
     let catalog: any[] = [];
     const { ref, view } = renderSavedOmissionProvider(() => catalog);
     await screen.findByTestId('omitted-plug-saved');
@@ -1189,7 +1191,7 @@ describe('withProvider selection lifecycle', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
     expect(screen.queryByTestId('omitted-plug-saved')).toBeNull();
-    expect(screen.queryByTestId('plug-saved')).toBeNull();
+    expect(screen.queryByTestId('plug-saved')).not.toBeNull();
     expect(
       ref?.current.getValues().settings['plug--saved--delay']
     ).toBeUndefined();

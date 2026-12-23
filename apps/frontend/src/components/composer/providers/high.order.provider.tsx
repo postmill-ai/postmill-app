@@ -808,14 +808,21 @@ export const withProvider = function <T extends object>(params: {
             form.unregister(key);
           }
         }
-        recoveryRequested.current = true;
         bumpSettingsRevision();
       },
       [form, bumpSettingsRevision]
     );
-    const catalogPlugs = Array.isArray(data?.internalPlugs)
-      ? data.internalPlugs
-      : [];
+    const catalogPlugs = useMemo(
+      () => (Array.isArray(data?.internalPlugs) ? data.internalPlugs : []),
+      [data?.internalPlugs]
+    );
+    useEffect(() => {
+      setRemovedSavedPlugs((current) => {
+        const next = new Set(current);
+        for (const plug of catalogPlugs) next.delete(plug.identifier);
+        return next.size === current.size ? current : next;
+      });
+    }, [catalogPlugs]);
     const visibleInternalPlugs = catalogPlugs.filter(
       (plug: { identifier: string }) => !removedSavedPlugs.has(plug.identifier)
     );

@@ -235,7 +235,7 @@ vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', (
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    InternalChannels: ({ plugs, onReady }: any) => {
+    InternalChannels: ({ plugs, onReady, omittedSavedPlugs = [], onRemoveSavedPlug }: any) => {
       const form = useFormContext();
       const [loaded, setLoaded] = React.useState(false);
       React.useEffect(() => {
@@ -257,25 +257,38 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
         if (loaded && !h.holdReady) onReady?.();
       }, [loaded, onReady]);
       if (!loaded) return null;
-      return plugs.map((plug: any) => (
-        <React.Fragment key={plug.identifier}>
-          <select {...form.register(`plug--${plug.identifier}--delay`)}>
-            <option value="0">Immediately</option>
-            <option value="3600000">1 hour</option>
-          </select>
-          <button
-            type="button"
-            aria-label={`Toggle ${plug.identifier}`}
-            onClick={() =>
-              form.setValue(`plug--${plug.identifier}--active`, true, {
-                shouldDirty: true,
-              })
-            }
-          >
-            Toggle
-          </button>
-        </React.Fragment>
-      ));
+      return (
+        <>
+          {plugs.map((plug: any) => (
+            <React.Fragment key={plug.identifier}>
+              <select {...form.register(`plug--${plug.identifier}--delay`)}>
+                <option value="0">Immediately</option>
+                <option value="3600000">1 hour</option>
+              </select>
+              <button
+                type="button"
+                aria-label={`Toggle ${plug.identifier}`}
+                onClick={() =>
+                  form.setValue(`plug--${plug.identifier}--active`, true, {
+                    shouldDirty: true,
+                  })
+                }
+              >
+                Toggle
+              </button>
+            </React.Fragment>
+          ))}
+          {omittedSavedPlugs.map((plug: any) => (
+            <button
+              key={plug.identifier}
+              type="button"
+              onClick={() => onRemoveSavedPlug(plug.identifier)}
+            >
+              Remove from post
+            </button>
+          ))}
+        </>
+      );
     },
   };
 });
@@ -1539,6 +1552,38 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
       true
     );
+  });
+
+  it('keeps a saved plug removal dirty and omits it from submitted settings', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings).not.toHaveProperty('plug--saved--delay');
   });
 
   it('restores the saved value when revalidation removes an edited saved plug', async () => {
