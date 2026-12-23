@@ -241,6 +241,50 @@ const NestedInteractionProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const ParentPathSettings = () => {
+  const { register, setValue } = useFormContext();
+  const field = register('subreddit');
+  return (
+    <input
+      aria-label="Parent path setting"
+      name={field.name}
+      ref={field.ref}
+      onChange={(event) =>
+        setValue('subreddit.0.value', event.target.value, {
+          shouldDirty: true,
+        })
+      }
+    />
+  );
+};
+
+const ParentPathProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: ParentPathSettings,
+  maximumCharacters: 100,
+});
+
+const PlugRevertSettings = () => {
+  const { register } = useFormContext();
+  return (
+    <select
+      aria-label="Plug delay"
+      {...register('plug--example--delay')}
+    >
+      <option value="0">Immediately</option>
+      <option value="3600000">1 hour</option>
+    </select>
+  );
+};
+
+const PlugRevertProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: PlugRevertSettings,
+  maximumCharacters: 100,
+});
+
 const SyntheticSettings = () => {
   const { register } = useFormContext();
   const field = register('tags');
@@ -465,6 +509,44 @@ describe('withProvider selection lifecycle', () => {
     expect(ref?.current.getBaselineSettings().poll).toEqual({ options: ['A'] });
   });
 
+  it('expires a click that writes nothing before a later programmatic update', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    await screen.findByTestId('user-poll-write');
+    fireEvent.click(document.querySelector('section[data-id="poll-channel"]')!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
+  });
+
   it('clears pending edit keys when recovery settles without a fold', async () => {
     const pollChannel = {
       ...channel,
@@ -581,6 +663,72 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
+  });
+
+  it('tracks a registered parent widget that writes a child path', async () => {
+    const parentChannel = {
+      ...channel,
+      id: 'parent-path-channel',
+      identifier: 'parent-path-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([parentChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(parentChannel, {
+      subreddit: [{ value: 'Saved value' }],
+    });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ParentPathProvider id={parentChannel.id} ref={ref} />);
+
+    fireEvent.change(await screen.findByLabelText('Parent path setting'), {
+      target: { value: 'Edited value' },
+    });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit[0].value).toBe(
+      'Saved value'
+    );
+  });
+
+  it('reads the pre-edit value of a child-registered plug field on revert', async () => {
+    const plugChannel = {
+      ...channel,
+      id: 'plug-revert-channel',
+      identifier: 'plug-revert-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([plugChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(plugChannel, {});
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<PlugRevertProvider id={plugChannel.id} ref={ref} />);
+
+    const delay = await screen.findByLabelText('Plug delay');
+    fireEvent.change(delay, { target: { value: '3600000' } });
+    fireEvent.change(delay, { target: { value: '0' } });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings()['plug--example--delay']).toBe('0');
   });
 
   it('tracks the Reddit title input before readiness', async () => {

@@ -289,11 +289,22 @@ export const withProvider = function <T extends object>(params: {
     const baselineCaptured = useRef(false);
     const userInteractionPending = useRef(false);
     const userInteractionName = useRef<string | null>(null);
-    const markUserInteraction = useCallback((event: React.SyntheticEvent) => {
-      userInteractionPending.current = true;
-      userInteractionName.current =
-        (event.target as HTMLInputElement | null)?.name || null;
-    }, []);
+    const userInteractionVersion = useRef(0);
+    const markUserInteraction = useCallback(
+      (event: React.SyntheticEvent) => {
+        const version = ++userInteractionVersion.current;
+        previousFormValues.current = structuredClone(form.getValues());
+        userInteractionPending.current = true;
+        userInteractionName.current =
+          (event.target as HTMLInputElement | null)?.name || null;
+        queueMicrotask(() => {
+          if (userInteractionVersion.current !== version) return;
+          userInteractionPending.current = false;
+          userInteractionName.current = null;
+        });
+      },
+      [form]
+    );
 
     useEffect(() => {
       initialSettings.current = structuredClone(
@@ -369,7 +380,7 @@ export const withProvider = function <T extends object>(params: {
         const matchesInteraction =
           !interactionName ||
           !registeredInteraction ||
-          interactionName === name;
+          interactionName.split('.')[0] === name?.split('.')[0];
         if (
           name &&
           matchesInteraction &&
@@ -378,13 +389,14 @@ export const withProvider = function <T extends object>(params: {
         ) {
           const key = name.split('.')[0];
           if (!earlyEditedSettings.current.has(key)) {
+            const previousValues = previousFormValues.current;
             editedBaselineValues.current[key] = structuredClone(
-              previousFormValues.current[key]
+              Object.prototype.hasOwnProperty.call(previousValues, key)
+                ? previousValues[key]
+                : get(form.control._defaultValues, key)
             );
           }
           earlyEditedSettings.current.add(key);
-          userInteractionPending.current = false;
-          userInteractionName.current = null;
         }
         previousFormValues.current = structuredClone(values);
         bumpSettingsRevision();
