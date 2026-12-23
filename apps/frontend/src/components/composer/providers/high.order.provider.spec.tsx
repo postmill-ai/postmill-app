@@ -22,7 +22,6 @@ import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
 import LemmyProvider from './lemmy/lemmy.provider';
 import WarpcastProvider from './warpcast/warpcast.provider';
-import { Canonical } from '@postmill-ai/react/form/canonical';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -390,11 +389,21 @@ const DeferredProvider = withProvider({
 });
 
 const ModalGatedSettings = () => {
-  const { control } = useFormContext();
+  const { control, register, setValue } = useFormContext();
   const markUserEdit = useMarkUserEdit();
-  const { remove } = useFieldArray({ control, name: 'subreddit' });
+  const { fields, remove } = useFieldArray({ control, name: 'subreddit' });
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('canonical', 'auto-init', { shouldDirty: true })
+  );
   return (
     <>
+      {fields.map((field, index) => (
+        <input
+          key={field.id}
+          aria-label={`Subreddit ${index}`}
+          {...register(`subreddit.${index}.name`)}
+        />
+      ))}
       <button
         data-testid="delayed-delete"
         onClick={async () => {
@@ -868,12 +877,14 @@ describe('withProvider selection lifecycle', () => {
       () => expect(ref?.current.getValues().settings.subreddit).toEqual([]),
       { timeout: 3000 }
     );
+    act(() => mocks.secondaryProgrammaticWrite());
     fireEvent.click(await screen.findByTestId('internal-channels-ready'));
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().subreddit).toEqual([
       { name: 'initial' },
     ]);
+    expect(ref?.current.getBaselineSettings().canonical).toBe('auto-init');
   });
 
   it('tracks a delayed Canonical pick after the interaction window before readiness', async () => {
