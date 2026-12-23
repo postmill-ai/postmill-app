@@ -367,6 +367,14 @@ const composer = (date?: dayjs.Dayjs) => (
   </ExistingDataContextProvider>
 );
 
+const expectSettled = async (assertion: () => void) => {
+  await waitFor(assertion);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  assertion();
+};
+
 describe('ManageModal provider-form dirty baseline', () => {
   beforeEach(() => {
     h.shortlink = 'NO';
@@ -1432,12 +1440,14 @@ describe('ManageModal provider-form dirty baseline', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(
-      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
-        .settings['plug--edit-remove--delay']
-    ).toBeUndefined();
+    await expectSettled(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings['plug--edit-remove--delay']
+      ).toBeUndefined()
+    );
     const event = new Event('beforeunload', { cancelable: true });
-    expect(window.dispatchEvent(event)).toBe(true);
+    await expectSettled(() => expect(window.dispatchEvent(event)).toBe(true));
   });
 
   it('preserves an edit to a remaining plug when another plug is removed', async () => {
@@ -1468,7 +1478,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
     const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
     expect(provider.getValues().settings['plug--stay--delay']).toBe('3600000');
-    await waitFor(() =>
+    await expectSettled(() =>
       expect(
         window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
       ).toBe(false)
@@ -1573,13 +1583,13 @@ describe('ManageModal provider-form dirty baseline', () => {
 
     h.internalPlugs = [];
     view.rerender(composer());
-    await waitFor(() =>
+    await expectSettled(() =>
       expect(
         useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
           .settings['plug--saved--delay']
       ).toBe('3600000')
     );
-    await waitFor(() =>
+    await expectSettled(() =>
       expect(
         window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
       ).toBe(true)
