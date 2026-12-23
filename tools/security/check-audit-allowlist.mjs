@@ -7,80 +7,76 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+const NESTJS_LIBRARY_ROUTES = [
+  '@postmill-ai/nestjs-libraries',
+  '@postmill-ai/provider-generic>@postmill-ai/nestjs-libraries',
+  '@postmill-ai/provider-github>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/provider-generic>@postmill-ai/nestjs-libraries',
+  'postmill-backend>@postmill-ai/provider-github>@postmill-ai/nestjs-libraries',
+  'postmill-command>@postmill-ai/nestjs-libraries',
+];
+const throughNestjsLibraries = (suffix) =>
+  NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
+const COPILOTKIT_TEAMS_ROUTE =
+  '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
+const DOMUTILS_ROUTE_PREFIXES = [
+  ...throughNestjsLibraries(
+    '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
+  ),
+  ...throughNestjsLibraries('@langchain/community'),
+  ...throughNestjsLibraries('@reaatech/hybrid-rag-ingestion'),
+  ...throughNestjsLibraries(
+    '@reaatech/hybrid-rag-retrieval>@reaatech/hybrid-rag-ingestion',
+  ),
+  ...throughNestjsLibraries('resend>@react-email/render>html-to-text'),
+  'postmill-backend>@copilotkit/runtime>@langchain/community',
+  '@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
+  'postmill-backend>@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
+  'postmill-extension>@crxjs/vite-plugin>node-html-parser',
+  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
+];
+
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    entryPoints: {
-      '@copilotkit/runtime': ['postmill-backend', '@ag-ui/mastra'],
-      '@copilotkit/react-core': [
-        'postmill-frontend',
-        '@copilotkit/react-textarea',
-        '@copilotkit/react-ui',
-      ],
-      '@copilotkit/shared': [
-        '@copilotkit/channels-core',
-        '@copilotkit/channels-slack',
-        '@copilotkit/channels-teams',
-        '@copilotkit/channels-ui',
-        '@copilotkit/core',
-        '@copilotkit/react-core',
-        '@copilotkit/react-textarea',
-        '@copilotkit/react-ui',
-        '@copilotkit/runtime-client-gql',
-        '@copilotkit/runtime',
-        '@copilotkit/web-inspector',
-      ],
-      '@ag-ui/mastra': ['@postmill-ai/nestjs-libraries'],
-      '@atproto/api': ['@postmill-ai/nestjs-libraries'],
-      puppeteer: ['@postmill-ai/nestjs-libraries', '@langchain/community'],
-      '@neynar/react': ['postmill-frontend'],
-    },
+    routePrefixes: [
+      ...throughNestjsLibraries('@ag-ui/mastra'),
+      ...throughNestjsLibraries('@atproto/api'),
+      ...throughNestjsLibraries('@langchain/community>puppeteer'),
+      ...throughNestjsLibraries('puppeteer'),
+      'postmill-backend>@copilotkit/runtime',
+      'postmill-frontend>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
+      'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
+      'postmill-frontend>@neynar/react',
+    ],
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    entryPoints: {
-      '@microsoft/agents-hosting': ['@copilotkit/channels-teams'],
-    },
+    routePrefixes: [
+      ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
+      `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
+    ],
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    entryPoints: {
-      '@copilotkit/runtime': ['postmill-backend', '@ag-ui/mastra'],
-    },
+    routePrefixes: [
+      ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
+      'postmill-backend>@copilotkit/runtime',
+    ],
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    entryPoints: {
-      '@langchain/community': [
-        '@copilotkit/runtime',
-        '@postmill-ai/nestjs-libraries',
-      ],
-      '@langchain/classic': ['@langchain/community'],
-      '@reaatech/hybrid-rag-ingestion': [
-        '@postmill-ai/nestjs-libraries',
-        '@reaatech/hybrid-rag-retrieval',
-      ],
-      'html-to-text': ['@langchain/community', '@react-email/render'],
-      'node-html-parser': ['@crxjs/vite-plugin'],
-      svgo: ['@svgr/plugin-svgo'],
-    },
+    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    entryPoints: {
-      '@langchain/community': [
-        '@copilotkit/runtime',
-        '@postmill-ai/nestjs-libraries',
-      ],
-      '@langchain/classic': ['@langchain/community'],
-      '@reaatech/hybrid-rag-ingestion': [
-        '@postmill-ai/nestjs-libraries',
-        '@reaatech/hybrid-rag-retrieval',
-      ],
-      'html-to-text': ['@langchain/community', '@react-email/render'],
-      'node-html-parser': ['@crxjs/vite-plugin'],
-      svgo: ['@svgr/plugin-svgo'],
-    },
+    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
 ];
 
@@ -159,14 +155,10 @@ const failure = (advisory, paths) => ({
   paths,
 });
 
-const isReviewedRoute = (route, entryPoints) => {
-  const parts = route.split('>');
-  const entryIndex = parts.findIndex((part) => entryPoints.has(part));
-  return (
-    entryIndex > 0 &&
-    entryPoints.get(parts[entryIndex]).includes(parts[entryIndex - 1])
+const isReviewedRoute = (route, routePrefixes) =>
+  routePrefixes.some(
+    (prefix) => route === prefix || route.startsWith(`${prefix}>`),
   );
-};
 
 export const findUnreviewedAuditEntries = async (
   audit,
@@ -174,10 +166,7 @@ export const findUnreviewedAuditEntries = async (
   whyLoader = loadPnpmWhy,
 ) => {
   const reviewedPaths = new Map(
-    allowlist.map((entry) => [
-      entry.url,
-      new Map(Object.entries(entry.entryPoints)),
-    ]),
+    allowlist.map((entry) => [entry.url, entry.routePrefixes]),
   );
   const whyCache = new Map();
   const results = [];

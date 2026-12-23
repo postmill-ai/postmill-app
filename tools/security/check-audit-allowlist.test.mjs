@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
-import { findUnreviewedAuditEntries } from './check-audit-allowlist.mjs';
+import {
+  AUDIT_ALLOWLIST,
+  findUnreviewedAuditEntries,
+} from './check-audit-allowlist.mjs';
 
 const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
-    entryPoints: {
-      '@langchain/community': ['@copilotkit/runtime'],
-      '@langchain/classic': ['@langchain/community'],
-      '@reaatech/hybrid-rag-ingestion': ['@postmill-ai/nestjs-libraries'],
-      'html-to-text': ['@react-email/render'],
-      'node-html-parser': ['@crxjs/vite-plugin'],
-      svgo: ['@svgr/plugin-svgo'],
-    },
+    routePrefixes: [
+      'postmill-backend>@copilotkit/runtime>@langchain/community',
+      'postmill-backend>@react-email/render>html-to-text',
+      'postmill-extension>@crxjs/vite-plugin>node-html-parser',
+      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
+    ],
   },
 ];
 const advisory = {
@@ -101,6 +102,17 @@ const whyFixture = [
 ];
 const audit = () => ({ advisories: { '1': structuredClone(advisory) } });
 const whyLoader = async () => structuredClone(whyFixture);
+const whyForRoute = (route, version) => {
+  const parts = route.split('>');
+  const root = { name: parts.at(-1), version, dependents: [] };
+  let node = root;
+  for (const name of parts.slice(0, -1).reverse()) {
+    const dependent = { name, version: '1.0.0', dependents: [] };
+    node.dependents.push(dependent);
+    node = dependent;
+  }
+  return [root];
+};
 
 describe('findUnreviewedAuditEntries', () => {
   it('accepts every current route through a reviewed entry package', async () => {
@@ -180,6 +192,61 @@ describe('findUnreviewedAuditEntries', () => {
       ],
     );
   });
+
+  it('rejects a new package above a reviewed parent in the zod route', async () => {
+    const zodUrl = 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5';
+    const route =
+      'postmill-backend>new-scraper>@langchain/community>puppeteer>chromium-bidi>zod';
+    const input = {
+      advisories: {
+        '1': {
+          module_name: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          findings: [{ version: '3.25.76', paths: [route] }],
+        },
+      },
+    };
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        input,
+        AUDIT_ALLOWLIST,
+        async () => whyForRoute(route, '3.25.76'),
+      ),
+      [
+        {
+          module: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          paths: [route],
+        },
+      ],
+    );
+  });
+
+  for (const route of [
+    'postmill-command>@react-email/render>html-to-text>htmlparser2>domutils',
+    'postmill-backend>new-scraper>@react-email/render>html-to-text>htmlparser2>domutils',
+  ]) {
+    it(`rejects a new package above the reviewed email parent: ${route}`, async () => {
+      assert.deepEqual(
+        await findUnreviewedAuditEntries(
+          audit(),
+          allowlist,
+          async () => whyForRoute(route, '3.2.2'),
+        ),
+        [
+          {
+            module: 'domutils',
+            severity: 'high',
+            url,
+            paths: [route],
+          },
+        ],
+      );
+    });
+  }
 
   it('expands a deduped node through its twin and reports an unreviewed route', async () => {
     const why = [
