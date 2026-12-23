@@ -109,14 +109,24 @@ jobs:
       - name: Build
         run: pnpm --filter "${PKG}" build
 
+      - name: Verify bundled npm supports trusted publishing
+        run: |
+          # npm is pinned through node-version above. Bump Node to update npm after reviewing
+          # npm's release notes and trusted-publishing requirements.
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
+          const [major, minor, patch] = npmVersion.split('.').map(Number);
+          if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+            throw new Error(`npm ${npmVersion} is too old; trusted publishing requires npm >= 11.5.1.`);
+          }
+          console.log(`Using npm ${npmVersion} bundled with Node ${process.version}.`);
+          NODE
+
       - name: Publish to npm (OIDC, with provenance)
         if: env.SKIP_NPM != '1'
         working-directory: apps/sdk
-        run: |
-          # Bump only after reviewing npm's release notes and trusted-publishing requirements.
-          npm install -g npm@11.5.2
-          npm --version
-          npm publish --access public --provenance ${DRY_RUN}
+        run: npm publish --access public --provenance ${DRY_RUN}
 
       - name: Publish to GitHub Packages
         if: env.SKIP_GITHUB_PACKAGES != '1'
@@ -144,7 +154,7 @@ jobs:
           \`@postmill-ai/postmill-sdk\` v${VER} — https://www.npmjs.com/package/@postmill-ai/postmill-sdk/v/${VER}
 
           \`\`\`
-          npm install --ignore-scripts @postmill-ai/postmill-sdk@${VER}
+          npm install @postmill-ai/postmill-sdk@${VER}
           \`\`\`
 
           Also on GitHub Packages (\`npm.pkg.github.com\`). Docs: https://docs.postmill.ai/developer-docs/sdk.html

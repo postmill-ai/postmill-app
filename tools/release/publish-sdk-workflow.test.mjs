@@ -15,10 +15,11 @@ const workflow = YAML.parse(
 const steps = workflow.jobs.publish.steps;
 const resolveStep = steps.find((step) => step.name === 'Resolve and gate the version');
 const githubPackagesStep = steps.find((step) => step.name === 'Publish to GitHub Packages');
+const npmVersionStep = steps.find((step) => step.name === 'Verify bundled npm supports trusted publishing');
 const npmPublishStep = steps.find((step) => step.name === 'Publish to npm (OIDC, with provenance)');
 const releaseStep = steps.find((step) => step.name === 'Create GitHub Release');
 
-function fixture(t, { npmVersion = '', githubPackagesVersion = '', runAttempt = '1' } = {}) {
+function fixture(t, { npmVersion = '', githubPackagesVersion = '', runAttempt = '1', npmCliVersion = '11.17.0' } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'postmill-sdk-workflow-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bin = join(directory, 'bin');
@@ -30,6 +31,9 @@ function fixture(t, { npmVersion = '', githubPackagesVersion = '', runAttempt = 
   const npmrc = join(directory, 'gh-packages.npmrc');
   writeFileSync(npm, `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$MOCK_NPM_LOG"
+if [ "$1" = --version ]; then
+  printf '%s\\n' "$MOCK_NPM_CLI_VERSION"
+fi
 if [ "$1" = view ]; then
   case "$*" in
     *npm.pkg.github.com*) [ -z "$MOCK_GITHUB_PACKAGES_VERSION" ] || printf '%s\\n' "$MOCK_GITHUB_PACKAGES_VERSION" ;;
@@ -63,6 +67,7 @@ exit 1
     NPM_CONFIG_USERCONFIG: npmrc,
     MOCK_NPM_LOG: log,
     MOCK_NPM_VERSION: npmVersion,
+    MOCK_NPM_CLI_VERSION: npmCliVersion,
     MOCK_GITHUB_PACKAGES_VERSION: githubPackagesVersion,
     PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
   };
@@ -99,20 +104,38 @@ function publishes(log) {
     .filter((line) => line.startsWith('publish '));
 }
 
-test('pins the trusted-publishing CLI and retains provenance', () => {
-  assert.match(npmPublishStep.run, /npm install -g npm@11\.5\.2\n/);
-  assert.doesNotMatch(npmPublishStep.run, /npm@latest/);
+test('uses the Node-bundled npm and retains provenance', () => {
+  assert.ok(npmVersionStep);
+  assert.doesNotMatch(
+    steps.map((step) => step.run || '').join('\n'),
+    /npm install -g/,
+  );
+  assert.match(npmVersionStep.run, /npm is pinned through node-version above/);
+  assert.match(npmVersionStep.run, /trusted publishing requires npm >= 11\.5\.1/);
   assert.match(
     npmPublishStep.run,
     /npm publish --access public --provenance \$\{DRY_RUN\}/,
   );
 });
 
-test('disables lifecycle scripts for the release-notes install command', () => {
+test('enforces the npm trusted-publishing floor', (t) => {
+  const atFloor = fixture(t, { npmCliVersion: '11.5.1' });
+  const accepted = run(npmVersionStep.run, atFloor.env);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /Using npm 11\.5\.1 bundled with Node/);
+
+  const belowFloor = fixture(t, { npmCliVersion: '11.5.0' });
+  const rejected = run(npmVersionStep.run, belowFloor.env);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /trusted publishing requires npm >= 11\.5\.1/);
+});
+
+test('keeps the release-notes install command unchanged', () => {
   assert.match(
     releaseStep.run,
-    /npm install --ignore-scripts @postmill-ai\/postmill-sdk@\$\{VER\}/,
+    /npm install @postmill-ai\/postmill-sdk@\$\{VER\}/,
   );
+  assert.doesNotMatch(releaseStep.run, /npm install --ignore-scripts/);
 });
 
 test('skips an existing GitHub Packages version on a partial-release re-run', (t) => {
