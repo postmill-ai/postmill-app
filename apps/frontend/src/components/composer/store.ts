@@ -848,8 +848,7 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
       composerInstanceQueue: state.composerInstanceQueue.includes(instanceId)
         ? state.composerInstanceQueue
         : [...state.composerInstanceQueue, instanceId],
-      activeComposerInstanceId:
-        state.activeComposerInstanceId ?? instanceId,
+      activeComposerInstanceId: instanceId,
     })),
   releaseComposerInstance: (instanceId) =>
     set((state) => {

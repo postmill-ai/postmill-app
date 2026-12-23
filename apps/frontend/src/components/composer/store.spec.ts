@@ -31,24 +31,26 @@ describe('useLaunchStore', () => {
         vi.useRealTimers();
       }
     });
-    it('releases composer ownership without letting inactive instances reset state', () => {
+    it('gives ownership to the newest instance and hands it back on release', () => {
       const store = useLaunchStore;
       store.getState().setGlobalValue([
         { id: 'draft', key: 'draft', content: 'Owner draft', delay: 0, media: [] },
       ]);
       store.getState().claimComposerInstance('first');
       store.getState().claimComposerInstance('second');
-      expect(store.getState().activeComposerInstanceId).toBe('first');
+      expect(store.getState().activeComposerInstanceId).toBe('second');
 
-      store.getState().reset({ instanceId: 'second' });
+      store.getState().reset({ instanceId: 'first' });
       expect(store.getState().global[0]?.content).toBe('Owner draft');
 
-      store.getState().releaseComposerInstance('first');
-      expect(store.getState().activeComposerInstanceId).toBe('second');
+      store.getState().releaseComposerInstance('second');
+      expect(store.getState().activeComposerInstanceId).toBe('first');
       store.getState().reset({ instanceId: 'second' });
+      expect(store.getState().global[0]?.content).toBe('Owner draft');
+      store.getState().reset({ instanceId: 'first' });
       expect(store.getState().global).toEqual([]);
 
-      store.getState().releaseComposerInstance('second');
+      store.getState().releaseComposerInstance('first');
       expect(store.getState().activeComposerInstanceId).toBeNull();
     });
   });

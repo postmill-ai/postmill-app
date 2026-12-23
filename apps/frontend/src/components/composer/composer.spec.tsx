@@ -641,6 +641,55 @@ describe('Composer existing-data initialization', () => {
     );
   });
 
+  it('activates the newest composer and resumes the original when it closes', async () => {
+    const composerTree = (stacked: boolean) => (
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          key="first"
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          onlyValues={[{ content: '<p>Original composer</p>', image: [] }]}
+        />
+        {stacked && (
+          <Composer
+            key="second"
+            allIntegrations={[secondChannel]}
+            integrations={[secondChannel]}
+            onlyValues={[{ content: '<p>Topmost composer</p>', image: [] }]}
+          />
+        )}
+      </ExistingDataContextProvider>
+    );
+    const view = render(composerTree(false));
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    mockManageModal.mockClear();
+
+    view.rerender(composerTree(true));
+    await waitFor(() => {
+      expect(mockManageModal.mock.lastCall?.[0].onlyValues).toEqual([
+        { content: '<p>Topmost composer</p>', image: [] },
+      ]);
+      const state = useLaunchStore.getState();
+      expect(state.composerInstanceQueue).toHaveLength(2);
+      expect(state.activeComposerInstanceId).toBe(
+        state.composerInstanceQueue[1]
+      );
+    });
+    mockManageModal.mockClear();
+
+    view.rerender(composerTree(false));
+    await waitFor(() => {
+      expect(mockManageModal.mock.lastCall?.[0].onlyValues).toEqual([
+        { content: '<p>Original composer</p>', image: [] },
+      ]);
+      const state = useLaunchStore.getState();
+      expect(state.composerInstanceQueue).toHaveLength(1);
+      expect(state.activeComposerInstanceId).toBe(
+        state.composerInstanceQueue[0]
+      );
+    });
+  });
+
   it('mounts only the replacement new-post session without a stale first render', async () => {
     const firstDate = dayjs('2030-06-01T10:00:00Z');
     const view = render(
@@ -659,6 +708,9 @@ describe('Composer existing-data initialization', () => {
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
 
     const replacementDate = dayjs('2030-07-02T10:00:00Z');
+    act(() => {
+      useLaunchStore.getState().setCampaignId('campaign-replacement');
+    });
     let firstReplacementRender:
       | {
           content: string | undefined;
@@ -707,6 +759,7 @@ describe('Composer existing-data initialization', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(mockManageModal).toHaveBeenCalledTimes(1);
+    expect(useLaunchStore.getState().campaignId).toBe('campaign-replacement');
   });
 
   it('keeps unsaved channel content when same-group data is recreated', async () => {

@@ -187,10 +187,17 @@ export const Composer: FC<ComposerProps> = (props) => {
   useEffect(
     () => () => {
       // Campaign/brand context is caller-owned and must survive group navigation.
-      useLaunchStore.getState().setCampaignId(null);
-      useLaunchStore.getState().setBrandId(null);
+      const state = useLaunchStore.getState();
+      if (
+        state.activeComposerInstanceId !== null &&
+        state.activeComposerInstanceId !== composerInstanceId
+      ) {
+        return;
+      }
+      state.setCampaignId(null);
+      state.setBrandId(null);
     },
-    []
+    [composerInstanceId]
   );
 
   if (activeComposerInstanceId !== composerInstanceId) {
