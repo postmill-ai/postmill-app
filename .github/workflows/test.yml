@@ -232,6 +232,9 @@ jobs:
       - name: Provider credential guard unit tests
         run: node --test tools/security/check-provider-credentials.test.mjs
 
+      - name: Security audit allowlist unit tests
+        run: node --test tools/security/check-audit-allowlist.test.mjs
+
       - name: Stripe orphaned add-on selection unit tests
         run: node --test tools/stripe/orphaned-addons.test.mjs
 

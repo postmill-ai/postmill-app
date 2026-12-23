@@ -5,6 +5,7 @@ import { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComposerLibraryModal } from './composer-library.modal';
 import { useLaunchStore } from './store';
+import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 
@@ -108,6 +109,69 @@ describe('ComposerLibraryModal templates', () => {
       delay: 15,
       media: [],
     });
+  });
+
+  it('applies a channel-less template through the library handler with edit fallbacks', async () => {
+    const editData = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: { post_type: 'post' },
+      posts: [
+        {
+          id: 'post-1',
+          integrationId: channel.id,
+          settings: { post_type: 'post' },
+        },
+      ],
+    } as any;
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => {
+        if (url === '/sets') {
+          return [
+            {
+              id: 'template-channel-less',
+              name: 'Channel-less template',
+              content: JSON.stringify([
+                {
+                  integration: { id: 'disconnected-channel' },
+                  value: [{ content: 'Channel-less template' }],
+                },
+              ]),
+            },
+          ];
+        }
+        return [];
+      },
+    }));
+    render(
+      <ExistingDataContextProvider value={editData}>
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ComposerLibraryModal
+            onLoadDraft={vi.fn()}
+            onClose={vi.fn()}
+            templateFallbackPosts={editData.posts.map((post) => ({
+              ...post,
+              integration: { id: channel.id },
+            }))}
+          />
+        </SWRConfig>
+      </ExistingDataContextProvider>
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Post Templates' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]?.content).toBe(
+        '<p>Channel-less template</p>'
+      )
+    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map(
+        (selected) => selected.integration.id
+      )
+    ).toEqual([channel.id]);
   });
 
   // Regression (KAN-748 review): applyTemplate calls reset(), which now also

@@ -253,20 +253,25 @@ export const applyTemplateContent = (
   raw: string | undefined,
   integrations: { id: string }[],
   actions: TemplateApplyActions,
+  fallbackPosts: TemplatePost[] = [],
 ): TemplatePlan => {
   const plan = resolveTemplateContent(raw);
 
   actions.reset({ preserveInitialization: true, preserveContext: true });
 
   const selected = new Set<string>();
-  for (const post of plan.posts) {
-    const integrationId = post?.integration?.id;
-    if (!integrationId || selected.has(integrationId)) continue;
-    const integration = integrations.find((item) => item.id === integrationId);
-    if (!integration) continue;
-    actions.addOrRemoveSelectedIntegration(integration, post.settings || {});
-    selected.add(integrationId);
-  }
+  const selectPosts = (posts: TemplatePost[]) => {
+    for (const post of posts) {
+      const integrationId = post?.integration?.id;
+      if (!integrationId || selected.has(integrationId)) continue;
+      const integration = integrations.find((item) => item.id === integrationId);
+      if (!integration) continue;
+      actions.addOrRemoveSelectedIntegration(integration, post.settings || {});
+      selected.add(integrationId);
+    }
+  };
+  selectPosts(plan.posts);
+  if (selected.size === 0) selectPosts(fallbackPosts);
 
   actions.setGlobalValue(plan.global.length ? plan.global : [emptyValue()]);
 
