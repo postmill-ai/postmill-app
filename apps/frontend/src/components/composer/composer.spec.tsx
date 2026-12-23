@@ -241,6 +241,7 @@ describe('Composer existing-data initialization', () => {
   it('mounts a switched group with its own content and composer context', async () => {
     const integrations = [channel];
     const initialDate = dayjs('2030-06-01T10:00:00Z');
+    useLaunchStore.getState().setCampaignId('campaign-1');
     const initialGroup = {
       ...existingData,
       integration: undefined,
@@ -263,6 +264,10 @@ describe('Composer existing-data initialization', () => {
     );
     await expectLoadedPost();
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    act(() => {
+      useLaunchStore.getState().setDate(dayjs('2031-01-01T10:00:00Z'));
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
 
     let firstNewGroupRender:
       | {
@@ -271,6 +276,8 @@ describe('Composer existing-data initialization', () => {
           integrations: string[];
           date: string;
           brandId: string | null;
+          campaignId: string | null;
+          dateUserPicked: boolean;
         }
       | undefined;
     mockManageModal.mockImplementationOnce(() => {
@@ -283,6 +290,8 @@ describe('Composer existing-data initialization', () => {
         integrations: state.integrations.map((item) => item.id),
         date: state.date.toISOString(),
         brandId: state.brandId,
+        campaignId: state.campaignId,
+        dateUserPicked: state.dateUserPicked,
       };
     });
     const nextGroup = {
@@ -296,12 +305,13 @@ describe('Composer existing-data initialization', () => {
         },
       ],
     };
+    const nextDate = dayjs('2032-02-01T10:00:00Z');
     view.rerender(
       <ExistingDataContextProvider value={nextGroup}>
         <Composer
           allIntegrations={integrations}
           integrations={integrations}
-          date={initialDate}
+          date={nextDate}
           brandId="brand-1"
         />
       </ExistingDataContextProvider>
@@ -312,8 +322,10 @@ describe('Composer existing-data initialization', () => {
         content: '<p>Second group content</p>',
         selected: [channel.id],
         integrations: [channel.id],
-        date: '2030-06-01T10:00:00.000Z',
+        date: nextDate.toISOString(),
         brandId: 'brand-1',
+        campaignId: 'campaign-1',
+        dateUserPicked: false,
       })
     );
   });
@@ -408,7 +420,97 @@ describe('Composer existing-data initialization', () => {
     }
   );
 
-  it('renders the modal after an identity-only same-group refetch', async () => {
+  it('re-seeds integration switches and prunes dropped channel state', async () => {
+    const integrations = [channel, secondChannel];
+    const initialDate = dayjs('2030-06-01T10:00:00Z');
+    const initialPost = {
+      ...existingData,
+      posts: [
+        {
+          ...existingData.posts[0],
+          integration: { id: channel.id },
+          intervalInDays: 2,
+          tags: [{ tag: { name: 'before-switch' } }],
+        },
+      ],
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialPost}>
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    act(() => {
+      useLaunchStore
+        .getState()
+        .setDesignManualSelection('post-1:media-1', channel.id, 'output-1');
+      useLaunchStore.getState().setChannelPostType(channel.id, 'story');
+    });
+
+    const nextPost = {
+      ...initialPost,
+      integration: secondChannel.id,
+      posts: [
+        {
+          ...existingData.posts[0],
+          id: 'post-2',
+          integration: { id: secondChannel.id },
+          content: 'Second channel content',
+          intervalInDays: 5,
+          tags: [{ tag: { name: 'after-switch' } }],
+        },
+      ],
+    };
+    view.rerender(
+      <ExistingDataContextProvider value={nextPost}>
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          date={initialDate}
+          brandId="brand-1"
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(
+        state.internal.find(
+          (item) => item.integration.id === secondChannel.id
+        )?.integrationValue[0]?.content
+      ).toBe('<p>Second channel content</p>');
+      expect(
+        state.selectedIntegrations.map((item) => item.integration.id)
+      ).toEqual([secondChannel.id]);
+      expect(state.integrations.map((item) => item.id)).toEqual([
+        channel.id,
+        secondChannel.id,
+      ]);
+      expect(state.current).toBe(secondChannel.id);
+      expect(state.internal.map((item) => item.integration.id)).toEqual([
+        secondChannel.id,
+      ]);
+      expect(state.repeater).toBe(5);
+      expect(state.tags).toEqual([
+        { label: 'after-switch', value: 'after-switch' },
+      ]);
+      expect(state.channelPostTypes[channel.id]).toBeUndefined();
+      expect(
+        Object.keys(state.designManualSelections).some((key) =>
+          key.endsWith(`:${channel.id}`)
+        )
+      ).toBe(false);
+      expect(state.date.toISOString()).toBe('2030-06-01T10:00:00.000Z');
+      expect(state.brandId).toBe('brand-1');
+    });
+  });
+
+  it('renders the modal after an identity-only same-group refetch without moving the active tab', async () => {
     const integrations = [channel, secondChannel];
     const initialPost = {
       ...existingData,
@@ -428,7 +530,11 @@ describe('Composer existing-data initialization', () => {
     };
     const view = render(
       <ExistingDataContextProvider value={initialPost}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          focusedChannel={channel.id}
+        />
       </ExistingDataContextProvider>
     );
     await waitFor(() =>
@@ -438,18 +544,25 @@ describe('Composer existing-data initialization', () => {
         )
       ).toEqual([channel.id, secondChannel.id])
     );
+    act(() => {
+      useLaunchStore.getState().setCurrent(secondChannel.id);
+    });
 
     const refetchedPost = { ...initialPost };
     const refetchedComposer = () => (
       <ExistingDataContextProvider value={refetchedPost}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          focusedChannel={channel.id}
+        />
       </ExistingDataContextProvider>
     );
     view.rerender(refetchedComposer());
 
     await waitFor(() => {
       const state = useLaunchStore.getState();
-      expect(state.current).toBe(channel.id);
+      expect(state.current).toBe(secondChannel.id);
       expect(
         state.selectedIntegrations.map((item) => item.integration.id)
       ).toEqual([channel.id, secondChannel.id]);
@@ -596,6 +709,243 @@ describe('Composer existing-data initialization', () => {
     expect(mockManageModal).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps unsaved channel content when same-group data is recreated', async () => {
+    const integrations = [channel, secondChannel];
+    const initialPost = {
+      ...existingData,
+      posts: [
+        {
+          ...existingData.posts[0],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialPost}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+    await expectLoadedPost();
+
+    act(() => {
+      useLaunchStore.getState().setInternalValue(channel.id, [
+        {
+          id: 'post-1',
+          key: 'edited-post',
+          content: '<p>Unsaved channel edit</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+      useLaunchStore.getState().setCurrent(channel.id);
+      useLaunchStore.getState().setChannelPostType(channel.id, 'story');
+      useLaunchStore.getState().setProviderValidation(channel.id, {
+        valid: false,
+        errors: ['Invalid while loading'],
+      });
+      useLaunchStore.getState().setEditor('normal');
+    });
+    mockManageModalUnmount.mockClear();
+    mockManageModal.mockClear();
+    const nextPost = {
+      ...initialPost,
+      posts: [{ ...initialPost.posts[0] }],
+    };
+    view.rerender(
+      <ExistingDataContextProvider value={nextPost}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      useLaunchStore.getState().internal.find(
+        (item) => item.integration.id === channel.id
+      )?.integrationValue
+    ).toEqual([
+      expect.objectContaining({ content: '<p>Unsaved channel edit</p>' }),
+    ]);
+    expect(useLaunchStore.getState().integrations).toEqual(integrations);
+    expect(useLaunchStore.getState().current).toBe(channel.id);
+    expect(useLaunchStore.getState().channelPostTypes[channel.id]).toBe('story');
+    expect(useLaunchStore.getState().providerValidation[channel.id]).toEqual({
+      valid: false,
+      errors: ['Invalid while loading'],
+    });
+    expect(useLaunchStore.getState().editor).toBe('normal');
+  });
+
+  it('reseeds new-post handoffs when onlyValues changes', async () => {
+    const handoff = (onlyValues: any[]) => (
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          selectedChannels={[channel.id]}
+          onlyValues={onlyValues}
+        />
+      </ExistingDataContextProvider>
+    );
+    const view = render(
+      handoff([{ content: 'Handoff text', image: [] }])
+    );
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]?.content).toBe(
+        '<p>Handoff text</p>'
+      )
+    );
+
+    const media = { id: 'media-1', path: '/uploads/media-1.png' };
+    view.rerender(
+      handoff([{ content: 'Handoff text', image: [media] }])
+    );
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]?.media).toEqual([media])
+    );
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map(
+        (selected) => selected.integration.id
+      )
+    ).toEqual([channel.id]);
+
+    view.rerender(
+      handoff([{ content: 'Second handoff', image: [media] }])
+    );
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]?.content).toBe(
+        '<p>Second handoff</p>'
+      )
+    );
+  });
+
+  it('keeps a picked date through a same-group prop-date refetch', async () => {
+    const savedDate = dayjs('2030-06-01T10:00:00Z');
+    const view = render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          date={savedDate}
+        />
+      </ExistingDataContextProvider>
+    );
+    await expectLoadedPost();
+    const pickedDate = dayjs('2031-02-02T12:00:00Z');
+    act(() => {
+      useLaunchStore.getState().setDate(pickedDate);
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
+
+    view.rerender(
+      <ExistingDataContextProvider value={{ ...existingData }}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          date={dayjs(savedDate.valueOf())}
+        />
+      </ExistingDataContextProvider>
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(useLaunchStore.getState().date.toISOString()).toBe(
+      pickedDate.toISOString()
+    );
+    expect(useLaunchStore.getState().dateUserPicked).toBe(true);
+  });
+
+  it('carries current channel settings through an integration focus switch', async () => {
+    const integrations = [channel, secondChannel];
+    const groupPosts = [
+      {
+        ...existingData.posts[0],
+        integration: { id: channel.id },
+      },
+      {
+        ...existingData.posts[0],
+        id: 'post-2',
+        integration: { id: secondChannel.id },
+        content: 'Second channel content',
+      },
+    ];
+    const initialPost = {
+      ...existingData,
+      integration: channel.id,
+      posts: groupPosts,
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialPost}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() =>
+      expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(2)
+    );
+    act(() => {
+      useLaunchStore.setState((state) => ({
+        selectedIntegrations: state.selectedIntegrations.map((selected) =>
+          selected.integration.id === channel.id
+            ? { ...selected, settings: { ...selected.settings, post_type: 'story' } }
+            : selected
+        ),
+      }));
+    });
+
+    view.rerender(
+      <ExistingDataContextProvider
+        value={{ ...initialPost, integration: secondChannel.id }}
+      >
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(state.current).toBe(secondChannel.id);
+      expect(state.selectedIntegrations).toHaveLength(2);
+      expect(
+        state.selectedIntegrations.find(
+          (selected) => selected.integration.id === channel.id
+        )?.settings.post_type
+      ).toBe('story');
+    });
+  });
+
+  it('keeps a user-picked date when a new-post composer re-initializes', async () => {
+    const initialData = {} as any;
+    const view = render(
+      <ExistingDataContextProvider value={initialData}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    const pickedDate = dayjs('2031-07-02T12:00:00Z');
+    act(() => {
+      useLaunchStore.getState().setDate(pickedDate);
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
+    mockManageModalUnmount.mockClear();
+    mockManageModal.mockClear();
+    view.rerender(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(useLaunchStore.getState().date.toISOString()).toBe(
+      pickedDate.toISOString()
+    );
+    expect(useLaunchStore.getState().dateUserPicked).toBe(true);
+  });
+
   it('keeps an applied template and the modal mounted after initialization', async () => {
     const integrations = [channel, secondChannel];
     render(
@@ -612,7 +962,10 @@ describe('Composer existing-data initialization', () => {
         value: [{ content: 'Applied template', delay: 0, image: [] }],
       },
     ]);
+    const pickedDate = dayjs('2031-07-02T12:00:00Z');
     act(() => {
+      useLaunchStore.getState().setDate(pickedDate);
+      useLaunchStore.getState().setDateUserPicked(true);
       applyTemplateContent(
         template,
         integrations,
@@ -631,6 +984,8 @@ describe('Composer existing-data initialization', () => {
     expect(
       state.selectedIntegrations.map((item) => item.integration.id)
     ).toEqual([secondChannel.id]);
+    expect(state.date.toISOString()).toBe(pickedDate.toISOString());
+    expect(state.dateUserPicked).toBe(true);
     expect(mockManageModalUnmount).not.toHaveBeenCalled();
   });
 
