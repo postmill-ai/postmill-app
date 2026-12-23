@@ -1417,6 +1417,7 @@ describe('withProvider selection lifecycle', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Select post' }));
     await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
       selectPost('https://example.com/selected-post');
       await Promise.resolve();
     });
