@@ -372,6 +372,8 @@ describe('ManageModal', () => {
     h.state = {
       date: dayjs(),
       setDate: vi.fn(),
+      dateUserPicked: false,
+      setDateUserPicked: vi.fn(),
       current: 'global',
       setCurrent: vi.fn(),
       providerValidation: {},
@@ -1556,6 +1558,15 @@ describe('ManageModal', () => {
     expect(h.state.setDate.mock.calls[0][0].toISOString()).toBe(
       '2026-06-01T01:20:00.000Z'
     );
+  });
+
+  it('does not replace a user-picked date when automatic dating is enabled', async () => {
+    h.defaultPostDate = { date: '2026-06-01T01:20:00' };
+    h.state.dateUserPicked = true;
+    renderModal({ autoDate: true });
+
+    await act(async () => Promise.resolve());
+    expect(h.state.setDate).not.toHaveBeenCalled();
   });
 
   it('does not replace an explicitly supplied date', async () => {

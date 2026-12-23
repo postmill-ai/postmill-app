@@ -312,6 +312,8 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
     h.state = {
       date: dayjs(),
       setDate: vi.fn(),
+      dateUserPicked: false,
+      setDateUserPicked: vi.fn(),
       current: 'global',
       setCurrent: vi.fn(),
       providerValidation: {},

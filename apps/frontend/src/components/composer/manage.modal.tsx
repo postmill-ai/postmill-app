@@ -184,13 +184,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   // picker and submits minutes later hits a 400 "Cannot schedule a post in the
   // past" (seen live 2026-08-28). Track deliberate picks so submit can snap an
   // untouched, expired default to the current minute instead of dead-ending.
-  const dateUserPicked = useRef(false);
 
   const {
     selectedIntegrations,
     hide,
     date,
     setDate,
+    dateUserPicked,
+    setDateUserPicked,
     repeater,
     setRepeater,
     tags,
@@ -220,6 +221,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setHide: state.setHide,
       date: state.date,
       setDate: state.setDate,
+      dateUserPicked: state.dateUserPicked,
+      setDateUserPicked: state.setDateUserPicked,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
       tags: state.tags,
@@ -309,18 +312,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   );
 
   useEffect(() => {
-    if (!props.autoDate || !defaultPostDate?.date || dateUserPicked.current) {
+    if (!props.autoDate || !defaultPostDate?.date || dateUserPicked) {
       return;
     }
     setDate(newDayjs(dayjs.utc(defaultPostDate.date), props.timezone));
-  }, [props.autoDate, props.timezone, defaultPostDate?.date, setDate]);
+  }, [props.autoDate, props.timezone, defaultPostDate?.date, setDate, dateUserPicked]);
 
   const pickDate = useCallback(
     (d: dayjs.Dayjs) => {
-      dateUserPicked.current = true;
+      setDateUserPicked(true);
       setDate(d);
     },
-    [setDate]
+    [setDate, setDateUserPicked]
   );
 
   const buildPosts = useCallback(
@@ -557,8 +560,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     );
   }, [current, integrations, t]);
 
-  const loadedDate = useRef(date.valueOf());
-  if (!dateUserPicked.current) {
+  const loadedDate = useRef((props.date ?? date).valueOf());
+  if (!dateUserPicked) {
     loadedDate.current = date.valueOf();
   }
   const loadedShortLink = useRef(shortLinkEnabled);
@@ -602,7 +605,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             selected.ref?.current?.getValues?.().settings ?? selected.settings,
         })),
         date:
-          dateUserPicked.current && date.valueOf() !== loadedDate.current
+          dateUserPicked && date.valueOf() !== loadedDate.current
             ? date.valueOf()
             : null,
         repeater,
@@ -626,6 +629,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       settingsRevision,
       providerFormsReady,
       date,
+      dateUserPicked,
       repeater,
       tags,
       groupColor,
@@ -666,7 +670,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     if (!providerFormsReady || !designFormatsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
-      const initialState = mountDirtyState.current;
+      const initialState = {
+        ...mountDirtyState.current,
+        date: dateUserPicked ? null : mountDirtyState.current.date,
+      };
       const initializedState = latestDirtyState.current;
       const baselineState = {
         ...initialState,
@@ -697,6 +704,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     designFormatsReady,
     selectedIntegrations,
     createDirtyBaselineSnapshot,
+    dateUserPicked,
   ]);
 
   useLayoutEffect(() => {
@@ -1151,7 +1159,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         type === 'schedule' &&
         existingData.group &&
         !existingData.posts?.[0]?.publishDate &&
-        !dateUserPicked.current &&
+        !dateUserPicked &&
         !props.dateExplicit
       ) {
         toaster.show(
@@ -1232,7 +1240,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       let effectiveDate = date;
       if (
         type === 'schedule' &&
-        !dateUserPicked.current &&
+        !dateUserPicked &&
         date.isBefore(dayjs())
       ) {
         effectiveDate = dayjs().add(1, 'minute').startOf('minute');
@@ -1403,7 +1411,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         ...(campaignId ? { campaignId } : {}),
         ...(!(
           type === 'draft' &&
-          !dateUserPicked.current &&
+          !dateUserPicked &&
           !props.dateExplicit &&
           !existingData?.posts?.[0]?.publishDate
         )
@@ -1516,6 +1524,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       tags,
       date,
       setDate,
+      dateUserPicked,
       addEditSets,
       dummy,
       shortLinkEnabled,
@@ -2089,7 +2098,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 showNoDate={
                   !!existingData.group &&
                   !existingData.posts?.[0]?.publishDate &&
-                  !dateUserPicked.current
+                  !dateUserPicked
                 }
               />
             )}
