@@ -226,6 +226,60 @@ const ProgrammaticProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const DeferredSettings = () => {
+  const { register, setValue } = useFormContext();
+  const [writeFromEffect, setWriteFromEffect] = React.useState(false);
+  const writeStory = () =>
+    setValue('post_type', 'story', { shouldDirty: true });
+  React.useEffect(() => {
+    if (!writeFromEffect) return;
+    setValue('post_type', 'story', { shouldDirty: true });
+  }, [setValue, writeFromEffect]);
+  const labelInteraction = {
+    onClick: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      writeStory();
+    },
+  };
+  return (
+    <>
+      <button
+        data-testid="awaited-write"
+        onClick={async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          writeStory();
+        }}
+      />
+      <button
+        data-testid="effect-write"
+        onClick={() => setWriteFromEffect(true)}
+      />
+      <div
+        {...labelInteraction}
+        data-testid="label-write"
+      />
+      <div
+        role="option"
+        aria-selected={false}
+        tabIndex={0}
+        data-testid="option-write"
+        onClick={writeStory}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') writeStory();
+        }}
+      />
+      <input aria-label="Deferred title" {...register('title')} />
+    </>
+  );
+};
+
+const DeferredProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: DeferredSettings,
+  maximumCharacters: 100,
+});
+
 const NestedInteractionSettings = () => {
   const { register, setValue } = useFormContext();
   mocks.programmaticWrite.mockImplementation(() =>
@@ -238,6 +292,50 @@ const NestedInteractionProvider = withProvider({
   postComment: PostComment.ALL,
   minimumCharacters: [],
   SettingsComponent: NestedInteractionSettings,
+  maximumCharacters: 100,
+});
+
+const ParentPathSettings = () => {
+  const { register, setValue } = useFormContext();
+  const field = register('subreddit');
+  return (
+    <input
+      aria-label="Parent path setting"
+      name={field.name}
+      ref={field.ref}
+      onChange={(event) =>
+        setValue('subreddit.0.value', event.target.value, {
+          shouldDirty: true,
+        })
+      }
+    />
+  );
+};
+
+const ParentPathProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: ParentPathSettings,
+  maximumCharacters: 100,
+});
+
+const PlugRevertSettings = () => {
+  const { register } = useFormContext();
+  return (
+    <select
+      aria-label="Plug delay"
+      {...register('plug--example--delay')}
+    >
+      <option value="0">Immediately</option>
+      <option value="3600000">1 hour</option>
+    </select>
+  );
+};
+
+const PlugRevertProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: PlugRevertSettings,
   maximumCharacters: 100,
 });
 
@@ -292,6 +390,31 @@ const ThreadsTestProvider = withProvider({
 
 const selectChannel = (integration = channel) => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderDeferredProvider = () => {
+  const deferredChannel = {
+    ...channel,
+    id: 'deferred-channel',
+    identifier: 'deferred-test',
+  };
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([deferredChannel]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(deferredChannel, {
+    post_type: 'post',
+  });
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+  mocks.swr.mockImplementation(() => ({
+    data: plugData,
+    isLoading: false,
+  }));
+  render(<DeferredProvider id={deferredChannel.id} ref={ref} />);
+  return ref;
 };
 
 const renderThreadsSettings = (savedPlugs: any[] = []) => {
@@ -465,6 +588,113 @@ describe('withProvider selection lifecycle', () => {
     expect(ref?.current.getBaselineSettings().poll).toEqual({ options: ['A'] });
   });
 
+  it('tracks an awaited user write before readiness', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('awaited-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a post-click effect write before readiness', async () => {
+    const ref = renderDeferredProvider();
+    const effectWrite = await screen.findByTestId('effect-write');
+    await act(async () => {
+      fireEvent.click(effectWrite);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a deferred write from a label-style div control', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('label-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a write from a listbox option control', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('option-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('keeps a nameless deferred interaction open alongside a later named edit', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('awaited-write'));
+    fireEvent.change(await screen.findByLabelText('Deferred title'), {
+      target: { value: 'Edited title' },
+    });
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('');
+  });
+
+  it('expires a click that writes nothing before a later programmatic update', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    await screen.findByTestId('user-poll-write');
+    fireEvent.click(document.querySelector('section[data-id="poll-channel"]')!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
+  });
+
   it('clears pending edit keys when recovery settles without a fold', async () => {
     const pollChannel = {
       ...channel,
@@ -581,6 +811,72 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
+  });
+
+  it('tracks a registered parent widget that writes a child path', async () => {
+    const parentChannel = {
+      ...channel,
+      id: 'parent-path-channel',
+      identifier: 'parent-path-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([parentChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(parentChannel, {
+      subreddit: [{ value: 'Saved value' }],
+    });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ParentPathProvider id={parentChannel.id} ref={ref} />);
+
+    fireEvent.change(await screen.findByLabelText('Parent path setting'), {
+      target: { value: 'Edited value' },
+    });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit[0].value).toBe(
+      'Saved value'
+    );
+  });
+
+  it('reads the pre-edit value of a child-registered plug field on revert', async () => {
+    const plugChannel = {
+      ...channel,
+      id: 'plug-revert-channel',
+      identifier: 'plug-revert-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([plugChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(plugChannel, {});
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<PlugRevertProvider id={plugChannel.id} ref={ref} />);
+
+    const delay = await screen.findByLabelText('Plug delay');
+    fireEvent.change(delay, { target: { value: '3600000' } });
+    fireEvent.change(delay, { target: { value: '0' } });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings()['plug--example--delay']).toBe('0');
   });
 
   it('tracks the Reddit title input before readiness', async () => {

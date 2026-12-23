@@ -41,6 +41,8 @@ class Empty {
   empty: string;
 }
 
+const USER_INTERACTION_WINDOW_MS = 2000;
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -297,13 +299,43 @@ export const withProvider = function <T extends object>(params: {
       structuredClone(form.getValues())
     );
     const baselineCaptured = useRef(false);
-    const userInteractionPending = useRef(false);
-    const userInteractionName = useRef<string | null>(null);
-    const markUserInteraction = useCallback((event: React.SyntheticEvent) => {
-      userInteractionPending.current = true;
-      userInteractionName.current =
-        (event.target as HTMLInputElement | null)?.name || null;
+    const userInteractionVersion = useRef(0);
+    const pendingUserInteractions = useRef(
+      new Map<
+        number,
+        {
+          name: string | null;
+          timeout: ReturnType<typeof setTimeout>;
+        }
+      >()
+    );
+    const clearPendingUserInteractions = useCallback(() => {
+      for (const interaction of pendingUserInteractions.current.values()) {
+        clearTimeout(interaction.timeout);
+      }
+      pendingUserInteractions.current.clear();
     }, []);
+    const markUserInteraction = useCallback(
+      (event: React.SyntheticEvent) => {
+        const target = event.target as HTMLElement | null;
+        if (target === event.currentTarget) return;
+        const id = ++userInteractionVersion.current;
+        previousFormValues.current = structuredClone(form.getValues());
+        // Slow network writes beyond this bound are treated as initialization.
+        const timeout = setTimeout(() => {
+          pendingUserInteractions.current.delete(id);
+        }, USER_INTERACTION_WINDOW_MS);
+        pendingUserInteractions.current.set(id, {
+          name: target?.closest('[name]')?.getAttribute('name') || null,
+          timeout,
+        });
+      },
+      [form]
+    );
+    useEffect(
+      () => () => clearPendingUserInteractions(),
+      [clearPendingUserInteractions]
+    );
 
     useEffect(() => {
       initialSettings.current = structuredClone(
@@ -317,10 +349,12 @@ export const withProvider = function <T extends object>(params: {
       capturedBaselineSettings.current = null;
       previousFormValues.current = structuredClone(form.getValues());
       baselineCaptured.current = false;
+      clearPendingUserInteractions();
     }, [
       form,
       selectedIntegration.integration.identifier,
       selectedIntegration.settings,
+      clearPendingUserInteractions,
     ]);
 
     useEffect(() => {
@@ -373,28 +407,45 @@ export const withProvider = function <T extends object>(params: {
 
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
-        const interactionName = userInteractionName.current;
-        const registeredInteraction =
-          interactionName && get(form.control._fields, interactionName);
-        const matchesInteraction =
-          !interactionName ||
-          !registeredInteraction ||
-          interactionName === name;
-        if (
-          name &&
-          matchesInteraction &&
-          userInteractionPending.current &&
-          (!baselineCaptured.current || !settingsReady)
-        ) {
-          const key = name.split('.')[0];
-          if (!earlyEditedSettings.current.has(key)) {
-            editedBaselineValues.current[key] = structuredClone(
-              previousFormValues.current[key]
+        if (name && (!baselineCaptured.current || !settingsReady)) {
+          const matchesInteraction = (interactionName: string | null) => {
+            const registeredInteraction =
+              interactionName && get(form.control._fields, interactionName);
+            return (
+              !interactionName ||
+              !registeredInteraction ||
+              interactionName.split('.')[0] === name.split('.')[0]
             );
+          };
+          const hasNamedInteraction = [
+            ...pendingUserInteractions.current.values(),
+          ].some(
+            (interaction) =>
+              !!interaction.name && matchesInteraction(interaction.name)
+          );
+          for (const [id, interaction] of pendingUserInteractions.current) {
+            const interactionName = interaction.name;
+            if (
+              (!interactionName && hasNamedInteraction) ||
+              !matchesInteraction(interactionName)
+            ) {
+              continue;
+            }
+            const key = name.split('.')[0];
+            if (!earlyEditedSettings.current.has(key)) {
+              const previousValues = previousFormValues.current;
+              editedBaselineValues.current[key] = structuredClone(
+                Object.prototype.hasOwnProperty.call(previousValues, key)
+                  ? previousValues[key]
+                  : get(form.control._defaultValues, key)
+              );
+            }
+            earlyEditedSettings.current.add(key);
+            if (!interactionName) {
+              clearTimeout(interaction.timeout);
+              pendingUserInteractions.current.delete(id);
+            }
           }
-          earlyEditedSettings.current.add(key);
-          userInteractionPending.current = false;
-          userInteractionName.current = null;
         }
         previousFormValues.current = structuredClone(values);
         bumpSettingsRevision();
@@ -542,8 +593,7 @@ export const withProvider = function <T extends object>(params: {
           preRecoverySettings.current = null;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
-          userInteractionPending.current = false;
-          userInteractionName.current = null;
+          clearPendingUserInteractions();
         },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
@@ -579,6 +629,7 @@ export const withProvider = function <T extends object>(params: {
         preview,
         settingsReady,
         readBaselineSettings,
+        clearPendingUserInteractions,
       ]
     );
 
