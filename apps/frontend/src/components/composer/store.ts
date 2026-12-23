@@ -151,6 +151,7 @@ interface StoreState {
   reset: (options?: {
     preserveInitialization?: boolean;
     preserveContext?: boolean;
+    preserveContent?: boolean;
   }) => void;
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
@@ -158,6 +159,8 @@ interface StoreState {
   setTab: (tab: 0 | 1) => void;
   setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
+  dateUserPicked: boolean;
+  setDateUserPicked: (picked: boolean) => void;
   setRepeater: (repeater: number | undefined) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
   setIsCreateSet: (isCreateSet: boolean) => void;
@@ -201,6 +204,7 @@ const initialState = {
   comments: true,
   activateExitButton: true,
   date: newDayjs(),
+  dateUserPicked: false,
   // Per-post repeat interval. It must be part of the initial state so reset()
   // clears the previous post's setting — otherwise a new post silently inherits
   // the repeat interval of the post edited before it.
@@ -774,7 +778,11 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
       ),
     })),
   reset: (
-    { preserveInitialization = false, preserveContext = false } = {}
+    {
+      preserveInitialization = false,
+      preserveContext = false,
+      preserveContent = false,
+    } = {}
   ) =>
     set((state) => ({
       ...state,
@@ -794,6 +802,20 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
             campaignId: state.campaignId,
             dummy: state.dummy,
             isCreateSet: state.isCreateSet,
+          }
+        : {}),
+      ...(preserveContent
+        ? {
+            global: state.global,
+            internal: state.internal,
+            selectedIntegrations: state.selectedIntegrations,
+            designAttachments: state.designAttachments,
+            designManualSelections: state.designManualSelections,
+            designFormatReadiness: state.designFormatReadiness,
+            repeater: state.repeater,
+            tags: state.tags,
+            firstComment: state.firstComment,
+            dateUserPicked: state.dateUserPicked,
           }
         : {}),
     })),
@@ -841,6 +863,10 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
   setDate: (date: dayjs.Dayjs) =>
     set((state) => ({
       date,
+    })),
+  setDateUserPicked: (picked: boolean) =>
+    set((state) => ({
+      dateUserPicked: picked,
     })),
   setRepeater: (repeater: number | undefined) =>
     set((state) => ({

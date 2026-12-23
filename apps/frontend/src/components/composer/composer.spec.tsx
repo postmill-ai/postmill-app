@@ -384,6 +384,91 @@ describe('Composer existing-data initialization', () => {
     });
   });
 
+  it('keeps unsaved channel content when same-group data is recreated', async () => {
+    const integrations = [channel, secondChannel];
+    const initialPost = {
+      ...existingData,
+      posts: [
+        {
+          ...existingData.posts[0],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+    const view = render(
+      <ExistingDataContextProvider value={initialPost}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+    await expectLoadedPost();
+
+    act(() => {
+      useLaunchStore.getState().setInternalValue(channel.id, [
+        {
+          id: 'post-1',
+          key: 'edited-post',
+          content: '<p>Unsaved channel edit</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+    mockManageModalUnmount.mockClear();
+    mockManageModal.mockClear();
+    const nextPost = {
+      ...initialPost,
+      posts: [{ ...initialPost.posts[0] }],
+    };
+    view.rerender(
+      <ExistingDataContextProvider value={nextPost}>
+        <Composer allIntegrations={integrations} integrations={integrations} />
+      </ExistingDataContextProvider>
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      useLaunchStore.getState().internal.find(
+        (item) => item.integration.id === channel.id
+      )?.integrationValue
+    ).toEqual([
+      expect.objectContaining({ content: '<p>Unsaved channel edit</p>' }),
+    ]);
+    expect(useLaunchStore.getState().integrations).toEqual(integrations);
+  });
+
+  it('keeps a user-picked date when a new-post composer re-initializes', async () => {
+    const initialData = {} as any;
+    const view = render(
+      <ExistingDataContextProvider value={initialData}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    const pickedDate = dayjs('2031-07-02T12:00:00Z');
+    act(() => {
+      useLaunchStore.getState().setDate(pickedDate);
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
+    mockManageModalUnmount.mockClear();
+    mockManageModal.mockClear();
+    view.rerender(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(useLaunchStore.getState().date.toISOString()).toBe(
+      pickedDate.toISOString()
+    );
+    expect(useLaunchStore.getState().dateUserPicked).toBe(true);
+  });
+
   it('keeps an applied template and the modal mounted after initialization', async () => {
     const integrations = [channel, secondChannel];
     render(

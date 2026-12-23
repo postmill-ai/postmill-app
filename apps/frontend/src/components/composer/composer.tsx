@@ -1,7 +1,7 @@
 'use client';
 import 'reflect-metadata';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { FC, useEffect } from 'react';
+import { FC, useEffect, useRef } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
@@ -127,7 +127,9 @@ export const Composer: FC<ComposerProps> = (props) => {
 
   useEffect(() => {
     setDummy(!!props.dummy);
-    setDate(props.date || newDayjs(undefined, props.timezone));
+    if (props.date || !useLaunchStore.getState().dateUserPicked) {
+      setDate(props.date || newDayjs(undefined, props.timezone));
+    }
     setAllIntegrations(props.allIntegrations || []);
     setIsCreateSet(!!props.addEditSets);
     useLaunchStore.getState().setBrandId(props.brandId ?? null);
@@ -181,21 +183,29 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       setCurrent: state.setCurrent,
     }))
   );
+  const previousIntegration = useRef(existingData.integration);
 
   useEffect(() => () => reset(), [reset]);
 
   // A child effect runs before its parent (React 19), so wait for the parent's
   // integration seed and finish selecting channels before mounting ManageModal.
-  // Keying the seed to the group also remounts the modal with the new post's
-  // state after ComposerInnerInner's cleanup resets the store.
+  // Keying the seed to the group remounts the modal with the new post's state.
   useEffect(() => {
+    const sameGroup =
+      !!seededGroup && seededGroup.group === existingData.group;
+    const integrationChanged =
+      previousIntegration.current !== existingData.integration;
+    if (sameGroup && !integrationChanged) return;
     if (
-      (seededGroup && seededGroup.group === existingData.group) ||
-      (!integrations.length &&
-        ((props.allIntegrations?.length ?? 0) > 0 ||
-          (props.integrations?.length ?? 0) > 0))
+      !integrations.length &&
+      ((props.allIntegrations?.length ?? 0) > 0 ||
+        (props.integrations?.length ?? 0) > 0)
     ) {
       return;
+    }
+    previousIntegration.current = existingData.integration;
+    if (sameGroup && integrationChanged) {
+      useLaunchStore.getState().setSelectedIntegrations([]);
     }
 
     if (props?.set?.posts?.length) {
@@ -253,7 +263,13 @@ const ComposerInner: FC<ComposerProps> = (props) => {
           integration,
           parsePostSettings(root.settings, existingData.settings)
         );
-        addInternalValue(0, integrationId, thread.map(toInternalValue));
+        if (
+          !useLaunchStore
+            .getState()
+            .internal.some((item) => item.integration.id === integrationId)
+        ) {
+          addInternalValue(0, integrationId, thread.map(toInternalValue));
+        }
       }
       const focused = loadedChannels.some(
         ({ root }) => root.integration.id === props.focusedChannel
@@ -271,11 +287,19 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       );
       if (integration) {
         addOrRemoveSelectedIntegration(integration, existingData.settings);
-        addInternalValue(
-          0,
-          existingData.integration,
-          existingData.posts.map(toInternalValue)
-        );
+        if (
+          !useLaunchStore
+            .getState()
+            .internal.some(
+              (item) => item.integration.id === existingData.integration
+            )
+        ) {
+          addInternalValue(
+            0,
+            existingData.integration,
+            existingData.posts.map(toInternalValue)
+          );
+        }
         setCurrent(existingData.integration);
       }
     }
@@ -373,6 +397,10 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
   const isDisconnectedPost =
     !!existingData.integration &&
     !props.integrations.some((item) => item.id === existingData.integration);
+  const previousGroup = useRef(existingData.group);
+  const initialized = useRef(false);
+
+  useEffect(() => () => reset({ preserveContext: true }), [reset]);
 
   useEffect(() => {
     if (!isNewPost) return;
@@ -413,24 +441,32 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
   }, [isNewPost, autoSignatures, props.selectedChannels, addGlobalValue, fetch]);
 
   useEffect(() => {
-    if (existingData.integration || existingData.group) {
-      const intervalInDays = existingData?.posts?.[0]?.intervalInDays;
-      setRepeater((intervalInDays ?? 0) > 0 ? intervalInDays : undefined);
-      setTags(
-        // @ts-ignore
-        existingData?.posts?.[0]?.tags?.map((p: any) => ({
-          label: p.tag.name,
-          value: p.tag.name,
-        })) || []
-      );
-    } else {
-      setEditor('normal');
-      // Sets store their repeat interval at the top level (Settings → Content →
-      // Sets saves the composer payload). Restore a positive one; older sets
-      // have no `inter` and keep whatever the composer currently has.
-      const savedInterval = Number(props.set?.inter);
-      if (Number.isInteger(savedInterval) && savedInterval > 0) {
-        setRepeater(savedInterval);
+    const preserveContent =
+      initialized.current && previousGroup.current === existingData.group;
+    if (initialized.current) {
+      reset({ preserveContext: true, preserveContent, preserveInitialization: true });
+    }
+    previousGroup.current = existingData.group;
+    if (!preserveContent) {
+      if (existingData.integration || existingData.group) {
+        const intervalInDays = existingData?.posts?.[0]?.intervalInDays;
+        setRepeater((intervalInDays ?? 0) > 0 ? intervalInDays : undefined);
+        setTags(
+          // @ts-ignore
+          existingData?.posts?.[0]?.tags?.map((p: any) => ({
+            label: p.tag.name,
+            value: p.tag.name,
+          })) || []
+        );
+      } else {
+        setEditor('normal');
+        // Sets store their repeat interval at the top level (Settings → Content →
+        // Sets saves the composer payload). Restore a positive one; older sets
+        // have no `inter` and keep whatever the composer currently has.
+        const savedInterval = Number(props.set?.inter);
+        if (Number.isInteger(savedInterval) && savedInterval > 0) {
+          setRepeater(savedInterval);
+        }
       }
     }
 
@@ -440,7 +476,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
 
     // A plain new post's global value is seeded by the auto-add effect above
     // (it must wait for the signature list); seed the other modes here.
-    if (!isNewPost) {
+    if (!isNewPost && !preserveContent) {
       // The group endpoint returns every channel's thread. Recovering a
       // disconnected channel must only take that channel's own posts — copying
       // the healthy channels too would detach and redraft them on save.
@@ -505,9 +541,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     }
 
     setContentInitialized();
-    return () => {
-      reset({ preserveContext: true });
-    };
+    initialized.current = true;
   }, [
     existingData,
     props.focusedChannel,
