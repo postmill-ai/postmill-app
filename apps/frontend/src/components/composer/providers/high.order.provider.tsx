@@ -32,6 +32,7 @@ import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-i
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 class Empty {
   @IsOptional()
@@ -220,12 +221,17 @@ export const withProvider = function <T extends object>(params: {
       const response = await fetch(
         `/integrations/${selectedIntegration.integration.identifier}/internal-plugs`
       );
-      if (!response.ok) throw new Error('Could not load internal plugs');
+      if (!response.ok) {
+        throw Object.assign(new Error('Could not load internal plugs'), {
+          status: response.status,
+        });
+      }
       return response.json();
     }, [fetch, selectedIntegration.integration.identifier]);
     const { data, error } = useSWR(
       `internal-${selectedIntegration.integration.identifier}`,
-      getInternalPlugs
+      getInternalPlugs,
+      { shouldRetryOnError: shouldRetryReadError }
     );
     const [internalPlugsReady, setInternalPlugsReady] = useState(false);
 
@@ -254,14 +260,16 @@ export const withProvider = function <T extends object>(params: {
       setSettingsTarget(document.getElementById('social-settings'));
     }, []);
 
-    const hasInternalPlugs = !!data?.internalPlugs?.length;
     useEffect(() => {
-      if (hasInternalPlugs) {
-        setInternalPlugsReady(false);
-      } else if (data || error) {
+      if (data) {
+        setInternalPlugsReady(!data.internalPlugs?.length);
+      }
+    }, [data]);
+    useEffect(() => {
+      if (error && !data) {
         setInternalPlugsReady(true);
       }
-    }, [data, error, hasInternalPlugs]);
+    }, [data, error]);
     const settingsReady = !!settingsTarget && internalPlugsReady;
 
     useEffect(() => {
