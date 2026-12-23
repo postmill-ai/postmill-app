@@ -15,6 +15,8 @@ const workflow = YAML.parse(
 const steps = workflow.jobs.publish.steps;
 const resolveStep = steps.find((step) => step.name === 'Resolve and gate the version');
 const githubPackagesStep = steps.find((step) => step.name === 'Publish to GitHub Packages');
+const npmPublishStep = steps.find((step) => step.name === 'Publish to npm (OIDC, with provenance)');
+const releaseStep = steps.find((step) => step.name === 'Create GitHub Release');
 
 function fixture(t, { npmVersion = '', githubPackagesVersion = '', runAttempt = '1' } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'postmill-sdk-workflow-'));
@@ -96,6 +98,22 @@ function publishes(log) {
     .split('\n')
     .filter((line) => line.startsWith('publish '));
 }
+
+test('pins the trusted-publishing CLI and retains provenance', () => {
+  assert.match(npmPublishStep.run, /npm install -g npm@11\.5\.2\n/);
+  assert.doesNotMatch(npmPublishStep.run, /npm@latest/);
+  assert.match(
+    npmPublishStep.run,
+    /npm publish --access public --provenance \$\{DRY_RUN\}/,
+  );
+});
+
+test('disables lifecycle scripts for the release-notes install command', () => {
+  assert.match(
+    releaseStep.run,
+    /npm install --ignore-scripts @postmill-ai\/postmill-sdk@\$\{VER\}/,
+  );
+});
 
 test('skips an existing GitHub Packages version on a partial-release re-run', (t) => {
   const state = fixture(t, {

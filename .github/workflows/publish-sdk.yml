@@ -113,7 +113,8 @@ jobs:
         if: env.SKIP_NPM != '1'
         working-directory: apps/sdk
         run: |
-          npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1
+          # Bump only after reviewing npm's release notes and trusted-publishing requirements.
+          npm install -g npm@11.5.2
           npm --version
           npm publish --access public --provenance ${DRY_RUN}
 
@@ -143,7 +144,7 @@ jobs:
           \`@postmill-ai/postmill-sdk\` v${VER} — https://www.npmjs.com/package/@postmill-ai/postmill-sdk/v/${VER}
 
           \`\`\`
-          npm install @postmill-ai/postmill-sdk@${VER}
+          npm install --ignore-scripts @postmill-ai/postmill-sdk@${VER}
           \`\`\`
 
           Also on GitHub Packages (\`npm.pkg.github.com\`). Docs: https://docs.postmill.ai/developer-docs/sdk.html
