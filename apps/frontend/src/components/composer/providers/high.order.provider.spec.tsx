@@ -768,6 +768,20 @@ describe('withProvider selection lifecycle', () => {
     expect(baseline.title).toBe('Initialized title');
   });
 
+  it('holds an unregistered interaction back for a registered field write', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('unregistered-interaction'));
+    fireEvent.change(await screen.findByLabelText('Scope title'), {
+      target: { value: 'Edited title' },
+    });
+    act(() => mocks.programmaticWrite());
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('');
+  });
+
   it('treats a nameless control inside a named outer wrapper as nameless', async () => {
     const ref = renderAttributionScopeProvider(true);
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));

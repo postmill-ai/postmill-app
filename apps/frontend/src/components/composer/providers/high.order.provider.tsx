@@ -322,6 +322,8 @@ export const withProvider = function <T extends object>(params: {
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
         const namedTarget = target?.closest('[name]');
+        // React events from nested portals reach this section, but DOM containment
+        // fails; those controls use the nameless one-write attribution path.
         const name =
           namedTarget && event.currentTarget.contains(namedTarget)
             ? namedTarget.getAttribute('name')
@@ -413,9 +415,10 @@ export const withProvider = function <T extends object>(params: {
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
         if (name && (!baselineCaptured.current || !settingsReady)) {
+          const isRegisteredInteraction = (interactionName: string | null) =>
+            !!interactionName && !!get(form.control._fields, interactionName);
           const matchesInteraction = (interactionName: string | null) => {
-            const registeredInteraction =
-              interactionName && get(form.control._fields, interactionName);
+            const registeredInteraction = isRegisteredInteraction(interactionName);
             return (
               !interactionName ||
               !registeredInteraction ||
@@ -426,12 +429,13 @@ export const withProvider = function <T extends object>(params: {
             ...pendingUserInteractions.current.values(),
           ].some(
             (interaction) =>
-              !!interaction.name && matchesInteraction(interaction.name)
+              isRegisteredInteraction(interaction.name) &&
+              matchesInteraction(interaction.name)
           );
           for (const [id, interaction] of pendingUserInteractions.current) {
             const interactionName = interaction.name;
             if (
-              (!interactionName && hasNamedInteraction) ||
+              (!isRegisteredInteraction(interactionName) && hasNamedInteraction) ||
               !matchesInteraction(interactionName)
             ) {
               continue;
@@ -446,10 +450,7 @@ export const withProvider = function <T extends object>(params: {
               );
             }
             earlyEditedSettings.current.add(key);
-            if (
-              !interactionName ||
-              !get(form.control._fields, interactionName)
-            ) {
+            if (!isRegisteredInteraction(interactionName)) {
               clearTimeout(interaction.timeout);
               pendingUserInteractions.current.delete(id);
             }
