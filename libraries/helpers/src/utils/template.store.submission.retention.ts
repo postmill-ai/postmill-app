@@ -1,3 +1,5 @@
+// Locale noun forms (notably ar/ru/pl) match these values; re-check every
+// retention translation if either number changes.
 export const TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS = {
   image: 7,
   video: 35,
