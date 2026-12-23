@@ -1,7 +1,7 @@
 'use client';
 import 'reflect-metadata';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { FC, useEffect } from 'react';
+import { FC, useEffect, useLayoutEffect, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
@@ -114,7 +114,26 @@ const toInternalValue = (post: any) => ({
 // post mounts <Composer/> — /posts/post, agent chat, Settings → Content → Sets,
 // campaign planning, the calendar edit modal, standalone modal, and the media-tool
 // "send to composer" handoffs.
+type ComposerInstanceProps = ComposerProps & { composerInstanceId: string };
+
 export const Composer: FC<ComposerProps> = (props) => {
+  const [composerInstanceId] = useState(() => makeId(10));
+  const activeComposerInstanceId = useLaunchStore(
+    (state) => state.activeComposerInstanceId
+  );
+  useLayoutEffect(() => {
+    const state = useLaunchStore.getState();
+    state.claimComposerInstance(composerInstanceId);
+    return () => state.releaseComposerInstance(composerInstanceId);
+  }, [composerInstanceId]);
+  useLayoutEffect(() => {
+    if (activeComposerInstanceId !== composerInstanceId) return;
+    const state = useLaunchStore.getState();
+    if (state.seededGroup?.instanceId !== composerInstanceId) {
+      state.reset({ instanceId: composerInstanceId, preserveContext: true });
+    }
+    state.setAllIntegrations(props.allIntegrations || []);
+  }, [activeComposerInstanceId, composerInstanceId, props.allIntegrations]);
   const { setAllIntegrations, setDate, setIsCreateSet, setDummy } =
     useLaunchStore(
       useShallow((state) => ({
@@ -126,6 +145,7 @@ export const Composer: FC<ComposerProps> = (props) => {
     );
 
   useEffect(() => {
+    if (activeComposerInstanceId !== composerInstanceId) return;
     setDummy(!!props.dummy);
     setDate(props.date || newDayjs(undefined, props.timezone));
     setAllIntegrations(props.allIntegrations || []);
@@ -149,12 +169,17 @@ export const Composer: FC<ComposerProps> = (props) => {
     setDate,
     setAllIntegrations,
     setIsCreateSet,
+    activeComposerInstanceId,
+    composerInstanceId,
   ]);
 
-  return <ComposerInner {...props} />;
+  if (activeComposerInstanceId !== composerInstanceId) {
+    return <LoadingComponent />;
+  }
+  return <ComposerInner {...props} composerInstanceId={composerInstanceId} />;
 };
 
-const ComposerInner: FC<ComposerProps> = (props) => {
+const ComposerInner: FC<ComposerInstanceProps> = (props) => {
   const existingData = useExistingData();
   const {
     addOrRemoveSelectedIntegration,
@@ -182,7 +207,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     }))
   );
 
-  useEffect(() => () => reset(), [reset]);
+  useEffect(
+    () => () => reset({ instanceId: props.composerInstanceId }),
+    [reset, props.composerInstanceId]
+  );
 
   // A child effect runs before its parent (React 19), so wait for the parent's
   // integration seed and finish selecting channels before mounting ManageModal.
@@ -190,18 +218,29 @@ const ComposerInner: FC<ComposerProps> = (props) => {
   // state after ComposerInnerInner's cleanup resets the store.
   useEffect(() => {
     if (
-      (seededGroup && seededGroup.group === existingData.group) ||
-      (!integrations.length &&
-        ((props.allIntegrations?.length ?? 0) > 0 ||
-          (props.integrations?.length ?? 0) > 0))
+      seededGroup &&
+      seededGroup.group === existingData.group &&
+      seededGroup.instanceId === props.composerInstanceId
     ) {
       return;
     }
+    const currentIntegrations = useLaunchStore.getState().integrations;
+    if (
+      props.integrations.some(
+        ({ id }) =>
+          !currentIntegrations.some((integration) => integration.id === id)
+      )
+    ) {
+      return;
+    }
+    const selectedChannels = (props.selectedChannels || []).filter((id) =>
+      currentIntegrations.some((integration) => integration.id === id)
+    );
 
     if (props?.set?.posts?.length) {
       for (const post of props?.set?.posts) {
         if (post.integration) {
-          const integration = integrations.find(
+          const integration = currentIntegrations.find(
             (i) => i.id === post.integration.id
           );
           if (integration) {
@@ -245,7 +284,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     if (loadedChannels.length) {
       for (const { root, thread } of loadedChannels) {
         const integrationId = root.integration.id;
-        const integration = integrations.find((i) => i.id === integrationId);
+        const integration = currentIntegrations.find((i) => i.id === integrationId);
         if (!integration) {
           continue;
         }
@@ -266,7 +305,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     } else if (existingData.integration && !isDisconnectedRecovery) {
       // Older payloads may not carry per-root integrations; keep the
       // single-channel fallback for them.
-      const integration = integrations.find(
+      const integration = currentIntegrations.find(
         (i) => i.id === existingData.integration
       );
       if (integration) {
@@ -280,20 +319,21 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       }
     }
 
-    if (props?.selectedChannels?.length) {
-      for (const channel of props.selectedChannels) {
-        const integration = integrations.find((i) => i.id === channel);
+    if (selectedChannels.length) {
+      for (const channel of selectedChannels) {
+        const integration = currentIntegrations.find((i) => i.id === channel);
         if (integration) {
           addOrRemoveSelectedIntegration(integration, {});
         }
       }
     }
 
-    setSeededGroup(existingData.group);
+    setSeededGroup(existingData.group, props.composerInstanceId);
   }, [
     integrations,
     seededGroup,
     setSeededGroup,
+    props.composerInstanceId,
     props.allIntegrations,
     props.integrations,
     props.set,
@@ -310,7 +350,11 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     setCurrent,
   ]);
 
-  if (!seededGroup || seededGroup.group !== existingData.group) {
+  if (
+    !seededGroup ||
+    seededGroup.group !== existingData.group ||
+    seededGroup.instanceId !== props.composerInstanceId
+  ) {
     return null;
   }
 
@@ -325,7 +369,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
   return <ComposerInnerInner {...props} />;
 };
 
-const ComposerInnerInner: FC<ComposerProps> = (props) => {
+const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
   const router = useRouter();
   const existingData = useExistingData();
   const fetch = useFetch();
@@ -504,9 +548,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       );
     }
 
-    setContentInitialized();
+    setContentInitialized(props.composerInstanceId);
     return () => {
-      reset({ preserveContext: true });
+      reset({ preserveContext: true, instanceId: props.composerInstanceId });
     };
   }, [
     existingData,
@@ -522,9 +566,13 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     addGlobalValue,
     reset,
     setContentInitialized,
+    props.composerInstanceId,
   ]);
 
-  if (!contentInitialized || (!global.length && !internal.length)) {
+  if (
+    contentInitialized !== props.composerInstanceId ||
+    (!global.length && !internal.length)
+  ) {
     // Seeding is still in flight (waiting on the auto-signature fetch and the init
     // effect) — show a loader rather than a blank frame.
     return <LoadingComponent />;
