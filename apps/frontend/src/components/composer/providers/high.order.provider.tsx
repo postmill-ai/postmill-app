@@ -321,13 +321,14 @@ export const withProvider = function <T extends object>(params: {
         if (target === event.currentTarget) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
+        const targetName = target?.getAttribute('name');
         const namedTarget = target?.closest('[name]');
-        // React events from nested portals reach this section, but DOM containment
-        // fails; those controls use the nameless one-write attribution path.
         const name =
-          namedTarget && event.currentTarget.contains(namedTarget)
-            ? namedTarget.getAttribute('name')
-            : null;
+          targetName && get(form.control._fields, targetName)
+            ? targetName
+            : namedTarget && event.currentTarget.contains(namedTarget)
+              ? namedTarget.getAttribute('name')
+              : null;
         // Slow network writes beyond this bound are treated as initialization.
         const timeout = setTimeout(() => {
           pendingUserInteractions.current.delete(id);
@@ -452,7 +453,11 @@ export const withProvider = function <T extends object>(params: {
             earlyEditedSettings.current.add(key);
             if (!isRegisteredInteraction(interactionName)) {
               clearTimeout(interaction.timeout);
-              pendingUserInteractions.current.delete(id);
+              // A single action may write several fields synchronously. Close its
+              // one-shot attribution after the current task, then let no other write
+              // claim this interaction.
+              queueMicrotask(() => pendingUserInteractions.current.delete(id));
+              break;
             }
           }
         }

@@ -14,6 +14,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { useFormContext } from 'react-hook-form';
+import { createPortal } from 'react-dom';
 import { withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
@@ -251,6 +252,33 @@ const AttributionScopeProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const PortalInteractionSettings = () => {
+  const { register, setValue } = useFormContext();
+  const [host, setHost] = React.useState<HTMLElement | null>(null);
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue('post_type', 'story', { shouldDirty: true })
+  );
+  React.useEffect(() => {
+    const element = document.createElement('div');
+    document.body.appendChild(element);
+    setHost(element);
+    return () => element.remove();
+  }, []);
+  return host
+    ? createPortal(
+        <input aria-label="Portal title" {...register('title')} />,
+        host
+      )
+    : null;
+};
+
+const PortalInteractionProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: PortalInteractionSettings,
+  maximumCharacters: 100,
+});
+
 const DeferredSettings = () => {
   const { register, setValue } = useFormContext();
   const [writeFromEffect, setWriteFromEffect] = React.useState(false);
@@ -442,7 +470,10 @@ const renderDeferredProvider = () => {
   return ref;
 };
 
-const renderAttributionScopeProvider = (namedOuterWrapper = false) => {
+const renderAttributionScopeProvider = (
+  namedOuterWrapper = false,
+  portal = false
+) => {
   const scopedChannel = {
     ...channel,
     id: 'attribution-scope-channel',
@@ -471,7 +502,13 @@ const renderAttributionScopeProvider = (namedOuterWrapper = false) => {
     data: { internalPlugs: [] },
     isLoading: false,
   }));
-  render(<AttributionScopeProvider id={scopedChannel.id} ref={ref} />);
+  render(
+    portal ? (
+      <PortalInteractionProvider id={scopedChannel.id} ref={ref} />
+    ) : (
+      <AttributionScopeProvider id={scopedChannel.id} ref={ref} />
+    )
+  );
   return ref;
 };
 
@@ -758,10 +795,11 @@ describe('withProvider selection lifecycle', () => {
     const ref = renderAttributionScopeProvider();
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
     fireEvent.click(await screen.findByTestId('unregistered-interaction'));
-    act(() => {
+    await act(async () => {
       mocks.programmaticWrite();
-      mocks.secondaryProgrammaticWrite();
+      await Promise.resolve();
     });
+    act(() => mocks.secondaryProgrammaticWrite());
 
     const baseline = ref?.current.getBaselineSettings();
     expect(baseline.post_type).toBe('post');
@@ -786,6 +824,41 @@ describe('withProvider selection lifecycle', () => {
     const ref = renderAttributionScopeProvider(true);
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
     fireEvent.click(await screen.findByTestId('nameless-interaction'));
+    await act(async () => {
+      mocks.programmaticWrite();
+      await Promise.resolve();
+    });
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('Initialized title');
+  });
+
+  it.each([
+    ['an unregistered and a nameless interaction', ['unregistered-interaction', 'nameless-interaction']],
+    ['two nameless interactions', ['nameless-interaction', 'nameless-interaction']],
+  ])('preserves a later write after %s', async (_label, interactions) => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    for (const interaction of interactions) {
+      fireEvent.click(await screen.findByTestId(interaction));
+    }
+    await act(async () => {
+      mocks.programmaticWrite();
+      await Promise.resolve();
+    });
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('');
+  });
+
+  it('keeps one one-shot interaction open for synchronous writes from one action', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('unregistered-interaction'));
     act(() => {
       mocks.programmaticWrite();
       mocks.secondaryProgrammaticWrite();
@@ -793,7 +866,20 @@ describe('withProvider selection lifecycle', () => {
 
     const baseline = ref?.current.getBaselineSettings();
     expect(baseline.post_type).toBe('post');
-    expect(baseline.title).toBe('Initialized title');
+    expect(baseline.title).toBe('');
+  });
+
+  it('keeps a registered target name when a nested portal escapes DOM containment', async () => {
+    const ref = renderAttributionScopeProvider(false, true);
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    const input = await screen.findByLabelText('Portal title');
+    expect(
+      document.querySelector('section[data-id="attribution-scope-channel"]')?.contains(input)
+    ).toBe(false);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    act(() => mocks.programmaticWrite());
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('story');
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {
