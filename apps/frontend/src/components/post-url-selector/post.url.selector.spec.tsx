@@ -107,6 +107,33 @@ describe('Canonical post selector', () => {
     ).toBeTruthy();
   });
 
+  it('shows an error when the earlier-posts request fails', async () => {
+    mocks.fetch.mockRejectedValue(new Error('Network unavailable'));
+    const { container } = render(<CanonicalHarness />);
+
+    await openPicker(container);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't load earlier posts",
+    );
+  });
+
+  it('shows an error when the earlier-posts response is not an array', async () => {
+    mocks.fetch.mockResolvedValue({
+      json: vi.fn().mockResolvedValue({
+        statusCode: 500,
+        message: 'Internal server error',
+      }),
+    });
+    const { container } = render(<CanonicalHarness />);
+
+    await openPicker(container);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't load earlier posts",
+    );
+  });
+
   it('keeps the saved canonical value and a clean form when cancelled', async () => {
     const { container } = render(<CanonicalHarness />);
     const input = screen.getByRole('textbox') as HTMLInputElement;

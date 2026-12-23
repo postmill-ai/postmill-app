@@ -1121,6 +1121,7 @@
   "cli_step_set_env_var": "Задайте ваш API-ключ как переменную окружения",
   "select_post_before": "Выбрать публикацию до {{date}}",
   "no_posts_before": "Нет публикаций до {{date}}",
+  "could_not_load_earlier_posts": "Не удалось загрузить предыдущие публикации",
   "add_signature_title": "Добавить подпись",
   "UGC": "UGC",
   "account_menu": "Меню аккаунта",

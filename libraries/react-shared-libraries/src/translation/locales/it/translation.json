@@ -1118,6 +1118,7 @@
   "cli_step_set_env_var": "Imposta la tua chiave API come variabile d'ambiente",
   "select_post_before": "Seleziona post prima del {{date}}",
   "no_posts_before": "Nessun post prima del {{date}}",
+  "could_not_load_earlier_posts": "Impossibile caricare i post precedenti",
   "add_signature_title": "Aggiungi firma",
   "UGC": "UGC",
   "account_menu": "Menu account",

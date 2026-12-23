@@ -1115,6 +1115,7 @@
   "cli_step_set_env_var": "Legen Sie Ihren API-Schlüssel als Umgebungsvariable fest",
   "select_post_before": "Beitrag vor {{date}} auswählen",
   "no_posts_before": "Keine Beiträge vor {{date}}",
+  "could_not_load_earlier_posts": "Frühere Beiträge konnten nicht geladen werden",
   "add_signature_title": "Signatur hinzufügen",
   "UGC": "UGC",
   "account_menu": "Kontomenü",

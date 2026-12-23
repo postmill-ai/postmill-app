@@ -1115,6 +1115,7 @@
   "cli_step_set_env_var": "Đặt khóa API của bạn làm biến môi trường",
   "select_post_before": "Chọn bài đăng trước {{date}}",
   "no_posts_before": "Không có bài đăng trước {{date}}",
+  "could_not_load_earlier_posts": "Không thể tải các bài đăng trước đó",
   "add_signature_title": "Thêm chữ ký",
   "UGC": "UGC",
   "account_menu": "Menu tài khoản",

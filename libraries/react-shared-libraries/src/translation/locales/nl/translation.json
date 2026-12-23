@@ -1115,6 +1115,7 @@
   "cli_step_set_env_var": "Stel je API-sleutel in als omgevingsvariabele",
   "select_post_before": "Selecteer bericht vóór {{date}}",
   "no_posts_before": "Geen berichten vóór {{date}}",
+  "could_not_load_earlier_posts": "Kan eerdere berichten niet laden",
   "add_signature_title": "Handtekening toevoegen",
   "UGC": "UGC",
   "account_menu": "Accountmenu",

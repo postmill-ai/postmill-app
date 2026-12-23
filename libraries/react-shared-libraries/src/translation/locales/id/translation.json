@@ -1115,6 +1115,7 @@
   "cli_step_set_env_var": "Atur kunci API Anda sebagai variabel lingkungan",
   "select_post_before": "Pilih postingan sebelum {{date}}",
   "no_posts_before": "Tidak ada postingan sebelum {{date}}",
+  "could_not_load_earlier_posts": "Tidak dapat memuat postingan sebelumnya",
   "add_signature_title": "Tambahkan tanda tangan",
   "UGC": "UGC",
   "account_menu": "Menu akun",

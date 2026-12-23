@@ -1125,6 +1125,7 @@
   "cli_step_set_env_var": "Set your API key as an environment variable",
   "select_post_before": "Select Post Before {{date}}",
   "no_posts_before": "No posts before {{date}}",
+  "could_not_load_earlier_posts": "Couldn't load earlier posts",
   "add_signature_title": "Add Signature",
   "UGC": "UGC",
   "account_menu": "Account menu",

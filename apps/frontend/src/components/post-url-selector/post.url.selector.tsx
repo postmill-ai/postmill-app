@@ -93,12 +93,21 @@ export const PostSelector: FC<{
     },
     [onClose, onSelect],
   );
-  const { data: loadData, isLoading } = useSWR('old-posts', fetchOldPosts);
+  const {
+    data: loadData,
+    error,
+    isLoading,
+  } = useSWR('old-posts', fetchOldPosts);
+  const loadFailed =
+    !!error || (loadData !== undefined && !Array.isArray(loadData));
   const data = useMemo(() => {
+    if (!Array.isArray(loadData)) {
+      return undefined;
+    }
     if (!only) {
       return loadData;
     }
-    return loadData?.filter((p: any) => p.integration.type === only);
+    return loadData.filter((p: any) => p.integration.type === only);
   }, [loadData, only]);
 
   const t = useT();
@@ -165,7 +174,15 @@ export const PostSelector: FC<{
                 {t('loading_ellipsis', 'Loading…')}
               </div>
             )}
-            {!noModal && !isLoading && data?.length === 0 && (
+            {!noModal && loadFailed && (
+              <div role="alert" className="mt-[20px] text-dangerText">
+                {t(
+                  'could_not_load_earlier_posts',
+                  "Couldn't load earlier posts",
+                )}
+              </div>
+            )}
+            {!noModal && !isLoading && !loadFailed && data?.length === 0 && (
               <div className="mt-[20px] text-newTableText">
                 {t('no_posts_before', 'No posts before {{date}}', {
                   date: formattedDate,
