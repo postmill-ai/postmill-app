@@ -699,10 +699,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     }
     for (const current of providerFormReadiness) {
       const previous = previousReadiness.get(current.id);
+      const selected = selectedIntegrations.find(
+        ({ integration }) => integration.id === current.id
+      );
       if (
         previous === true &&
         !current.ready &&
-        dirtyBaselineCaptured.current
+        dirtyBaselineCaptured.current &&
+        (selected?.ref?.current?.hasRecoverySnapshot?.() ?? true)
       ) {
         providerRecoveryChannels.current.add(current.id);
       }
@@ -716,9 +720,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           recoveredChannels.push(current.id);
         }
       }
-      const selected = selectedIntegrations.find(
-        ({ integration }) => integration.id === current.id
-      );
       if (
         current.ready &&
         dirtyBaselineCaptured.current &&

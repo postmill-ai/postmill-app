@@ -1440,6 +1440,41 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(true);
   });
 
+  it('preserves an edit to a remaining plug when another plug is removed', async () => {
+    h.internalPlugs = [{ identifier: 'stay' }, { identifier: 'gone' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.change(
+      document.querySelector('select[name="plug--stay--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+
+    h.internalPlugs = [{ identifier: 'stay' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(h.form.getValues()['plug--gone--delay']).toBeUndefined()
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings['plug--stay--delay']).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
   it('keeps saved plug configuration that the first catalog response omits', async () => {
     h.internalPlugs = [{ identifier: 'available' }];
     useLaunchStore.getState().setSelectedIntegrations([

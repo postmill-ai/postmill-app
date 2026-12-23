@@ -585,6 +585,7 @@ export const withProvider = function <T extends object>(params: {
         },
         isSettingsReady: () => settingsReady,
         needsRecovery: () => recoveryRequested.current,
+        hasRecoverySnapshot: () => preRecoverySettings.current !== null,
         getBaselineSettings: () => {
           const settings = readBaselineSettings();
           capturedBaselineSettings.current = structuredClone(settings);
