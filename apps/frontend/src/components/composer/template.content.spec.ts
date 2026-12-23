@@ -342,6 +342,33 @@ describe('buildTemplateFallback', () => {
     ]);
   });
 
+  it.each(['x', 'linkedin'])(
+    'uses first-root shared settings when the fallback opens %s',
+    (openedChannelId) => {
+      const result = buildTemplateFallback(
+        {
+          group: 'group-1',
+          integration: openedChannelId,
+          settings: { post_type: 'story' },
+          posts: [
+            {
+              id: 'post-1',
+              integrationId: 'x',
+              settings: JSON.stringify({ post_type: 'story' }),
+            },
+            { id: 'post-2', integrationId: 'linkedin', settings: null },
+          ],
+        },
+        [x, linkedin],
+      );
+
+      expect(result.posts).toEqual([
+        expect.objectContaining({ settings: { post_type: 'story' } }),
+        expect.objectContaining({ settings: {} }),
+      ]);
+    },
+  );
+
   it('marks a mixed group unavailable instead of supplying an unsafe fallback', () => {
     const result = buildTemplateFallback(
       {
