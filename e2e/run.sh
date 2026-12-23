@@ -13,6 +13,7 @@ echo "==> Running tests..."
 docker run --rm \
   --network=host \
   -v "${SCRIPT_DIR}:/e2e" \
+  -v /e2e/node_modules \
   -w /e2e \
   -e CI=1 \
   "${IMAGE}" \
