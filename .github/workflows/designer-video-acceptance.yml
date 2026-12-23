@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
-          pnpm --dir e2e install --ignore-workspace --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
       - name: Install Chromium
         run: pnpm --dir e2e exec playwright install --with-deps chromium
       - name: Build production frontend

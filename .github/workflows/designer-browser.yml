@@ -125,7 +125,7 @@ jobs:
           path: apps/frontend/.next
 
       - name: Install Playwright dependencies
-        run: pnpm --dir e2e install --ignore-workspace --frozen-lockfile
+        run: pnpm --dir e2e install --frozen-lockfile
 
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages

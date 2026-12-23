@@ -123,7 +123,7 @@ TZ-naive and run under `TZ=UTC`.
 ## E2E (`e2e/`)
 
 Playwright (`@playwright/test 1.58.2`, separate `e2e/package.json` outside the pnpm
-workspace scripts — install it standalone with `pnpm install --ignore-workspace`;
+workspace scripts — install it standalone with `pnpm install`;
 `@axe-core/playwright` for the a11y audit config). `playwright.config.ts`:
 `testDir: ./tests`, `workers: 1`, `retries: 1`, `baseURL: https://app.postmill.ai`
 (live deployment — E2E specs exercise the real app, not a local boot), a `setup` project
@@ -224,7 +224,7 @@ run the destructive seed. The suite blocks generation POSTs and only reuses exis
 artifacts; it does not submit paid generations. Logs are limited to provider, model, job
 status, sanitized errors, and decoded artifact metadata (never artifact URLs or secrets).
 
-Run from `e2e/` after `pnpm install --ignore-workspace`. To exercise an existing completed
+Run from `e2e/` after `pnpm install`. To exercise an existing completed
 video job, its queue preview, and the Designer handoff:
 
 ```bash
@@ -323,7 +323,7 @@ and an upload retry must reuse its cached blob. Diagnostics are limited to stage
 scale/status/kind. Automatic retry is limited to one transient static-render attempt — never upload,
 paid video, or provider retries.
 
-Run from `e2e/` after `pnpm install --ignore-workspace`, supplying the appropriate deployment and
+Run from `e2e/` after `pnpm install`, supplying the appropriate deployment and
 design ID. Example for one authorized background-removal operation on a QA deployment:
 
 ```bash
