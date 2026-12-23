@@ -112,8 +112,25 @@ vi.mock(
 );
 
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
-  InternalChannels: ({ onReady }: any) => (
-    <button data-testid="internal-channels-ready" onClick={onReady} />
+  InternalChannels: ({
+    plugs,
+    onReady,
+    omittedSavedPlugs = [],
+    onRemoveSavedPlug,
+  }: any) => (
+    <>
+      <button data-testid="internal-channels-ready" onClick={onReady} />
+      {plugs.map((plug: any) => (
+        <div key={plug.identifier} data-testid={`plug-${plug.identifier}`} />
+      ))}
+      {omittedSavedPlugs.map((plug: any) => (
+        <div key={plug.identifier} data-testid={`omitted-plug-${plug.identifier}`}>
+          <button onClick={() => onRemoveSavedPlug(plug.identifier)}>
+            Remove from post
+          </button>
+        </div>
+      ))}
+    </>
   ),
 }));
 
@@ -603,6 +620,36 @@ const renderAttributionScopeProvider = (
     )
   );
   return ref;
+};
+
+const renderSavedOmissionProvider = (getPlugs: () => any[]) => {
+  const savedChannel = {
+    ...channel,
+    id: 'saved-omission-channel',
+    identifier: 'saved-omission-test',
+  };
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([savedChannel]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(savedChannel, {
+    post_type: 'post',
+    title: '',
+    'plug--saved--active': true,
+    'plug--saved--delay': '3600000',
+  });
+  useLaunchStore.getState().setCurrent(savedChannel.id);
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  mocks.swr.mockImplementation(() => ({
+    data: { internalPlugs: getPlugs() },
+    isLoading: false,
+  }));
+  const view = render(
+    <AttributionScopeProvider id={savedChannel.id} ref={ref} />
+  );
+  return { ref, view };
 };
 
 const renderThreadsSettings = (savedPlugs: any[] = []) => {
@@ -1110,6 +1157,42 @@ describe('withProvider selection lifecycle', () => {
     });
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
+  it('removes an omitted saved plug without restoring it if the catalog returns it', async () => {
+    let catalog: any[] = [];
+    const { ref, view } = renderSavedOmissionProvider(() => catalog);
+    await screen.findByTestId('omitted-plug-saved');
+    expect(
+      ref?.current.getValues().settings['plug--saved--delay']
+    ).toBe('3600000');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from post' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('omitted-plug-saved')).toBeNull();
+      expect(
+        ref?.current.getValues().settings['plug--saved--delay']
+      ).toBeUndefined();
+    });
+
+    catalog = [
+      {
+        identifier: 'saved',
+        title: 'Saved automation',
+        description: 'Returned',
+        pickIntegration: [],
+        fields: [],
+      },
+    ];
+    view.rerender(
+      <AttributionScopeProvider id="saved-omission-channel" ref={ref} />
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(screen.queryByTestId('omitted-plug-saved')).toBeNull();
+    expect(screen.queryByTestId('plug-saved')).toBeNull();
+    expect(
+      ref?.current.getValues().settings['plug--saved--delay']
+    ).toBeUndefined();
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {

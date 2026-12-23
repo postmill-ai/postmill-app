@@ -9185,5 +9185,7 @@
   "billing_subscription_ended_title": "Assinatura encerrada",
   "billing_subscription_ended_description": "Sua assinatura foi encerrada. Atualize seu método de pagamento ou escolha um novo plano para continuar.",
   "composer_close_current_before_stacking": "Feche a publicação atual antes de abrir outro editor.",
-  "billing_update_payment_method": "Atualizar método de pagamento"
+  "billing_update_payment_method": "Atualizar método de pagamento",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

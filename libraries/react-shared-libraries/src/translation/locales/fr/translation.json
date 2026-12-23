@@ -9185,5 +9185,7 @@
   "billing_subscription_ended_title": "Abonnement terminé",
   "billing_subscription_ended_description": "Votre abonnement est terminé. Mettez à jour votre moyen de paiement ou choisissez un nouveau forfait pour continuer.",
   "composer_close_current_before_stacking": "Fermez la publication actuelle avant d’ouvrir un autre éditeur.",
-  "billing_update_payment_method": "Mettre à jour le moyen de paiement"
+  "billing_update_payment_method": "Mettre à jour le moyen de paiement",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

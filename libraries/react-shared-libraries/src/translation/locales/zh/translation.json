@@ -9177,5 +9177,7 @@
   "billing_subscription_ended_title": "订阅已结束",
   "billing_subscription_ended_description": "您的订阅已结束。请更新付款方式或选择新方案以继续。",
   "composer_close_current_before_stacking": "请先关闭当前帖子，再打开另一个编辑器。",
-  "billing_update_payment_method": "更新付款方式"
+  "billing_update_payment_method": "更新付款方式",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

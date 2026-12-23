@@ -9357,5 +9357,7 @@
   "billing_subscription_ended_title": "Subskrypcja zakończona",
   "billing_subscription_ended_description": "Twoja subskrypcja zakończyła się. Zaktualizuj metodę płatności lub wybierz nowy plan, aby kontynuować.",
   "composer_close_current_before_stacking": "Zamknij bieżący post przed otwarciem innego edytora.",
-  "billing_update_payment_method": "Zaktualizuj metodę płatności"
+  "billing_update_payment_method": "Zaktualizuj metodę płatności",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

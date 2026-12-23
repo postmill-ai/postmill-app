@@ -10,6 +10,7 @@ import { Select } from '@postmill-ai/react/form/select';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { Input } from '@postmill-ai/react/form/input';
 import { Textarea } from '@postmill-ai/react/form/textarea';
+import { Button } from '@postmill-ai/react/form/button';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -47,7 +48,14 @@ const delayOptions = [
     value: 86400000,
   },
 ];
+type OmittedSavedPlug = {
+  identifier: string;
+  values: Record<string, unknown>;
+};
+
 type InternalChannelsProps = {
+  omittedSavedPlugs?: OmittedSavedPlug[];
+  onRemoveSavedPlug?: (identifier: string) => void;
   plugs: {
     identifier: string;
     title: string;
@@ -64,7 +72,49 @@ type InternalChannelsProps = {
   onReady?: () => void;
 };
 
-const InternalChannelsList: FC<InternalChannelsProps> = ({ plugs, onReady }) => {
+const settingText = (value: unknown) =>
+  typeof value === 'string' ? value : JSON.stringify(value);
+
+const OmittedSavedPlugCard: FC<{
+  plug: OmittedSavedPlug;
+  onRemove?: (identifier: string) => void;
+}> = ({ plug, onRemove }) => {
+  const t = useT();
+  return (
+    <div
+      data-testid={`omitted-plug-${plug.identifier}`}
+      className="flex flex-col gap-[10px] border-newTableBorder border p-[15px] rounded-lg"
+    >
+      <div className="font-[500]">{plug.identifier}</div>
+      <div className="text-[12px] text-newTableText">
+        {t(
+          'saved_plug_unavailable',
+          'This saved automation is no longer listed. Its settings still apply until you remove it.'
+        )}
+      </div>
+      <dl className="text-[12px]">
+        {Object.entries(plug.values).map(([key, value]) => (
+          <div key={key} className="flex gap-[8px]">
+            <dt>{key.slice(`plug--${plug.identifier}--`.length)}</dt>
+            <dd className="break-all">{settingText(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      {onRemove && (
+        <Button secondary onClick={() => onRemove(plug.identifier)}>
+          {t('remove_saved_plug', 'Remove from post')}
+        </Button>
+      )}
+    </div>
+  );
+};
+
+const InternalChannelsList: FC<InternalChannelsProps> = ({
+  plugs,
+  onReady,
+  omittedSavedPlugs = [],
+  onRemoveSavedPlug,
+}) => {
   const readyPlugs = useRef(new Set<string>());
   const handlePlugReady = useCallback(
     (identifier: string) => {
@@ -75,10 +125,20 @@ const InternalChannelsList: FC<InternalChannelsProps> = ({ plugs, onReady }) => 
     },
     [plugs, onReady]
   );
+  useEffect(() => {
+    if (!plugs.length) onReady?.();
+  }, [plugs, onReady]);
   return (
     <div>
       {plugs.map((plug) => (
         <Plug plug={plug} key={plug.identifier} onReady={handlePlugReady} />
+      ))}
+      {omittedSavedPlugs.map((plug) => (
+        <OmittedSavedPlugCard
+          key={plug.identifier}
+          plug={plug}
+          onRemove={onRemoveSavedPlug}
+        />
       ))}
     </div>
   );
@@ -173,6 +233,7 @@ const Plug: FC<{
   return (
     <div
       key={plug.title}
+      data-testid={`plug-${plug.identifier}`}
       className="flex flex-col gap-[10px] border-newTableBorder border p-[15px] rounded-lg"
     >
       <div className="flex items-center">

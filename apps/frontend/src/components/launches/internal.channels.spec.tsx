@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { describe, expect, it, vi } from 'vitest';
 import { InternalChannels } from './internal.channels';
@@ -23,14 +23,23 @@ const plug = (identifier: string) => ({
 const Harness = ({
   plugs,
   onReady,
+  omittedSavedPlugs = [],
+  onRemoveSavedPlug,
 }: {
   plugs: ReturnType<typeof plug>[];
   onReady: () => void;
+  omittedSavedPlugs?: { identifier: string; values: Record<string, unknown> }[];
+  onRemoveSavedPlug?: (identifier: string) => void;
 }) => {
   const form = useForm();
   return (
     <FormProvider {...form}>
-      <InternalChannels plugs={plugs} onReady={onReady} />
+      <InternalChannels
+        plugs={plugs}
+        onReady={onReady}
+        omittedSavedPlugs={omittedSavedPlugs}
+        onRemoveSavedPlug={onRemoveSavedPlug}
+      />
     </FormProvider>
   );
 };
@@ -45,5 +54,36 @@ describe('InternalChannels readiness', () => {
     view.rerender(<Harness plugs={[plug('plug-b')]} onReady={onReady} />);
 
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows omitted saved settings read-only and offers removal', async () => {
+    const onReady = vi.fn();
+    const onRemove = vi.fn();
+    render(
+      <Harness
+        plugs={[]}
+        onReady={onReady}
+        omittedSavedPlugs={[
+          {
+            identifier: 'saved',
+            values: {
+              'plug--saved--active': true,
+              'plug--saved--delay': '3600000',
+              'plug--saved--integrations': [{ id: 'channel-1' }],
+            },
+          },
+        ]}
+        onRemoveSavedPlug={onRemove}
+      />
+    );
+
+    const card = await screen.findByTestId('omitted-plug-saved');
+    expect(card.textContent).toContain('saved');
+    expect(card.textContent).toContain('delay');
+    expect(card.textContent).toContain('3600000');
+    expect(card.textContent).toContain('channel-1');
+    expect(card.querySelector('input, textarea, select')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from post' }));
+    expect(onRemove).toHaveBeenCalledWith('saved');
   });
 });

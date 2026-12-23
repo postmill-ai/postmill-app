@@ -264,6 +264,9 @@ export const withProvider = function <T extends object>(params: {
       { shouldRetryOnError: shouldRetryReadError }
     );
     const [internalPlugsReady, setInternalPlugsReady] = useState(false);
+    const [removedSavedPlugs, setRemovedSavedPlugs] = useState<Set<string>>(
+      new Set()
+    );
 
     const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
@@ -502,6 +505,7 @@ export const withProvider = function <T extends object>(params: {
       previousFormValues.current = structuredClone(form.getValues());
       baselineCaptured.current = false;
       clearPendingUserInteractions();
+      setRemovedSavedPlugs(new Set());
     }, [
       form,
       selectedIntegration.integration.identifier,
@@ -796,6 +800,50 @@ export const withProvider = function <T extends object>(params: {
         clearPendingUserInteractions,
       ]
     );
+    const removeSavedPlug = useCallback(
+      (identifier: string) => {
+        setRemovedSavedPlugs((current) => new Set(current).add(identifier));
+        for (const key of Object.keys(form.getValues())) {
+          if (key.startsWith(`plug--${identifier}--`)) {
+            form.unregister(key);
+          }
+        }
+        recoveryRequested.current = true;
+        bumpSettingsRevision();
+      },
+      [form, bumpSettingsRevision]
+    );
+    const catalogPlugs = Array.isArray(data?.internalPlugs)
+      ? data.internalPlugs
+      : [];
+    const visibleInternalPlugs = catalogPlugs.filter(
+      (plug: { identifier: string }) => !removedSavedPlugs.has(plug.identifier)
+    );
+    const savedSettings = selectedIntegration.settings || {};
+    const savedIdentifiers = new Set(
+      Object.keys(savedSettings).flatMap((key) => {
+        const match = /^plug--(.+?)--/.exec(key);
+        return match ? [match[1]] : [];
+      })
+    );
+    const omittedSavedPlugs = (
+      Array.isArray(data?.internalPlugs) ? [...savedIdentifiers] : []
+    )
+      .filter(
+        (identifier) =>
+          !removedSavedPlugs.has(identifier) &&
+          !catalogPlugs.some(
+            (plug: { identifier: string }) => plug.identifier === identifier
+          )
+      )
+      .map((identifier) => ({
+        identifier,
+        values: Object.fromEntries(
+          Object.entries(savedSettings).filter(([key]) =>
+            key.startsWith(`plug--${identifier}--`)
+          )
+        ),
+      }));
 
     return (
       <IntegrationContext.Provider
@@ -860,7 +908,9 @@ export const withProvider = function <T extends object>(params: {
                   }
                 />
               ))}
-            {(SettingsComponent || !!data?.internalPlugs?.length) &&
+            {(SettingsComponent ||
+              !!visibleInternalPlugs.length ||
+              !!omittedSavedPlugs.length) &&
               settingsTarget &&
               createPortal(
                 <section
@@ -904,12 +954,16 @@ export const withProvider = function <T extends object>(params: {
                       integration={selectedIntegration.integration}
                     />
                   )}
-                  {!!data?.internalPlugs?.length && !dummy && (
-                    <InternalChannels
-                      plugs={data.internalPlugs}
-                      onReady={() => setInternalPlugsReady(true)}
-                    />
-                  )}
+                  {(!!visibleInternalPlugs.length ||
+                    !!omittedSavedPlugs.length) &&
+                    !dummy && (
+                      <InternalChannels
+                        plugs={visibleInternalPlugs}
+                        omittedSavedPlugs={omittedSavedPlugs}
+                        onRemoveSavedPlug={removeSavedPlug}
+                        onReady={() => setInternalPlugsReady(true)}
+                      />
+                    )}
                 </section>,
                 settingsTarget
               )}

@@ -9177,5 +9177,7 @@
   "billing_subscription_ended_title": "Abonelik sona erdi",
   "billing_subscription_ended_description": "Aboneliğiniz sona erdi. Devam etmek için ödeme yönteminizi güncelleyin veya yeni bir plan seçin.",
   "composer_close_current_before_stacking": "Başka bir düzenleyici açmadan önce mevcut gönderiyi kapatın.",
-  "billing_update_payment_method": "Ödeme Yöntemini Güncelle"
+  "billing_update_payment_method": "Ödeme Yöntemini Güncelle",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }
