@@ -699,7 +699,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     }
     for (const current of providerFormReadiness) {
       const previous = previousReadiness.get(current.id);
-      if (previous === true && !current.ready) {
+      const selected = selectedIntegrations.find(
+        ({ integration }) => integration.id === current.id
+      );
+      if (
+        previous === true &&
+        !current.ready &&
+        dirtyBaselineCaptured.current &&
+        (selected?.ref?.current?.hasRecoverySnapshot?.() ?? true)
+      ) {
         providerRecoveryChannels.current.add(current.id);
       }
       if (
@@ -711,6 +719,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (providerRecoveryChannels.current.delete(current.id)) {
           recoveredChannels.push(current.id);
         }
+      }
+      if (
+        current.ready &&
+        dirtyBaselineCaptured.current &&
+        selected?.ref?.current?.needsRecovery?.() &&
+        !recoveredChannels.includes(current.id)
+      ) {
+        recoveredChannels.push(current.id);
       }
     }
     const foldDesignData =

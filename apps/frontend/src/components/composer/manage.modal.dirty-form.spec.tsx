@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   internalPlugsError: null as Error | null,
   secondInternalPlugsError: null as Error | null,
   swrOptions: null as any,
+  form: null as any,
+  holdReady: false,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -246,10 +248,13 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
             `plug--${plug.identifier}--integrations`,
             plug.integrations ?? []
           );
+          if (plug.delay !== undefined) {
+            form.setValue(`plug--${plug.identifier}--delay`, plug.delay);
+          }
         });
       }, [form, plugs]);
       React.useEffect(() => {
-        if (loaded) onReady?.();
+        if (loaded && !h.holdReady) onReady?.();
       }, [loaded, onReady]);
       if (!loaded) return null;
       return plugs.map((plug: any) => (
@@ -274,9 +279,15 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
     },
   };
 });
-vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', () => ({
-  ChannelGlobalPlugs: () => null,
-}));
+vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', async () => {
+  const { useFormContext } = await import('react-hook-form');
+  return {
+    ChannelGlobalPlugs: () => {
+      h.form = useFormContext();
+      return null;
+    },
+  };
+});
 vi.mock('@postmill-ai/frontend/components/composer/providers/facebook/facebook.preview', () => ({
   FacebookPreview: () => null,
 }));
@@ -364,6 +375,8 @@ describe('ManageModal provider-form dirty baseline', () => {
     h.internalPlugsError = null;
     h.secondInternalPlugsError = null;
     h.swrOptions = null;
+    h.form = null;
+    h.holdReady = false;
     useLaunchStore.getState().reset();
     useLaunchStore.getState().setAllIntegrations([channel, secondChannel, nestedChannel]);
     useLaunchStore
@@ -1336,4 +1349,268 @@ describe('ManageModal provider-form dirty baseline', () => {
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(true);
   });
+
+  it('uses one pre-recovery snapshot across two plug data changes', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.holdReady = true;
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'first-change' }];
+    view.rerender(composer());
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.isSettingsReady()).toBe(false);
+      expect(provider.getValues().settings['plug--first-change--delay']).toBe(
+        '0'
+      );
+    });
+
+    h.internalPlugs = [
+      { identifier: 'first-change' },
+      { identifier: 'second-change' },
+    ];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        h.form.getValues()['plug--second-change--delay']
+      ).toBe('0')
+    );
+    h.holdReady = false;
+    view.rerender(composer());
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.isSettingsReady()).toBe(true);
+      expect(
+        provider.getValues().settings['plug--second-change--delay']
+      ).toBe('0');
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('drops a user-edited plug from the baseline when revalidation removes it', async () => {
+    h.internalPlugs = [
+      { identifier: 'edit-remove' },
+      { identifier: 'remaining' },
+    ];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const delay = document.querySelector(
+      'select[name="plug--edit-remove--delay"]'
+    )!;
+    fireEvent.change(delay, { target: { value: '3600000' } });
+
+    h.internalPlugs = [{ identifier: 'remaining' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--edit-remove--delay']
+    ).toBeUndefined();
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('preserves an edit to a remaining plug when another plug is removed', async () => {
+    h.internalPlugs = [{ identifier: 'stay' }, { identifier: 'gone' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.change(
+      document.querySelector('select[name="plug--stay--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+
+    h.internalPlugs = [{ identifier: 'stay' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(h.form.getValues()['plug--gone--delay']).toBeUndefined()
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings['plug--stay--delay']).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('keeps saved plug configuration that the first catalog response omits', async () => {
+    h.internalPlugs = [{ identifier: 'available' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--saved--delay']
+    ).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('refolds an untouched baseline when revalidation empties the plug list', async () => {
+    h.internalPlugs = [{ identifier: 'remove-clean' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings['plug--remove-clean--delay']
+      ).toBeUndefined()
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('drops a recovered early-edited plug when the next response removes it', async () => {
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.holdReady = true;
+    h.internalPlugs = [{ identifier: 'early-remove' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        document.querySelector('select[name="plug--early-remove--delay"]')
+      ).not.toBeNull()
+    );
+    fireEvent.change(
+      document.querySelector('select[name="plug--early-remove--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(h.form.getValues()['plug--early-remove--delay']).toBeUndefined()
+    );
+    h.holdReady = false;
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings['plug--early-remove--delay']).toBeUndefined();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('uses dirty-check normalization when recovering an empty value', async () => {
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      h.form.setValue('plug--normalized-plug--delay', '');
+    });
+
+    h.internalPlugs = [
+      { identifier: 'normalized-plug', delay: '3600000' },
+    ];
+    view.rerender(composer());
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.isSettingsReady()).toBe(true);
+      expect(
+        provider.getValues().settings['plug--normalized-plug--delay']
+      ).toBe('3600000');
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
 });
