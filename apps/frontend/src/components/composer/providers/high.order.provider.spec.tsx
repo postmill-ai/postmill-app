@@ -18,6 +18,9 @@ import { createPortal } from 'react-dom';
 import { sameNormalizedValue, withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
+import LemmyProvider from './lemmy/lemmy.provider';
+import WarpcastProvider from './warpcast/warpcast.provider';
+import { Canonical } from '@postmill-ai/react/form/canonical';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -36,6 +39,12 @@ const mocks = vi.hoisted(() => ({
   programmaticWrite: vi.fn(),
   secondaryProgrammaticWrite: vi.fn(),
   unregisterTitle: vi.fn(),
+  deleteDialog: vi.fn(),
+  postSelector: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: mocks.deleteDialog,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -479,6 +488,22 @@ const TestProviderWithSettings = withProvider({
   maximumCharacters: 100,
 });
 
+const CanonicalSettings = () => (
+  <Canonical
+    label="Canonical URL"
+    name="canonical"
+    date={dayjs()}
+    postSelector={mocks.postSelector}
+  />
+);
+
+const CanonicalProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: CanonicalSettings,
+  maximumCharacters: 100,
+});
+
 const ThreadsTestProvider = withProvider({
   postComment: PostComment.POST,
   minimumCharacters: [],
@@ -488,6 +513,29 @@ const ThreadsTestProvider = withProvider({
 
 const selectChannel = (integration = channel) => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderProviderBeforeReadiness = (
+  Provider: React.ElementType,
+  integration: typeof channel,
+  settings: Record<string, unknown>
+) => {
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([integration]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, settings);
+  useLaunchStore.getState().setCurrent(integration.id);
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+  mocks.swr.mockImplementation(() => ({
+    data: plugData,
+    isLoading: false,
+  }));
+  render(<Provider id={integration.id} ref={ref} />);
+  return ref;
 };
 
 const renderDeferredProvider = () => {
@@ -1270,19 +1318,11 @@ describe('withProvider selection lifecycle', () => {
         },
       ],
     };
-    useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([redditChannel]);
-    useLaunchStore.getState().setDummy(false);
-    useLaunchStore
-      .getState()
-      .addOrRemoveSelectedIntegration(redditChannel, savedSubreddit);
-    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
-    const settingsRoot = document.createElement('div');
-    settingsRoot.id = 'social-settings';
-    document.body.appendChild(settingsRoot);
-    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
-    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
-    render(<RedditProvider id={redditChannel.id} ref={ref} />);
+    const ref = renderProviderBeforeReadiness(
+      RedditProvider,
+      redditChannel,
+      savedSubreddit
+    );
 
     fireEvent.change(await screen.findByDisplayValue('Saved title'), {
       target: { value: 'Edited title' },
@@ -1292,6 +1332,129 @@ describe('withProvider selection lifecycle', () => {
 
     expect(ref?.current.getBaselineSettings().subreddit[0].value.title).toBe(
       'Saved title'
+    );
+  });
+
+  it('keeps a delayed Reddit subreddit removal out of the baseline', async () => {
+    const redditChannel = {
+      ...channel,
+      id: 'reddit-remove-channel',
+      identifier: 'reddit',
+    };
+    const ref = renderProviderBeforeReadiness(RedditProvider, redditChannel, {
+      subreddit: [
+        {
+          value: {
+            id: 'subreddit-1',
+            subreddit: 'selfhosted',
+            title: 'First title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+        {
+          value: {
+            id: 'subreddit-2',
+            subreddit: 'postmill',
+            title: 'Second title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+      ],
+    });
+    let confirmDelete!: (confirmed: boolean) => void;
+    mocks.deleteDialog.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          confirmDelete = resolve;
+        })
+    );
+
+    fireEvent.click(
+      (await screen.findAllByRole('button', { name: 'Remove Subreddit' }))[1]
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      confirmDelete(true);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('button', { name: 'Remove Subreddit' })
+      ).toHaveLength(1)
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit).toHaveLength(2);
+  });
+
+  it('keeps a delayed Canonical post selection out of the baseline', async () => {
+    const canonicalChannel = {
+      ...channel,
+      id: 'canonical-channel',
+      identifier: 'canonical-test',
+    };
+    const ref = renderProviderBeforeReadiness(
+      CanonicalProvider,
+      canonicalChannel,
+      { canonical: '' }
+    );
+    let selectPost!: (url: string) => void;
+    mocks.postSelector.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          selectPost = resolve;
+        })
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Select post' }));
+    await act(async () => {
+      selectPost('https://example.com/selected-post');
+      await Promise.resolve();
+    });
+    await screen.findByDisplayValue('https://example.com/selected-post');
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().canonical).toBe('');
+  });
+
+  it.each([
+    { name: 'Lemmy', Provider: LemmyProvider, label: 'Remove Community' },
+    { name: 'Warpcast', Provider: WarpcastProvider, label: 'Remove channel' },
+  ])('keeps the $name remove control semantic', async ({ Provider, label }) => {
+    const integration = {
+      ...channel,
+      id: `${label}-channel`,
+      identifier: label === 'Remove Community' ? 'lemmy' : 'warpcast',
+    };
+    renderProviderBeforeReadiness(Provider, integration, {
+      subreddit: [
+        {
+          value: {
+            id: 'community-1',
+            subreddit: 'selfhosted',
+            title: 'Saved title',
+            name: '',
+            url: '',
+            body: '',
+            media: [],
+          },
+        },
+      ],
+    });
+
+    expect(await screen.findByRole('button', { name: label })).toHaveProperty(
+      'type',
+      'button'
     );
   });
 

@@ -10,6 +10,7 @@ import { clsx } from 'clsx';
 import { useFormContext } from 'react-hook-form';
 import dayjs from 'dayjs';
 import { TranslatedLabel } from '../translation/translated-label';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const Canonical: FC<
   DetailedHTMLProps<InputHTMLAttributes<HTMLInputElement>, HTMLInputElement> & {
@@ -35,6 +36,7 @@ export const Canonical: FC<
     ...rest
   } = props;
   const form = useFormContext();
+  const t = useT();
   const err =
     error ||
     (form && form.formState.errors[props?.name!]
@@ -69,7 +71,7 @@ export const Canonical: FC<
         </div>
         <button
           type="button"
-          aria-label="Select post"
+          aria-label={t('select_post', 'Select post')}
           onClick={onPostSelector}
           className="flex"
         >
