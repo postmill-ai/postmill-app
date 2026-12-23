@@ -133,7 +133,6 @@ export const Subreddit: FC<{
             value={searchValue}
             error={errors?.message}
             disableForm={true}
-            data-deferred-write
             onInput={async (e) => {
               // @ts-ignore
               setSearchValue(e.target.value);

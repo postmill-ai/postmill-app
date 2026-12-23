@@ -261,6 +261,12 @@ const AttributionScopeSettings = () => {
         }}
       />
       <span data-testid="static-interaction">Static text</span>
+      <input data-testid="local-search" name="search" />
+      <button
+        data-testid="register-during-interaction"
+        name="post_type"
+        onClick={() => register('post_type')}
+      />
       <input aria-label="Scope title" {...register('title')} />
     </>
   );
@@ -335,7 +341,6 @@ const DeferredSettings = () => {
     <>
       <button
         data-testid="awaited-write"
-        data-deferred-write
         onClick={async () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
           writeStory();
@@ -972,6 +977,9 @@ describe('withProvider selection lifecycle', () => {
       key: 'Tab',
     });
     fireEvent.click(await screen.findByTestId('static-interaction'));
+    fireEvent.input(await screen.findByTestId('local-search'), {
+      target: { value: 'local only' },
+    });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1024,6 +1032,21 @@ describe('withProvider selection lifecycle', () => {
     act(() => mocks.secondaryProgrammaticWrite());
 
     expect(ref?.current.getBaselineSettings().title).toBe('');
+  });
+
+  it('rechecks a field that registers during the interaction before a deferred write', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('register-during-interaction'));
+    fireEvent.change(await screen.findByLabelText('Scope title'), {
+      target: { value: 'Edited title' },
+    });
+    act(() => mocks.programmaticWrite());
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: '',
+    });
   });
 
   it('keeps registration status from interaction creation after unregister', async () => {
