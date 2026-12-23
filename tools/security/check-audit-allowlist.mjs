@@ -13,6 +13,8 @@ export const AUDIT_ALLOWLIST = [
     paths: [
       '@copilotkit/runtime',
       '@copilotkit/react-core',
+      '@copilotkit/shared',
+      '@ag-ui/mastra',
       '@atproto/api',
       'puppeteer',
       '@neynar/react',
@@ -65,25 +67,54 @@ const loadPnpmWhy = async (module) => {
   return JSON.parse(stdout);
 };
 
+const UNRESOLVED_DEDUPED = '__UNRESOLVED_DEDUPED__';
+const nodeKey = (node) =>
+  JSON.stringify([node.name, node.version, node.peersSuffixHash || '']);
+
+const routesForRoot = (root) => {
+  const expanded = new Map();
+  const indexed = new Set();
+  const index = (node) => {
+    if (!node || indexed.has(node)) return;
+    indexed.add(node);
+    const key = nodeKey(node);
+    if (!expanded.has(key) && !node.deduped && node.dependents?.length) {
+      expanded.set(key, node);
+    }
+    for (const dependent of node.dependents || []) index(dependent);
+  };
+  index(root);
+
+  const memo = new Map();
+  const visit = (node, seen) => {
+    if (!node || typeof node.name !== 'string') return [];
+    const key = nodeKey(node);
+    if (seen.has(key)) return [];
+    if (node.deduped) {
+      const twin = expanded.get(key);
+      if (!twin || twin === node) return [[node.name, UNRESOLVED_DEDUPED]];
+      return visit(twin, seen);
+    }
+    if (memo.has(node)) return memo.get(node);
+    const nextSeen = new Set(seen).add(key);
+    const dependents = Array.isArray(node.dependents) ? node.dependents : [];
+    const routes = dependents.length
+      ? dependents.flatMap((dependent) =>
+          visit(dependent, nextSeen).map((route) => [node.name, ...route]),
+        )
+      : [[node.name]];
+    memo.set(node, routes);
+    return routes;
+  };
+  return visit(root, new Set());
+};
+
 export const dependencyRoutes = (why, module, versions) => {
   const routes = new Set();
-  const visit = (node, parents, seen) => {
-    if (!node || typeof node.name !== 'string' || seen.has(node)) return;
-    const chain = [...parents, node.name];
-    const dependents = Array.isArray(node.dependents) ? node.dependents : [];
-    if (dependents.length === 0) {
-      if (!node.deduped) routes.add(chain.reverse().join('>'));
-      return;
-    }
-    const nextSeen = new Set(seen).add(node);
-    for (const dependent of dependents) {
-      visit(dependent, chain, nextSeen);
-    }
-  };
-
   for (const root of Array.isArray(why) ? why : []) {
-    if (root?.name === module && versions.has(root.version)) {
-      visit(root, [], new Set());
+    if (root?.name !== module || !versions.has(root.version)) continue;
+    for (const route of routesForRoot(root)) {
+      routes.add(route.reverse().join('>'));
     }
   }
   return [...routes].sort();
@@ -141,19 +172,27 @@ export const findUnreviewedAuditEntries = async (
       continue;
     }
 
-    const routes = dependencyRoutes(why, advisory.module_name, versions);
-    if (routes.length === 0) {
-      results.push(
-        failure(advisory, [
-          `NO_LOCKFILE_PATHS: pnpm why found no routes to ${advisory.module_name}@${[...versions].join(',')}`,
-        ]),
+    for (const version of versions) {
+      const routes = dependencyRoutes(
+        why,
+        advisory.module_name,
+        new Set([version]),
       );
-      continue;
+      if (routes.length === 0) {
+        results.push(
+          failure(advisory, [
+            `NO_LOCKFILE_PATHS: pnpm why found no routes to ${advisory.module_name}@${version}`,
+          ]),
+        );
+        continue;
+      }
+      const unreviewed = routes.filter(
+        (route) =>
+          route.includes(UNRESOLVED_DEDUPED) ||
+          !route.split('>').some((part) => reviewed.has(part)),
+      );
+      if (unreviewed.length) results.push(failure(advisory, unreviewed));
     }
-    const unreviewed = routes.filter(
-      (route) => !route.split('>').some((part) => reviewed.has(part)),
-    );
-    if (unreviewed.length) results.push(failure(advisory, unreviewed));
   }
   return results;
 };
@@ -161,7 +200,15 @@ export const findUnreviewedAuditEntries = async (
 const main = async () => {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  const result = await findUnreviewedAuditEntries(JSON.parse(input));
+  const audit = JSON.parse(input);
+  if (
+    !audit ||
+    typeof audit.advisories !== 'object' ||
+    Array.isArray(audit.advisories)
+  ) {
+    throw new Error('pnpm audit output is missing an advisories object');
+  }
+  const result = await findUnreviewedAuditEntries(audit);
   if (result.length) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = 1;

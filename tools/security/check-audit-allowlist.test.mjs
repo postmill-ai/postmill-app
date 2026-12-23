@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { findUnreviewedAuditEntries } from './check-audit-allowlist.mjs';
 
@@ -47,17 +48,6 @@ const whyFixture = [
                 depField: 'dependencies',
               },
             ],
-          },
-        ],
-      },
-      {
-        name: 'cheerio',
-        version: '1.2.0',
-        dependents: [
-          {
-            name: 'unreviewed-duplicate-fragment',
-            version: '1.0.0',
-            deduped: true,
           },
         ],
       },
@@ -123,6 +113,67 @@ describe('findUnreviewedAuditEntries', () => {
     );
   });
 
+  it('expands a deduped node through its twin and reports an unreviewed route', async () => {
+    const why = [
+      {
+        name: 'domutils',
+        version: '3.2.2',
+        dependents: [
+          {
+            name: 'css-select',
+            version: '5.2.2',
+            dependents: [
+              {
+                name: 'svgo',
+                version: '3.3.5',
+                dependents: [
+                  {
+                    name: '@svgr/plugin-svgo',
+                    version: '8.1.0',
+                    dependents: [
+                      {
+                        name: '@svgr/webpack',
+                        version: '8.1.0',
+                        peersSuffixHash: 'hash-1',
+                        dependents: [
+                          { name: 'postmill-frontend', version: '1.0.0' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'cheerio',
+            version: '1.2.0',
+            dependents: [
+              {
+                name: '@svgr/webpack',
+                version: '8.1.0',
+                peersSuffixHash: 'hash-1',
+                deduped: true,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(audit(), allowlist, async () => why),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: ['postmill-frontend>@svgr/webpack>cheerio>domutils'],
+        },
+      ],
+    );
+  });
+
   it('fails closed when an allowlisted advisory has no findings', async () => {
     const input = audit();
     input.advisories['1'].findings = [];
@@ -141,6 +192,18 @@ describe('findUnreviewedAuditEntries', () => {
       async () => [],
     );
     assert.match(result.paths[0], /^NO_LOCKFILE_PATHS:/);
+  });
+
+  it('reports each flagged version with no resolved routes', async () => {
+    const input = audit();
+    input.advisories['1'].findings.push({ version: '3.2.1', paths: [] });
+    const result = await findUnreviewedAuditEntries(
+      input,
+      allowlist,
+      whyLoader,
+    );
+    assert.equal(result.length, 1);
+    assert.match(result[0].paths[0], /domutils@3\.2\.1/);
   });
 
   it('keeps every audit path for an advisory that is not allowlisted', async () => {
@@ -162,5 +225,17 @@ describe('findUnreviewedAuditEntries', () => {
         },
       ],
     );
+  });
+});
+
+describe('audit CLI input', () => {
+  it('rejects input without an advisories object', () => {
+    const result = spawnSync(
+      process.execPath,
+      ['tools/security/check-audit-allowlist.mjs'],
+      { input: '{}', encoding: 'utf8' },
+    );
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /missing an advisories object/);
   });
 });
