@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "We could not charge your payment method. Update it to restore your plan.",
   "billing_subscription_ended_title": "Subscription ended",
   "billing_subscription_ended_description": "Your subscription has ended. Update your payment method or choose a new plan to continue.",
+  "composer_close_current_before_stacking": "Close the current post before opening another composer.",
   "billing_update_payment_method": "Update Payment Method"
 }

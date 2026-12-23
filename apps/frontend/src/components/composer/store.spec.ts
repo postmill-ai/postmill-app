@@ -31,7 +31,7 @@ describe('useLaunchStore', () => {
         vi.useRealTimers();
       }
     });
-    it('releases composer ownership without letting inactive instances reset state', () => {
+    it('keeps the first live owner and hands off only when it releases', () => {
       const store = useLaunchStore;
       store.getState().setGlobalValue([
         { id: 'draft', key: 'draft', content: 'Owner draft', delay: 0, media: [] },

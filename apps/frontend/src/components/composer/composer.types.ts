@@ -9,6 +9,7 @@ export interface AddEditModalProps {
   autoDate?: boolean;
   timezone?: string;
   brandId?: string | null;
+  campaignId?: string | null;
   date: dayjs.Dayjs;
   dateExplicit?: boolean;
   integrations: Integrations[];

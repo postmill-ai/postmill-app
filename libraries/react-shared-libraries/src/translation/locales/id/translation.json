@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "Kami tidak dapat menagih metode pembayaran Anda. Perbarui untuk memulihkan paket Anda.",
   "billing_subscription_ended_title": "Langganan berakhir",
   "billing_subscription_ended_description": "Langganan Anda telah berakhir. Perbarui metode pembayaran Anda atau pilih paket baru untuk melanjutkan.",
+  "composer_close_current_before_stacking": "Tutup postingan saat ini sebelum membuka editor lain.",
   "billing_update_payment_method": "Perbarui Metode Pembayaran"
 }

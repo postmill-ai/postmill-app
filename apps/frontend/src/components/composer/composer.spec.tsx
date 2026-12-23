@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Composer } from './composer';
@@ -241,7 +241,6 @@ describe('Composer existing-data initialization', () => {
   it('mounts a switched group with its own content and composer context', async () => {
     const integrations = [channel];
     const initialDate = dayjs('2030-06-01T10:00:00Z');
-    useLaunchStore.getState().setCampaignId('campaign-1');
     const initialGroup = {
       ...existingData,
       integration: undefined,
@@ -259,6 +258,7 @@ describe('Composer existing-data initialization', () => {
           integrations={integrations}
           date={initialDate}
           brandId="brand-1"
+          campaignId="campaign-1"
         />
       </ExistingDataContextProvider>
     );
@@ -313,6 +313,7 @@ describe('Composer existing-data initialization', () => {
           integrations={integrations}
           date={nextDate}
           brandId="brand-1"
+          campaignId="campaign-1"
         />
       </ExistingDataContextProvider>
     );
@@ -577,10 +578,10 @@ describe('Composer existing-data initialization', () => {
   });
 
   it('preserves caller campaign context through the mount reset', async () => {
-    useLaunchStore.getState().setCampaignId('campaign-1');
     render(
       <ExistingDataContextProvider value={{} as any}>
         <Composer
+          campaignId="campaign-1"
           allIntegrations={[channel]}
           integrations={[channel]}
           onlyValues={[{ content: 'Campaign draft', image: [] }]}
@@ -641,6 +642,80 @@ describe('Composer existing-data initialization', () => {
     );
   });
 
+  it('blocks overlapping composers without changing the active session', async () => {
+    const firstDate = dayjs('2030-06-01T10:00:00Z');
+    const secondDate = dayjs('2032-04-04T10:00:00Z');
+    const firstValues = [{ content: '<p>Original composer</p>', image: [] }];
+    const secondValues = [{ content: '<p>Topmost composer</p>', image: [] }];
+    const emptyExistingData = {} as any;
+    const composerTree = (stacked: boolean) => (
+      <ExistingDataContextProvider value={emptyExistingData}>
+        <Composer
+          key="first"
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          selectedChannels={[channel.id]}
+          onlyValues={firstValues}
+          date={firstDate}
+          brandId="brand-A"
+          campaignId="camp-A"
+        />
+        {stacked && (
+          <Composer
+            key="second"
+            allIntegrations={[secondChannel]}
+            integrations={[secondChannel]}
+            selectedChannels={[secondChannel.id]}
+            onlyValues={secondValues}
+            date={secondDate}
+            brandId="brand-B"
+            campaignId="camp-B"
+          />
+        )}
+      </ExistingDataContextProvider>
+    );
+    const view = render(composerTree(false));
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    const ownerRef = useLaunchStore.getState().selectedIntegrations[0]?.ref;
+    act(() => {
+      const state = useLaunchStore.getState();
+      state.setGlobalValue([
+        { id: 'draft', key: 'draft', content: 'A EDIT', delay: 0, media: [] },
+      ]);
+      state.acquireLock('A');
+    });
+    mockManageModalUnmount.mockClear();
+
+    view.rerender(composerTree(true));
+    await screen.findByText(
+      'Close the current post before opening another composer.'
+    );
+    const state = useLaunchStore.getState();
+    expect(state.activeComposerInstanceId).toBe(state.composerInstanceQueue[0]);
+    expect(state.global[0]?.content).toBe('A EDIT');
+    expect(state.date.toISOString()).toBe(firstDate.toISOString());
+    expect(state.campaignId).toBe('camp-A');
+    expect(state.brandId).toBe('brand-A');
+    expect(state.lockedBy).toEqual(['A']);
+    expect(state.selectedIntegrations).toHaveLength(1);
+    expect(state.selectedIntegrations[0]?.ref).toBe(ownerRef);
+    expect(mockManageModalUnmount).not.toHaveBeenCalled();
+    expect(
+      mockManageModal.mock.calls.some(
+        ([props]) => props.onlyValues?.[0]?.content === '<p>Topmost composer</p>'
+      )
+    ).toBe(false);
+
+    view.rerender(composerTree(false));
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Close the current post before opening another composer.')
+      ).toBeNull()
+    );
+    expect(useLaunchStore.getState().global[0]?.content).toBe('A EDIT');
+    expect(useLaunchStore.getState().selectedIntegrations[0]?.ref).toBe(ownerRef);
+  });
+
   it('mounts only the replacement new-post session without a stale first render', async () => {
     const firstDate = dayjs('2030-06-01T10:00:00Z');
     const view = render(
@@ -692,6 +767,7 @@ describe('Composer existing-data initialization', () => {
           onlyValues={[{ content: '<p>Replacement session</p>', image: [] }]}
           date={replacementDate}
           brandId="brand-2"
+          campaignId="campaign-replacement"
         />
       </ExistingDataContextProvider>
     );
@@ -707,6 +783,38 @@ describe('Composer existing-data initialization', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(mockManageModal).toHaveBeenCalledTimes(1);
+    expect(useLaunchStore.getState().campaignId).toBe('campaign-replacement');
+  });
+
+  it('clears the previous campaign on a keyed replacement without one', async () => {
+    const composerTree = (replacement: boolean) => (
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          key={replacement ? 'second' : 'first'}
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          onlyValues={[
+            {
+              content: replacement ? '<p>Replacement</p>' : '<p>Original</p>',
+              image: [],
+            },
+          ]}
+          campaignId={replacement ? undefined : 'camp-original'}
+        />
+      </ExistingDataContextProvider>
+    );
+    const view = render(composerTree(false));
+    await waitFor(() =>
+      expect(useLaunchStore.getState().campaignId).toBe('camp-original')
+    );
+
+    view.rerender(composerTree(true));
+    await waitFor(() => {
+      expect(useLaunchStore.getState().global[0]?.content).toBe(
+        '<p>Replacement</p>'
+      );
+      expect(useLaunchStore.getState().campaignId).toBeNull();
+    });
   });
 
   it('keeps unsaved channel content when same-group data is recreated', async () => {

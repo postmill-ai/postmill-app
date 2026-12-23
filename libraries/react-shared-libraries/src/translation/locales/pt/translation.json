@@ -9177,5 +9177,6 @@
   "billing_payment_failed_lapsed": "Não foi possível cobrar seu método de pagamento. Atualize-o para restaurar seu plano.",
   "billing_subscription_ended_title": "Assinatura encerrada",
   "billing_subscription_ended_description": "Sua assinatura foi encerrada. Atualize seu método de pagamento ou escolha um novo plano para continuar.",
+  "composer_close_current_before_stacking": "Feche a publicação atual antes de abrir outro editor.",
   "billing_update_payment_method": "Atualizar método de pagamento"
 }

@@ -9349,5 +9349,6 @@
   "billing_payment_failed_lapsed": "Nie udało się obciążyć Twojej metody płatności. Zaktualizuj ją, aby przywrócić plan.",
   "billing_subscription_ended_title": "Subskrypcja zakończona",
   "billing_subscription_ended_description": "Twoja subskrypcja zakończyła się. Zaktualizuj metodę płatności lub wybierz nowy plan, aby kontynuować.",
+  "composer_close_current_before_stacking": "Zamknij bieżący post przed otwarciem innego edytora.",
   "billing_update_payment_method": "Zaktualizuj metodę płatności"
 }

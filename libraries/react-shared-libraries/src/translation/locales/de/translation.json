@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "Wir konnten Ihre Zahlungsmethode nicht belasten. Aktualisieren Sie sie, um Ihren Plan wiederherzustellen.",
   "billing_subscription_ended_title": "Abonnement beendet",
   "billing_subscription_ended_description": "Ihr Abonnement ist beendet. Aktualisieren Sie Ihre Zahlungsmethode oder wählen Sie einen neuen Plan, um fortzufahren.",
+  "composer_close_current_before_stacking": "Schließe den aktuellen Beitrag, bevor du einen anderen Editor öffnest.",
   "billing_update_payment_method": "Zahlungsmethode aktualisieren"
 }

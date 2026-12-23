@@ -18,6 +18,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useRouter } from 'next/navigation';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export type { ComposerProps, AddEditModalProps } from '@postmill-ai/frontend/components/composer/composer.types';
 
@@ -105,6 +106,7 @@ type ComposerInstanceProps = ComposerProps & { composerInstanceId: string };
 
 export const Composer: FC<ComposerProps> = (props) => {
   const existingData = useExistingData();
+  const t = useT();
   const [composerInstanceId] = useState(() => makeId(10));
   const activeComposerInstanceId = useLaunchStore(
     (state) => state.activeComposerInstanceId
@@ -155,12 +157,14 @@ export const Composer: FC<ComposerProps> = (props) => {
     setAllIntegrations(props.allIntegrations || []);
     setIsCreateSet(!!props.addEditSets);
     useLaunchStore.getState().setBrandId(props.brandId ?? null);
+    useLaunchStore.getState().setCampaignId(props.campaignId ?? null);
   }, [
     props.dummy,
     props.date,
     props.timezone,
     existingData.group,
     props.brandId,
+    props.campaignId,
     props.allIntegrations,
     props.addEditSets,
     setDummy,
@@ -174,14 +178,31 @@ export const Composer: FC<ComposerProps> = (props) => {
   useEffect(
     () => () => {
       // Campaign/brand context is caller-owned and must survive group navigation.
-      useLaunchStore.getState().setCampaignId(null);
-      useLaunchStore.getState().setBrandId(null);
+      const state = useLaunchStore.getState();
+      if (
+        state.activeComposerInstanceId !== null &&
+        state.activeComposerInstanceId !== composerInstanceId
+      ) {
+        return;
+      }
+      state.setCampaignId(null);
+      state.setBrandId(null);
     },
-    []
+    [composerInstanceId]
   );
 
   if (activeComposerInstanceId !== composerInstanceId) {
-    return <LoadingComponent />;
+    return (
+      <div
+        role="status"
+        className="flex h-full min-h-[160px] items-center justify-center p-[24px] text-center text-newTableText"
+      >
+        {t(
+          'composer_close_current_before_stacking',
+          'Close the current post before opening another composer.'
+        )}
+      </div>
+    );
   }
   return <ComposerInner {...props} composerInstanceId={composerInstanceId} />;
 };

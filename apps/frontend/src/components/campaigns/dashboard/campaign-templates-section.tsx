@@ -9,7 +9,6 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { Button } from '@postmill-ai/react/form/button';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
 import {
@@ -67,7 +66,6 @@ export const CampaignTemplatesSection: FC<{
   const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
   const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const setLaunchCampaignId = useLaunchStore((state) => state.setCampaignId);
 
   const { data: integrations } = useSWR<Integrations[]>(
     '/integrations/list',
@@ -125,9 +123,7 @@ export const CampaignTemplatesSection: FC<{
         toaster.show(t('failed_loading_templates', 'Failed to load templates'), 'warning');
         return;
       }
-      setLaunchCampaignId(campaignId);
       const close = () => {
-        useLaunchStore.getState().setCampaignId(null);
         modal.closeAll();
       };
       modal.openModal({
@@ -140,6 +136,7 @@ export const CampaignTemplatesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
+              campaignId={campaignId}
               set={parsed}
               integrations={integrations || []}
               allIntegrations={integrations || []}
@@ -152,7 +149,7 @@ export const CampaignTemplatesSection: FC<{
         ),
       });
     },
-    [campaignId, fetch, integrations, modal, onMutate, setLaunchCampaignId, t, toaster]
+    [campaignId, fetch, integrations, modal, onMutate, t, toaster]
   );
 
   const openAddModal = useCallback(() => {
