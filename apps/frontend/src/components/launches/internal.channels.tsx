@@ -47,7 +47,7 @@ const delayOptions = [
     value: 86400000,
   },
 ];
-export const InternalChannels: FC<{
+type InternalChannelsProps = {
   plugs: {
     identifier: string;
     title: string;
@@ -62,15 +62,18 @@ export const InternalChannels: FC<{
     }[];
   }[];
   onReady?: () => void;
-}> = (props) => {
-  const { plugs, onReady } = props;
+};
+
+const InternalChannelsList: FC<InternalChannelsProps> = ({ plugs, onReady }) => {
   const readyPlugs = useRef(new Set<string>());
   const handlePlugReady = useCallback(
     (identifier: string) => {
       readyPlugs.current.add(identifier);
-      if (readyPlugs.current.size === plugs.length) onReady?.();
+      if (plugs.every((plug) => readyPlugs.current.has(plug.identifier))) {
+        onReady?.();
+      }
     },
-    [plugs.length, onReady]
+    [plugs, onReady]
   );
   return (
     <div>
@@ -80,6 +83,13 @@ export const InternalChannels: FC<{
     </div>
   );
 };
+
+export const InternalChannels: FC<InternalChannelsProps> = (props) => (
+  <InternalChannelsList
+    key={JSON.stringify(props.plugs.map((plug) => plug.identifier))}
+    {...props}
+  />
+);
 const PlugField: FC<{
   plugIdentifier: string;
   field: {

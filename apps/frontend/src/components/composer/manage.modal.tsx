@@ -5,6 +5,7 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -512,20 +513,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     loadedShortLink.current = shortLinkEnabled;
   }
 
-  const providerFormsReady = selectedIntegrations.every((selected) => {
-    if (
-      !Providers.some(
-        (provider) => provider.identifier === selected.integration.identifier
-      ) ||
-      !selected.ref
-    ) {
-      return true;
-    }
-    return (
-      !!selected.ref.current &&
-      selected.ref.current.isSettingsReady?.() !== false
-    );
-  });
+  const providerFormReadiness = useMemo(() => {
+    void settingsRevision;
+    return selectedIntegrations.map((selected) => ({
+      id: selected.integration.id,
+      ready:
+        !Providers.some(
+          (provider) => provider.identifier === selected.integration.identifier
+        ) ||
+        !selected.ref ||
+        (!!selected.ref.current &&
+          selected.ref.current.isSettingsReady?.() !== false),
+    }));
+  }, [selectedIntegrations, settingsRevision]);
+  const providerFormsReady = providerFormReadiness.every(
+    ({ ready }) => ready
+  );
+  const providerChannelSet = providerFormReadiness
+    .map(({ id }) => id)
+    .sort()
+    .join('\n');
   const designFormatsReady = global.every(
     (value) => !value.media.length || designFormatReadiness?.[value.id]
   );
@@ -583,9 +590,23 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const latestDirtyState = useRef(currentDirtyState);
   latestDirtyState.current = currentDirtyState;
   const mountDirtyState = useRef(currentDirtyState);
+  const dirtyBaselineState = useRef(currentDirtyState);
   const initialDirtySnapshot = useRef<string | null>(null);
   const dirtyBaselineCaptured = useRef(false);
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
+  const [dirtyBaselineRevision, setDirtyBaselineRevision] = useState(0);
+  const previousDirtySnapshot = useRef(currentDirtySnapshot);
+  const previousProviderFormReadiness = useRef(providerFormReadiness);
+  const previousProviderChannelSet = useRef(providerChannelSet);
+  const providerRecoveryChannels = useRef(new Set<string>());
+  const previousDesignAttachments = useRef(designAttachments);
+  const createDirtyBaselineSnapshot = useCallback(
+    (state: ComposerDirtyState) =>
+      existingData.group && !props.onlyValues
+        ? createComposerDirtySnapshot(state)
+        : createEmptyComposerDirtySnapshot(state),
+    [existingData.group, props.onlyValues]
+  );
 
   useEffect(() => {
     if (dirtyBaselineCaptured.current) return;
@@ -604,24 +625,109 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
         designAttachments: initializedState.designAttachments,
       };
-      initialDirtySnapshot.current =
-        existingData.group && !props.onlyValues
-          ? createComposerDirtySnapshot(baselineState)
-          : createEmptyComposerDirtySnapshot(baselineState);
+      dirtyBaselineState.current = baselineState;
+      initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
       dirtyBaselineCaptured.current = true;
       setDirtyBaselineReady(true);
+      setDirtyBaselineRevision((revision) => revision + 1);
     }, 0);
     return () => window.clearTimeout(timer);
+  }, [providerFormsReady, designFormatsReady, createDirtyBaselineSnapshot]);
+
+  useLayoutEffect(() => {
+    const providerChannelsUnchanged =
+      previousProviderChannelSet.current === providerChannelSet;
+    const previousReadiness = new Map(
+      previousProviderFormReadiness.current.map(({ id, ready }) => [id, ready])
+    );
+    const recoveredChannels: string[] = [];
+    const designDataRecovered =
+      previousDesignAttachments.current !== designAttachments;
+    if (!providerChannelsUnchanged) {
+      providerRecoveryChannels.current.clear();
+    } else {
+      const baselineClean =
+        dirtyBaselineCaptured.current &&
+        !isComposerDirty(
+          initialDirtySnapshot.current,
+          previousDirtySnapshot.current
+        );
+      for (const current of providerFormReadiness) {
+        const previous = previousReadiness.get(current.id);
+        if (previous === true && !current.ready) {
+          if (baselineClean) {
+            providerRecoveryChannels.current.add(current.id);
+          } else {
+            providerRecoveryChannels.current.delete(current.id);
+          }
+        }
+        if (
+          previous === false &&
+          current.ready &&
+          providerRecoveryChannels.current.delete(current.id)
+        ) {
+          recoveredChannels.push(current.id);
+        }
+      }
+    }
+    const foldDesignData =
+      designDataRecovered &&
+      !isComposerDirty(
+        initialDirtySnapshot.current,
+        previousDirtySnapshot.current
+      );
+    if (
+      dirtyBaselineCaptured.current &&
+      (recoveredChannels.length > 0 || foldDesignData)
+    ) {
+      const baseline = dirtyBaselineState.current;
+      const baselineState = {
+        ...baseline,
+        channels: baseline.channels.map((channel) => {
+          if (!recoveredChannels.includes(channel.id)) return channel;
+          const currentSettings =
+            latestDirtyState.current.channels.find(
+              ({ id }) => id === channel.id
+            )?.settings ?? {};
+          return {
+            ...channel,
+            settings: Object.fromEntries([
+              ...Object.entries(channel.settings || {}).filter(
+                ([key]) => !key.startsWith('plug--')
+              ),
+              ...Object.entries(currentSettings).filter(([key]) =>
+                key.startsWith('plug--')
+              ),
+            ]),
+          };
+        }),
+        designAttachments: foldDesignData
+          ? latestDirtyState.current.designAttachments
+          : baseline.designAttachments,
+      };
+      dirtyBaselineState.current = baselineState;
+      initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
+      setDirtyBaselineRevision((revision) => revision + 1);
+    }
+    previousDirtySnapshot.current = currentDirtySnapshot;
+    previousProviderFormReadiness.current = providerFormReadiness;
+    previousProviderChannelSet.current = providerChannelSet;
+    previousDesignAttachments.current = designAttachments;
   }, [
-    providerFormsReady,
-    designFormatsReady,
-    existingData.group,
-    props.onlyValues,
+    providerFormReadiness,
+    providerChannelSet,
+    designAttachments,
+    currentDirtySnapshot,
+    createDirtyBaselineSnapshot,
   ]);
 
-  const hasUnsavedChanges =
-    dirtyBaselineReady &&
-    isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot);
+  const hasUnsavedChanges = useMemo(() => {
+    void dirtyBaselineRevision;
+    return (
+      dirtyBaselineReady &&
+      isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot)
+    );
+  }, [dirtyBaselineReady, dirtyBaselineRevision, currentDirtySnapshot]);
 
   // Warn before navigating away (refresh / tab close / back button / new URL) with unsaved changes.
   useEffect(() => {
