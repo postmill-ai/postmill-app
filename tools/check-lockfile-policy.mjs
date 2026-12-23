@@ -53,9 +53,16 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
   const changed = new Map();
   for (const [key, entry] of packageEntries(currentLockfileText)) {
     const identity = parsePackageKey(key);
+    if (
+      entry?.resolution?.type === 'directory' ||
+      identity.version.startsWith('file:') ||
+      identity.version.startsWith('link:')
+    ) {
+      continue;
+    }
     const baseEntryResolutions = baseResolutions.get(identity.id);
     if (!baseEntryResolutions || !baseEntryResolutions.has(resolutionSignature(entry))) {
-      changed.set(identity.id, identity);
+      changed.set(identity.id, { ...identity, resolution: entry?.resolution ?? {} });
     }
   }
   return [...changed.values()].sort((left, right) => left.id.localeCompare(right.id));
@@ -69,11 +76,16 @@ function exactExclusions(value, settingName) {
     throw new Error(`${settingName} must be an array of exact name@version selectors`);
   }
   return new Set(value.map((selector) => {
-    const isExactVersion = typeof selector === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(parsePackageKey(selector).version);
-    if (typeof selector !== 'string' || !isExactVersion || parsePackageKey(selector).id !== selector || selector.includes('(')) {
-      throw new Error(`${settingName} entry is not an exact name@version selector: ${selector}`);
+    if (typeof selector === 'string' && !selector.includes('(')) {
+      try {
+        const parsed = parsePackageKey(selector);
+        const isExactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(parsed.version);
+        if (isExactVersion && parsed.id === selector) return selector;
+      } catch {
+        // Report the policy setting below rather than a generic package-key error.
+      }
     }
-    return selector;
+    throw new Error(`${settingName} entry is not an exact name@version selector: ${String(selector)}`);
   }));
 }
 
@@ -124,6 +136,27 @@ function publicationTime(packument, name, version) {
 
 export function checkPackagePolicy(pkg, packument, policy, now) {
   const failures = [];
+  const currentManifest = packument?.versions?.[pkg.version];
+  if (!currentManifest || typeof currentManifest !== 'object') {
+    throw new Error(`Registry metadata has no version manifest for ${pkg.id}`);
+  }
+
+  const tarball = pkg.resolution?.tarball;
+  let registryTarball = false;
+  if (typeof tarball === 'string') {
+    try {
+      registryTarball = new URL(tarball).origin === REGISTRY_URL;
+    } catch {
+      registryTarball = false;
+    }
+  }
+  if (pkg.resolution?.repo || (tarball !== undefined && !registryTarball)) {
+    failures.push(`${pkg.id} has a non-registry resolution; changed packages must resolve from ${REGISTRY_URL}.`);
+  }
+  if (pkg.resolution?.integrity !== currentManifest.dist?.integrity) {
+    failures.push(`${pkg.id} lockfile integrity does not match the npm dist.integrity.`);
+  }
+
   const publishedAt = publicationTime(packument, pkg.name, pkg.version);
   if (!policy.minimumReleaseAgeExclude.has(pkg.id)) {
     const ageMinutes = (now - publishedAt) / 60000;
@@ -135,10 +168,6 @@ export function checkPackagePolicy(pkg, packument, policy, now) {
   if (policy.trustPolicyExclude.has(pkg.id)) {
     return failures;
   }
-  const currentManifest = packument?.versions?.[pkg.version];
-  if (!currentManifest || typeof currentManifest !== 'object') {
-    throw new Error(`Registry metadata has no version manifest for ${pkg.id}`);
-  }
   const currentTrust = trustLevel(currentManifest);
   let strongestEarlierTrust = 0;
   let strongestEarlierVersion;
@@ -146,7 +175,9 @@ export function checkPackagePolicy(pkg, packument, policy, now) {
     if (earlierVersion === pkg.version || (!isPrerelease(pkg.version) && isPrerelease(earlierVersion))) {
       continue;
     }
-    if (publicationTime(packument, pkg.name, earlierVersion) >= publishedAt) {
+    const earlierTime = packument?.time?.[earlierVersion];
+    const earlierTimestamp = typeof earlierTime === 'string' ? Date.parse(earlierTime) : Number.NaN;
+    if (!Number.isFinite(earlierTimestamp) || earlierTimestamp >= publishedAt) {
       continue;
     }
     const earlierTrust = trustLevel(earlierManifest);
@@ -199,15 +230,33 @@ function registryPackageUrl(name) {
   return `${REGISTRY_URL}/${encoded}`;
 }
 
-export async function fetchNpmPackument(name, fetchImpl = fetch) {
-  const response = await fetchImpl(registryPackageUrl(name), {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!response.ok) {
-    throw new Error(`Registry metadata request failed for ${name}: HTTP ${response.status}`);
+export async function fetchNpmPackument(
+  name,
+  fetchImpl = fetch,
+  { attempts = 4, timeoutMs = 60000, backoffMs = 250 } = {},
+) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(registryPackageUrl(name), {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      if (attempt === attempts - 1) {
+        throw new Error(`Registry metadata request failed for ${name}: ${error.message}`, { cause: error });
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs * 2 ** attempt));
+      continue;
+    }
+    if (response.ok) return response.json();
+    const retryable = response.status === 429 || response.status >= 500;
+    if (!retryable || attempt === attempts - 1) {
+      throw new Error(`Registry metadata request failed for ${name}: HTTP ${response.status}`);
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs * 2 ** attempt));
   }
-  return response.json();
+  throw new Error(`Registry metadata request failed for ${name}`);
 }
 
 function git(args) {

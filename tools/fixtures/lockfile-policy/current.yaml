@@ -34,4 +34,16 @@ packages:
   '@scope/new@1.0.0':
     resolution: {integrity: sha512-scoped}
 
+  remote-tarball@1.0.0:
+    resolution: {integrity: sha512-remote, tarball: https://evil.example/remote.tgz}
+
+  repo-package@1.0.0:
+    resolution: {integrity: sha512-repo, repo: https://github.com/example/repo.git}
+
+  workspace-directory@file:libraries/workspace-directory:
+    resolution: {directory: libraries/workspace-directory, type: directory}
+
+  workspace-link@link:libraries/workspace-link:
+    resolution: {directory: libraries/workspace-link, type: directory}
+
 snapshots: {}

@@ -30,16 +30,22 @@ function packument(currentVersion, currentManifest = {}, currentTime = CURRENT, 
   };
 }
 
+function withIntegrity(value, manifest = {}) {
+  return { ...manifest, dist: { ...manifest.dist, integrity: value } };
+}
+
 const packuments = {
-  young: packument('2.0.0', {}, YOUNG, { '1.0.0': {} }),
-  'young-exempt': packument('2.0.0', {}, YOUNG, { '1.0.0': {} }),
-  'provenance-loss': packument('2.0.0', {}, CURRENT, { '1.0.0': provenance }),
-  'trusted-loss': packument('2.0.0', provenance, CURRENT, { '1.0.0': trusted }),
-  'trust-exempt': packument('2.0.0', {}, CURRENT, { '1.0.0': provenance }),
-  'prerelease-trust': packument('2.0.0', {}, CURRENT, { '1.0.0': {}, '2.0.0-rc.0': trusted }),
-  'old-package': packument('2.0.0', {}, CURRENT, { '1.0.0': {} }),
-  'integrity-change': packument('1.0.0'),
-  '@scope/new': packument('1.0.0'),
+  young: packument('2.0.0', withIntegrity('sha512-young-new'), YOUNG, { '1.0.0': {} }),
+  'young-exempt': packument('2.0.0', withIntegrity('sha512-young-exempt-new'), YOUNG, { '1.0.0': {} }),
+  'provenance-loss': packument('2.0.0', withIntegrity('sha512-provenance-new'), CURRENT, { '1.0.0': provenance }),
+  'trusted-loss': packument('2.0.0', withIntegrity('sha512-trusted-new', provenance), CURRENT, { '1.0.0': trusted }),
+  'trust-exempt': packument('2.0.0', withIntegrity('sha512-trust-exempt-new'), CURRENT, { '1.0.0': provenance }),
+  'prerelease-trust': packument('2.0.0', withIntegrity('sha512-prerelease-new'), CURRENT, { '1.0.0': {}, '2.0.0-rc.0': trusted }),
+  'old-package': packument('2.0.0', withIntegrity('sha512-old-package-new'), CURRENT, { '1.0.0': {} }),
+  'integrity-change': packument('1.0.0', withIntegrity('sha512-before')),
+  '@scope/new': packument('1.0.0', withIntegrity('sha512-scoped')),
+  'remote-tarball': packument('1.0.0', withIntegrity('sha512-remote')),
+  'repo-package': packument('1.0.0', withIntegrity('sha512-repo')),
 };
 
 async function fixtures() {
@@ -84,25 +90,31 @@ test('only new versions and changed resolutions are selected', async () => {
     'old-package@2.0.0',
     'integrity-change@1.0.0',
     '@scope/new@1.0.0',
+    'remote-tarball@1.0.0',
+    'repo-package@1.0.0',
   ]));
   assert.ok(!changed.includes('unchanged@1.0.0'));
   assert.ok(!changed.includes('peer-only@1.0.0'));
+  assert.ok(!changed.some((id) => id.startsWith('workspace-')));
 });
 
-test('fixture lockfile rejects young releases and both trust downgrades', async () => {
+test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
   const { changed, failures } = await evaluate();
-  assert.equal(changed.length, 9);
-  assert.equal(failures.length, 3, failures.join('\n'));
+  assert.equal(changed.length, 11);
+  assert.equal(failures.length, 6, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
+  assert.ok(failures.some((failure) => failure.startsWith('integrity-change@1.0.0 lockfile integrity does not match')));
+  assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
+  assert.ok(failures.some((failure) => failure.startsWith('repo-package@1.0.0 has a non-registry resolution')));
   assert.ok(!failures.some((failure) => failure.startsWith('prerelease-trust@2.0.0')));
 });
 
 test('release-age exclusion does not bypass the trust check', async () => {
   const { failures } = await evaluate({
     packuments: {
-      'young-exempt': packument('2.0.0', {}, YOUNG, { '1.0.0': provenance }),
+      'young-exempt': packument('2.0.0', withIntegrity('sha512-young-exempt-new'), YOUNG, { '1.0.0': provenance }),
     },
   });
   const exemptFailures = failures.filter((failure) => failure.startsWith('young-exempt@2.0.0'));
@@ -115,7 +127,8 @@ test('policy requires the minimum age, no-downgrade, and exact exclusions', asyn
   const { workspaceText } = await fixtures();
   assert.throws(() => readPolicy(workspaceText.replace('minimumReleaseAge: 1440', 'minimumReleaseAge: 1439')), /at least 1440/);
   assert.throws(() => readPolicy(workspaceText.replace('trustPolicy: no-downgrade', 'trustPolicy: off')), /must be no-downgrade/);
-  assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0')), /exact name@version/);
+  assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0')), /minimumReleaseAgeExclude.*exact name@version/);
+  assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', "'@scope/'")), /minimumReleaseAgeExclude.*exact name@version/);
 });
 
 test('missing current registry metadata fails closed', () => {
@@ -135,4 +148,30 @@ test('scoped registry requests stay on the npm registry', async () => {
     return { ok: true, json: async () => packuments['@scope/new'] };
   });
   assert.equal(requestedUrl, 'https://registry.npmjs.org/@scope%2Fnew');
+});
+
+
+test('earlier versions without publication times do not block trust comparison', () => {
+  const policy = readPolicy('minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n');
+  const metadata = packument('2.0.0', withIntegrity('sha512-new'), CURRENT, { '1.0.0': trusted });
+  delete metadata.time['1.0.0'];
+  assert.deepEqual(checkPackagePolicy(
+    { name: 'example', version: '2.0.0', id: 'example@2.0.0', resolution: { integrity: 'sha512-new' } },
+    metadata,
+    policy,
+    NOW,
+  ), []);
+});
+
+test('registry requests retry rate limits, server errors, and network failures', async () => {
+  let request = 0;
+  const result = await fetchNpmPackument('retry', async () => {
+    request++;
+    if (request === 1) return { ok: false, status: 429 };
+    if (request === 2) return { ok: false, status: 503 };
+    if (request === 3) throw new Error('connection reset');
+    return { ok: true, json: async () => ({ versions: {} }) };
+  }, { backoffMs: 0 });
+  assert.equal(request, 4);
+  assert.deepEqual(result, { versions: {} });
 });

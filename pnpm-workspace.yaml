@@ -6,7 +6,8 @@ packages:
 # Wait 24 hours before resolving newly published versions. For an urgent security
 # bump, prefer a versioned minimumReleaseAgeExclude entry (axios@1.21.1), include
 # any new transitive versions it needs, and remove the entry once those releases
-# are older than 24 hours.
+# are older than 24 hours. Both exclusion lists accept only exact name@version
+# selectors here; CI rejects names, ranges, and globs.
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude: []
 # If a reviewed release legitimately loses earlier provenance, exempt only that
