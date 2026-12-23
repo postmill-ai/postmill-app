@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -41,6 +41,9 @@ vi.mock('swr', () => {
   const dataCache = new Map<string, { source: any[]; data: { internalPlugs: any[] } }>();
   return {
     default: (_key: string, _fetcher: unknown, options: any) => {
+      if (!_key.startsWith('internal-')) {
+        return { data: undefined, error: null, isLoading: true };
+      }
       h.swrOptions = options;
       const secondChannel = _key === 'internal-facebook-2';
       const internalPlugs =
@@ -130,11 +133,29 @@ vi.mock(
       './providers/facebook/facebook.provider'
     );
     const { useLaunchStore } = await import('./store');
+    const { withProvider } = await import('./providers/high.order.provider');
+    const { PostComment } = await import('./providers/post-comment.enum');
+    const { useFormContext } = await import('react-hook-form');
+
+    const NestedSettings = () => {
+      const { register } = useFormContext();
+      return RealReact.createElement('input', {
+        'aria-label': 'Nested setting',
+        ...register('subreddit.0.value'),
+      });
+    };
+    const NestedProvider = withProvider({
+      postComment: PostComment.ALL,
+      minimumCharacters: [],
+      SettingsComponent: NestedSettings,
+      maximumCharacters: 100,
+    });
 
     return {
       Providers: [
         { identifier: 'facebook', component: FacebookProvider },
         { identifier: 'facebook-2', component: FacebookProvider },
+        { identifier: 'nested', component: NestedProvider },
       ],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         const selectedIntegrations = useLaunchStore(
@@ -153,11 +174,16 @@ vi.mock(
           RealReact.Fragment,
           null,
           selectedIntegrations.map((selected) =>
-            RealReact.createElement(FacebookProvider, {
-              id: selected.integration.id,
-              key: selected.integration.id,
-              ref: selected.ref,
-            })
+            RealReact.createElement(
+              selected.integration.identifier === 'nested'
+                ? NestedProvider
+                : FacebookProvider,
+              {
+                id: selected.integration.id,
+                key: selected.integration.id,
+                ref: selected.ref,
+              }
+            )
           )
         );
       }),
@@ -287,6 +313,13 @@ const secondChannel = {
   name: 'Second Facebook page',
 } as any;
 
+const nestedChannel = {
+  ...channel,
+  id: 'nested-channel',
+  identifier: 'nested',
+  name: 'Nested provider',
+} as any;
+
 const existingData = {
   group: 'group-1',
   integration: channel.id,
@@ -300,7 +333,7 @@ const composer = (date?: dayjs.Dayjs) => (
       {...({
         mutate: vi.fn(),
         dummy: false,
-        integrations: [channel, secondChannel],
+        integrations: [channel, secondChannel, nestedChannel],
         date,
       } as any)}
     />
@@ -316,7 +349,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     h.secondInternalPlugsError = null;
     h.swrOptions = null;
     useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([channel, secondChannel]);
+    useLaunchStore.getState().setAllIntegrations([channel, secondChannel, nestedChannel]);
     useLaunchStore
       .getState()
       .addOrRemoveSelectedIntegration(channel, { __type: 'facebook' });
@@ -419,6 +452,60 @@ describe('ManageModal provider-form dirty baseline', () => {
     ).toBe(false);
   });
 
+  it('preserves a provider setting changed before the form becomes ready as an edit', async () => {
+    h.internalPlugs = null;
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    const postType = document.querySelector<HTMLSelectElement>(
+      'select[name="post_type"]'
+    )!;
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+    ).toBe(false);
+
+    fireEvent.change(postType, { target: { value: 'story' } });
+    expect((postType as HTMLSelectElement).value).toBe('story');
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('stays clean when an early provider edit returns to its registered default', async () => {
+    h.internalPlugs = null;
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    const postType = document.querySelector<HTMLSelectElement>(
+      'select[name="post_type"]'
+    )!;
+    fireEvent.change(postType, { target: { value: 'story' } });
+    fireEvent.change(postType, { target: { value: 'post' } });
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
   it('arms the guard for content replaced before internal plugs settle', async () => {
     h.internalPlugs = null;
     const addSpy = vi.spyOn(window, 'addEventListener');
@@ -452,7 +539,51 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('preserves the recovering channel’s own settings edit during plug loading', async () => {
+  it('preserves a nested provider edit made after readiness but before parent capture', async () => {
+    act(() => {
+      const state = useLaunchStore.getState();
+      state.addOrRemoveSelectedIntegration(channel, { __type: 'facebook' });
+      state.addOrRemoveSelectedIntegration(nestedChannel, {
+        subreddit: [{ value: 'original' }],
+      });
+      state.setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Loaded caption</p>',
+          delay: 0,
+          media: [{ id: 'media-1' }],
+        },
+      ]);
+    });
+    render(composer());
+    const nestedInput = await screen.findByLabelText('Nested setting');
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+
+    fireEvent.change(nestedInput, { target: { value: 'edited' } });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      useLaunchStore.getState().setDesignFormatReadiness('post-1', true);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings.subreddit[0].value
+    ).toBe('edited');
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('preserves a provider setting changed while retried plugs settle', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('request failed');
     const view = render(composer());
@@ -466,7 +597,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     });
 
     h.internalPlugsError = null;
-    h.internalPlugs = [{ identifier: 'retry-own-edit-plug' }];
+    h.internalPlugs = [{ identifier: 'retry-edit-plug' }];
     view.rerender(composer());
     await waitFor(() =>
       expect(
@@ -491,6 +622,48 @@ describe('ManageModal provider-form dirty baseline', () => {
       useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
         .settings.post_type
     ).toBe('story');
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('keeps outside-section settings edits out of the recovery baseline', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'outside-edit-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+    act(() => {
+      useLaunchStore
+        .getState()
+        .selectedIntegrations[0].ref?.current.setFirstComment(
+          'Edited outside the settings section'
+        );
+    });
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(false);
   });
@@ -521,6 +694,51 @@ describe('ManageModal provider-form dirty baseline', () => {
       expect(provider.getValues().settings['plug--retry-plug--delay']).toBe('0');
       expect(provider.isSettingsReady()).toBe(true);
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('uses the modal baseline after provider refs reset before plug recovery', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore.setState((state) => ({
+        selectedIntegrations: state.selectedIntegrations.map((selected, index) =>
+          index === 0
+            ? { ...selected, settings: { ...selected.settings } }
+            : selected
+        ),
+      }));
+    });
+    view.rerender(composer());
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-after-reset-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });

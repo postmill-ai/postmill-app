@@ -7,9 +7,10 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import { useForm, FormProvider } from 'react-hook-form';
+import { useForm, FormProvider, get } from 'react-hook-form';
 import { IsOptional } from 'class-validator';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/sanitize.settings';
@@ -271,6 +272,46 @@ export const withProvider = function <T extends object>(params: {
       }
     }, [data, error]);
     const settingsReady = !!settingsTarget && internalPlugsReady;
+    const initialSettings = useRef(
+      structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          selectedIntegration.settings
+        )
+      )
+    );
+    const earlyEditedSettings = useRef(new Set<string>());
+    const editedBaselineValues = useRef<Record<string, any>>({});
+    const capturedBaselineSettings = useRef<Record<string, any> | null>(null);
+    const previousFormValues = useRef<Record<string, any>>(
+      structuredClone(form.getValues())
+    );
+    const baselineCaptured = useRef(false);
+    const userInteractionPending = useRef(false);
+    const userInteractionName = useRef<string | null>(null);
+    const markUserInteraction = useCallback((event: React.SyntheticEvent) => {
+      userInteractionPending.current = true;
+      userInteractionName.current =
+        (event.target as HTMLInputElement | null)?.name || null;
+    }, []);
+
+    useEffect(() => {
+      initialSettings.current = structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          selectedIntegration.settings
+        )
+      );
+      earlyEditedSettings.current.clear();
+      editedBaselineValues.current = {};
+      capturedBaselineSettings.current = null;
+      previousFormValues.current = structuredClone(form.getValues());
+      baselineCaptured.current = false;
+    }, [
+      form,
+      selectedIntegration.integration.identifier,
+      selectedIntegration.settings,
+    ]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -321,9 +362,39 @@ export const withProvider = function <T extends object>(params: {
     ]);
 
     useEffect(() => {
-      const subscription = form.watch(() => bumpSettingsRevision());
+      const subscription = form.watch((values, { name }) => {
+        const interactionName = userInteractionName.current;
+        const registeredInteraction =
+          interactionName && get(form.control._fields, interactionName);
+        const matchesInteraction =
+          !interactionName ||
+          !registeredInteraction ||
+          interactionName === name;
+        if (
+          name &&
+          matchesInteraction &&
+          userInteractionPending.current &&
+          (!baselineCaptured.current || !settingsReady)
+        ) {
+          const key = name.split('.')[0];
+          if (!earlyEditedSettings.current.has(key)) {
+            editedBaselineValues.current[key] = structuredClone(
+              previousFormValues.current[key]
+            );
+          }
+          earlyEditedSettings.current.add(key);
+          userInteractionPending.current = false;
+          userInteractionName.current = null;
+        }
+        previousFormValues.current = structuredClone(values);
+        bumpSettingsRevision();
+      });
       return () => subscription.unsubscribe();
-    }, [form, bumpSettingsRevision]);
+    }, [form, bumpSettingsRevision, settingsReady]);
+
+    useEffect(() => {
+      previousFormValues.current = structuredClone(form.getValues());
+    });
 
     const fix = useCallback(
       (field?: string) => {
@@ -339,6 +410,40 @@ export const withProvider = function <T extends object>(params: {
     const preview = useCallback(() => {
       setCurrent(props.id);
     }, [props.id, setCurrent]);
+
+    const readBaselineSettings = useCallback(() => {
+      const settings = structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          form.getValues()
+        )
+      );
+      for (const key of earlyEditedSettings.current) {
+        const captured = capturedBaselineSettings.current;
+        const hasCaptured =
+          !!captured && Object.prototype.hasOwnProperty.call(captured, key);
+        const hasEditedDefault = Object.prototype.hasOwnProperty.call(
+          editedBaselineValues.current,
+          key
+        );
+        const baselineValue = hasCaptured
+          ? captured[key]
+          : hasEditedDefault
+            ? editedBaselineValues.current[key]
+            : initialSettings.current[key];
+        if (baselineValue === undefined) {
+          delete settings[key];
+        } else {
+          settings[key] = structuredClone(baselineValue);
+        }
+      }
+      return structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          settings
+        )
+      );
+    }, [form, selectedIntegration.integration.identifier]);
 
     useImperativeHandle(
       ref,
@@ -368,6 +473,47 @@ export const withProvider = function <T extends object>(params: {
           };
         },
         isSettingsReady: () => settingsReady,
+        getBaselineSettings: () => {
+          const settings = readBaselineSettings();
+          capturedBaselineSettings.current = structuredClone(settings);
+          baselineCaptured.current = true;
+          earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          previousFormValues.current = structuredClone(form.getValues());
+          return settings;
+        },
+        getRecoverySettings: (modalBaseline?: Record<string, any>) => {
+          const current = readBaselineSettings();
+          const baseline =
+            modalBaseline ||
+            capturedBaselineSettings.current ||
+            initialSettings.current;
+          const settings = structuredClone(
+            sanitizeProviderSettings(
+              selectedIntegration.integration.identifier,
+              Object.fromEntries([
+                ...Object.entries(baseline).filter(
+                  ([key]) => !key.startsWith('plug--')
+                ),
+                ...Object.entries(current).filter(([key]) =>
+                  key.startsWith('plug--')
+                ),
+              ])
+            )
+          );
+          capturedBaselineSettings.current = structuredClone(settings);
+          baselineCaptured.current = true;
+          earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          previousFormValues.current = structuredClone(form.getValues());
+          return settings;
+        },
+        finishRecovery: () => {
+          earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          userInteractionPending.current = false;
+          userInteractionName.current = null;
+        },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
           form.setValue('firstComment', firstComment, {
@@ -393,7 +539,16 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, fix, preview, settingsReady]
+      [
+        value,
+        form,
+        props.id,
+        selectedIntegration,
+        fix,
+        preview,
+        settingsReady,
+        readBaselineSettings,
+      ]
     );
 
     return (
@@ -464,6 +619,10 @@ export const withProvider = function <T extends object>(params: {
               createPortal(
                 <section
                   data-id={props.id}
+                  onInputCapture={markUserInteraction}
+                  onChangeCapture={markUserInteraction}
+                  onKeyDownCapture={markUserInteraction}
+                  onClickCapture={markUserInteraction}
                   hidden={!current}
                   aria-label={t('platform_details', '{{platform}} details', {
                     platform: getChannelPlatformName(

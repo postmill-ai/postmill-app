@@ -16,6 +16,7 @@ import { PostComment } from '@postmill-ai/frontend/components/composer/providers
 import { useFormContext } from 'react-hook-form';
 import { withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
+import RedditProvider from './reddit/reddit.provider';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   swr: vi.fn(),
   openModal: vi.fn(),
   mutate: vi.fn(),
+  programmaticWrite: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -200,6 +202,75 @@ const DefaultedProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const ProgrammaticSettings = () => {
+  const { setValue } = useFormContext();
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue(
+      'poll',
+      { options: ['A'], duration: 24 },
+      { shouldDirty: true }
+    )
+  );
+  return (
+    <button
+      data-testid="user-poll-write"
+      onClick={() => mocks.programmaticWrite()}
+    />
+  );
+};
+
+const ProgrammaticProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: ProgrammaticSettings,
+  maximumCharacters: 100,
+});
+
+const NestedInteractionSettings = () => {
+  const { register, setValue } = useFormContext();
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue('post_type', 'story', { shouldDirty: true })
+  );
+  return <input aria-label="Nested setting" {...register('subreddit.0.value')} />;
+};
+
+const NestedInteractionProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: NestedInteractionSettings,
+  maximumCharacters: 100,
+});
+
+const SyntheticSettings = () => {
+  const { register } = useFormContext();
+  const field = register('tags');
+  return (
+    <>
+      <button
+        data-testid="synthetic-write"
+        onClick={() =>
+          field.onChange({ target: { name: 'tags', value: ['new-tag'] } })
+        }
+      />
+      <button
+        data-testid="synthetic-keydown"
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            field.onChange({ target: { name: 'tags', value: ['keyboard-tag'] } });
+          }
+        }}
+      />
+    </>
+  );
+};
+
+const SyntheticProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: SyntheticSettings,
+  maximumCharacters: 100,
+});
+
 const TestSettings = () => {
   const { register } = useFormContext();
   return <input aria-label="Title" {...register('title')} />;
@@ -331,6 +402,232 @@ describe('withProvider selection lifecycle', () => {
     });
 
     expect(ref?.current.isSettingsReady()).toBe(true);
+  });
+
+  it('does not treat programmatic shouldDirty initialization as a user edit', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    await screen.findByTestId('user-poll-write');
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
+  });
+
+  it('tracks a user poll setValue write before readiness', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('user-poll-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({ options: ['A'] });
+  });
+
+  it('clears pending edit keys when recovery settles without a fold', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('user-poll-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    ref?.current.finishRecovery();
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
+  });
+
+  it('tracks a synthetic onChange widget before readiness', async () => {
+    const syntheticChannel = {
+      ...channel,
+      id: 'synthetic-channel',
+      identifier: 'synthetic-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([syntheticChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(syntheticChannel, { tags: ['saved-tag'] });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<SyntheticProvider id={syntheticChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('synthetic-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
+  });
+
+  it('tracks a keyboard-committed synthetic widget before readiness', async () => {
+    const syntheticChannel = {
+      ...channel,
+      id: 'synthetic-channel',
+      identifier: 'synthetic-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([syntheticChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(syntheticChannel, { tags: ['saved-tag'] });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<SyntheticProvider id={syntheticChannel.id} ref={ref} />);
+
+    fireEvent.keyDown(await screen.findByTestId('synthetic-keydown'), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
+  });
+
+  it('does not attribute an unrelated write to a registered nested input', async () => {
+    const nestedChannel = {
+      ...channel,
+      id: 'nested-interaction-channel',
+      identifier: 'nested-interaction-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([nestedChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(nestedChannel, {
+      subreddit: [{ value: 'Saved value' }],
+      post_type: 'post',
+    });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<NestedInteractionProvider id={nestedChannel.id} ref={ref} />);
+
+    fireEvent.keyDown(await screen.findByLabelText('Nested setting'), {
+      key: 'ArrowDown',
+    });
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('story');
+  });
+
+  it('tracks the Reddit title input before readiness', async () => {
+    const redditChannel = {
+      ...channel,
+      id: 'reddit-channel',
+      identifier: 'reddit',
+    };
+    const savedSubreddit = {
+      subreddit: [
+        {
+          value: {
+            id: 'subreddit-1',
+            subreddit: 'selfhosted',
+            title: 'Saved title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+      ],
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([redditChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(redditChannel, savedSubreddit);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<RedditProvider id={redditChannel.id} ref={ref} />);
+
+    fireEvent.change(await screen.findByDisplayValue('Saved title'), {
+      target: { value: 'Edited title' },
+    });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit[0].value.title).toBe(
+      'Saved title'
+    );
   });
 
   it('focuses the requested provider settings field', () => {
