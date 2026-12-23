@@ -10,45 +10,77 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    paths: [
-      '@copilotkit/runtime',
-      '@copilotkit/react-core',
-      '@copilotkit/shared',
-      '@ag-ui/mastra',
-      '@atproto/api',
-      'puppeteer',
-      '@neynar/react',
-    ],
+    entryPoints: {
+      '@copilotkit/runtime': ['postmill-backend', '@ag-ui/mastra'],
+      '@copilotkit/react-core': [
+        'postmill-frontend',
+        '@copilotkit/react-textarea',
+        '@copilotkit/react-ui',
+      ],
+      '@copilotkit/shared': [
+        '@copilotkit/channels-core',
+        '@copilotkit/channels-slack',
+        '@copilotkit/channels-teams',
+        '@copilotkit/channels-ui',
+        '@copilotkit/core',
+        '@copilotkit/react-core',
+        '@copilotkit/react-textarea',
+        '@copilotkit/react-ui',
+        '@copilotkit/runtime-client-gql',
+        '@copilotkit/runtime',
+        '@copilotkit/web-inspector',
+      ],
+      '@ag-ui/mastra': ['@postmill-ai/nestjs-libraries'],
+      '@atproto/api': ['@postmill-ai/nestjs-libraries'],
+      puppeteer: ['@postmill-ai/nestjs-libraries', '@langchain/community'],
+      '@neynar/react': ['postmill-frontend'],
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    paths: ['@microsoft/agents-hosting'],
+    entryPoints: {
+      '@microsoft/agents-hosting': ['@copilotkit/channels-teams'],
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    paths: ['@copilotkit/runtime'],
+    entryPoints: {
+      '@copilotkit/runtime': ['postmill-backend', '@ag-ui/mastra'],
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
-    ],
+    entryPoints: {
+      '@langchain/community': [
+        '@copilotkit/runtime',
+        '@postmill-ai/nestjs-libraries',
+      ],
+      '@langchain/classic': ['@langchain/community'],
+      '@reaatech/hybrid-rag-ingestion': [
+        '@postmill-ai/nestjs-libraries',
+        '@reaatech/hybrid-rag-retrieval',
+      ],
+      'html-to-text': ['@langchain/community', '@react-email/render'],
+      'node-html-parser': ['@crxjs/vite-plugin'],
+      svgo: ['@svgr/plugin-svgo'],
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
-    ],
+    entryPoints: {
+      '@langchain/community': [
+        '@copilotkit/runtime',
+        '@postmill-ai/nestjs-libraries',
+      ],
+      '@langchain/classic': ['@langchain/community'],
+      '@reaatech/hybrid-rag-ingestion': [
+        '@postmill-ai/nestjs-libraries',
+        '@reaatech/hybrid-rag-retrieval',
+      ],
+      'html-to-text': ['@langchain/community', '@react-email/render'],
+      'node-html-parser': ['@crxjs/vite-plugin'],
+      svgo: ['@svgr/plugin-svgo'],
+    },
   },
 ];
 
@@ -127,13 +159,25 @@ const failure = (advisory, paths) => ({
   paths,
 });
 
+const isReviewedRoute = (route, entryPoints) => {
+  const parts = route.split('>');
+  const entryIndex = parts.findIndex((part) => entryPoints.has(part));
+  return (
+    entryIndex > 0 &&
+    entryPoints.get(parts[entryIndex]).includes(parts[entryIndex - 1])
+  );
+};
+
 export const findUnreviewedAuditEntries = async (
   audit,
   allowlist = AUDIT_ALLOWLIST,
   whyLoader = loadPnpmWhy,
 ) => {
   const reviewedPaths = new Map(
-    allowlist.map((entry) => [entry.url, new Set(entry.paths)]),
+    allowlist.map((entry) => [
+      entry.url,
+      new Map(Object.entries(entry.entryPoints)),
+    ]),
   );
   const whyCache = new Map();
   const results = [];
@@ -189,7 +233,7 @@ export const findUnreviewedAuditEntries = async (
       const unreviewed = routes.filter(
         (route) =>
           route.includes(UNRESOLVED_DEDUPED) ||
-          !route.split('>').some((part) => reviewed.has(part)),
+          !isReviewedRoute(route, reviewed),
       );
       if (unreviewed.length) results.push(failure(advisory, unreviewed));
     }

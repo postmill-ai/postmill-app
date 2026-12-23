@@ -7,14 +7,14 @@ const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
-    ],
+    entryPoints: {
+      '@langchain/community': ['@copilotkit/runtime'],
+      '@langchain/classic': ['@langchain/community'],
+      '@reaatech/hybrid-rag-ingestion': ['@postmill-ai/nestjs-libraries'],
+      'html-to-text': ['@react-email/render'],
+      'node-html-parser': ['@crxjs/vite-plugin'],
+      svgo: ['@svgr/plugin-svgo'],
+    },
   },
 ];
 const advisory = {
@@ -43,9 +43,15 @@ const whyFixture = [
             peersSuffixHash: 'peer-hash',
             dependents: [
               {
-                name: 'postmill-backend',
-                version: '1.0.0',
-                depField: 'dependencies',
+                name: '@copilotkit/runtime',
+                version: '1.23.0',
+                dependents: [
+                  {
+                    name: 'postmill-backend',
+                    version: '1.0.0',
+                    depField: 'dependencies',
+                  },
+                ],
               },
             ],
           },
@@ -58,7 +64,13 @@ const whyFixture = [
           {
             name: 'html-to-text',
             version: '9.0.5',
-            dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+            dependents: [
+              {
+                name: '@react-email/render',
+                version: '2.0.0',
+                dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+              },
+            ],
           },
         ],
       },
@@ -69,7 +81,13 @@ const whyFixture = [
           {
             name: 'node-html-parser',
             version: '7.1.0',
-            dependents: [{ name: 'postmill-extension', version: '1.0.0' }],
+            dependents: [
+              {
+                name: '@crxjs/vite-plugin',
+                version: '2.0.0',
+                dependents: [{ name: 'postmill-extension', version: '1.0.0' }],
+              },
+            ],
           },
         ],
       },
@@ -89,6 +107,56 @@ describe('findUnreviewedAuditEntries', () => {
     assert.deepEqual(
       await findUnreviewedAuditEntries(audit(), allowlist, whyLoader),
       [],
+    );
+  });
+
+  it('rejects a new importer before a reviewed LangChain parent chain', async () => {
+    const why = [
+      {
+        name: 'domutils',
+        version: '3.2.2',
+        dependents: [
+          {
+            name: 'cheerio',
+            version: '1.2.0',
+            dependents: [
+              {
+                name: '@langchain/classic',
+                version: '1.0.0',
+                dependents: [
+                  {
+                    name: '@langchain/community',
+                    version: '1.1.29',
+                    dependents: [
+                      {
+                        name: 'new-scraper',
+                        version: '1.0.0',
+                        dependents: [
+                          { name: 'postmill-backend', version: '1.0.0' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(audit(), allowlist, async () => why),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [
+            'postmill-backend>new-scraper>@langchain/community>@langchain/classic>cheerio>domutils',
+          ],
+        },
+      ],
     );
   });
 
