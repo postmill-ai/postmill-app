@@ -294,13 +294,14 @@ const existingData = {
   settings: {},
 };
 
-const composer = () => (
+const composer = (date?: dayjs.Dayjs) => (
   <ExistingDataContextProvider value={existingData}>
     <ManageModal
       {...({
         mutate: vi.fn(),
         dummy: false,
         integrations: [channel, secondChannel],
+        date,
       } as any)}
     />
   </ExistingDataContextProvider>
@@ -361,6 +362,25 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(
       addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
     ).toBe(false);
+  });
+
+  it('arms the guard for a store-preserved picked date after remount', async () => {
+    const originalDate = dayjs('2030-06-01T10:00:00Z');
+    const pickedDate = dayjs('2030-06-02T12:00:00Z');
+    act(() => {
+      useLaunchStore.getState().setDate(pickedDate);
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    render(composer(originalDate));
+
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
   });
 
   it('waits for the internal plug delay select before capturing the baseline', async () => {

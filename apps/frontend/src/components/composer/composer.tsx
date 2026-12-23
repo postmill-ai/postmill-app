@@ -477,9 +477,17 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
   const previousIntegration = useRef(existingData.integration);
   const previousOnlyValues = useRef(props.onlyValues);
   const previousSet = useRef(props.set);
+  const previousFocusedChannel = useRef(props.focusedChannel);
   const initialized = useRef(false);
 
-  useEffect(() => () => reset({ preserveContext: true }), [reset]);
+  useEffect(
+    () => () =>
+      reset({
+        preserveContext: true,
+        instanceId: props.composerInstanceId,
+      }),
+    [reset, props.composerInstanceId]
+  );
 
   useEffect(() => {
     if (!isNewPost) return;
@@ -557,9 +565,14 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
       }
     }
 
-    if (props.focusedChannel) {
+    if (
+      props.focusedChannel &&
+      (!preserveContent ||
+        previousFocusedChannel.current !== props.focusedChannel)
+    ) {
       setCurrent(props.focusedChannel);
     }
+    previousFocusedChannel.current = props.focusedChannel;
 
     // A plain new post's global value is seeded by the auto-add effect above
     // (it must wait for the signature list); seed the other modes here.
@@ -629,9 +642,6 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
 
     setContentInitialized(props.composerInstanceId);
     initialized.current = true;
-    return () => {
-      reset({ preserveContext: true, instanceId: props.composerInstanceId });
-    };
   }, [
     existingData,
     props.focusedChannel,

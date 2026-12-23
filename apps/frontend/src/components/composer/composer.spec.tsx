@@ -510,7 +510,7 @@ describe('Composer existing-data initialization', () => {
     });
   });
 
-  it('renders the modal after an identity-only same-group refetch', async () => {
+  it('renders the modal after an identity-only same-group refetch without moving the active tab', async () => {
     const integrations = [channel, secondChannel];
     const initialPost = {
       ...existingData,
@@ -530,7 +530,11 @@ describe('Composer existing-data initialization', () => {
     };
     const view = render(
       <ExistingDataContextProvider value={initialPost}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          focusedChannel={channel.id}
+        />
       </ExistingDataContextProvider>
     );
     await waitFor(() =>
@@ -540,18 +544,25 @@ describe('Composer existing-data initialization', () => {
         )
       ).toEqual([channel.id, secondChannel.id])
     );
+    act(() => {
+      useLaunchStore.getState().setCurrent(secondChannel.id);
+    });
 
     const refetchedPost = { ...initialPost };
     const refetchedComposer = () => (
       <ExistingDataContextProvider value={refetchedPost}>
-        <Composer allIntegrations={integrations} integrations={integrations} />
+        <Composer
+          allIntegrations={integrations}
+          integrations={integrations}
+          focusedChannel={channel.id}
+        />
       </ExistingDataContextProvider>
     );
     view.rerender(refetchedComposer());
 
     await waitFor(() => {
       const state = useLaunchStore.getState();
-      expect(state.current).toBe(channel.id);
+      expect(state.current).toBe(secondChannel.id);
       expect(
         state.selectedIntegrations.map((item) => item.integration.id)
       ).toEqual([channel.id, secondChannel.id]);

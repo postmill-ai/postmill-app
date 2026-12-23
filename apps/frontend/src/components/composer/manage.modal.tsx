@@ -507,7 +507,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     );
   }, [current, integrations, t]);
 
-  const loadedDate = useRef(date.valueOf());
+  const loadedDate = useRef((props.date ?? date).valueOf());
   if (!dateUserPicked) {
     loadedDate.current = date.valueOf();
   }
@@ -617,7 +617,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     if (!providerFormsReady || !designFormatsReady) return;
     // Let the editor and provider forms finish their initialization writes first.
     const timer = window.setTimeout(() => {
-      const initialState = mountDirtyState.current;
+      const initialState = {
+        ...mountDirtyState.current,
+        date: dateUserPicked ? null : mountDirtyState.current.date,
+      };
       const initializedState = latestDirtyState.current;
       const baselineState = {
         ...initialState,
@@ -636,7 +639,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setDirtyBaselineRevision((revision) => revision + 1);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [providerFormsReady, designFormatsReady, createDirtyBaselineSnapshot]);
+  }, [
+    providerFormsReady,
+    designFormatsReady,
+    createDirtyBaselineSnapshot,
+    dateUserPicked,
+  ]);
 
   useLayoutEffect(() => {
     const providerChannelsUnchanged =
