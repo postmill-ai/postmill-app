@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -359,6 +359,35 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(
       addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
     ).toBe(false);
+  });
+
+  it('preserves a provider setting changed before the form becomes ready as an edit', async () => {
+    h.internalPlugs = null;
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    const postType = document.querySelector<HTMLSelectElement>(
+      'select[name="post_type"]'
+    )!;
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+    ).toBe(false);
+
+    fireEvent.change(postType, { target: { value: 'story' } });
+    expect((postType as HTMLSelectElement).value).toBe('story');
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
   });
 
   it('arms the guard for content replaced before internal plugs settle', async () => {

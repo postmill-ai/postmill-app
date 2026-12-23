@@ -610,12 +610,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const initializedState = latestDirtyState.current;
       const baselineState = {
         ...initialState,
-        channels: initialState.channels.map((channel) => ({
-          id: channel.id,
-          settings:
-            initializedState.channels.find(({ id }) => id === channel.id)
-              ?.settings ?? channel.settings,
-        })),
+        channels: initialState.channels.map((channel) => {
+          const selected = selectedIntegrations.find(
+            ({ integration }) => integration.id === channel.id
+          );
+          return {
+            id: channel.id,
+            settings:
+              selected?.ref?.current?.getBaselineSettings?.() ??
+              initializedState.channels.find(({ id }) => id === channel.id)
+                ?.settings ??
+              channel.settings,
+          };
+        }),
         designAttachments: initializedState.designAttachments,
       };
       dirtyBaselineState.current = baselineState;
@@ -625,7 +632,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setDirtyBaselineRevision((revision) => revision + 1);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [providerFormsReady, designFormatsReady, createDirtyBaselineSnapshot]);
+  }, [
+    providerFormsReady,
+    designFormatsReady,
+    selectedIntegrations,
+    createDirtyBaselineSnapshot,
+  ]);
 
   useLayoutEffect(() => {
     const providerDataStarted =

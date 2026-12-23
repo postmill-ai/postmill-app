@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
@@ -263,6 +264,31 @@ export const withProvider = function <T extends object>(params: {
       }
     }, [data, error, hasInternalPlugs]);
     const settingsReady = !!settingsTarget && internalPlugsReady;
+    const initialSettings = useRef(
+      sanitizeProviderSettings(
+        selectedIntegration.integration.identifier,
+        selectedIntegration.settings
+      )
+    );
+    const earlyEditedSettings = useRef(new Set<string>());
+    const initializedSettings = useRef(initialSettings.current);
+
+    useEffect(() => {
+      if (!settingsReady) return;
+      const settings = sanitizeProviderSettings(
+        selectedIntegration.integration.identifier,
+        form.getValues()
+      );
+      for (const key of earlyEditedSettings.current) {
+        const initialValue = initialSettings.current[key];
+        if (initialValue === undefined) {
+          delete settings[key];
+        } else {
+          settings[key] = initialValue;
+        }
+      }
+      initializedSettings.current = settings;
+    }, [form, selectedIntegration.integration.identifier, settingsReady]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -313,9 +339,14 @@ export const withProvider = function <T extends object>(params: {
     ]);
 
     useEffect(() => {
-      const subscription = form.watch(() => bumpSettingsRevision());
+      const subscription = form.watch((_values, { name }) => {
+        if (!settingsReady && name && form.getFieldState(name).isDirty) {
+          earlyEditedSettings.current.add(name.split('.')[0]);
+        }
+        bumpSettingsRevision();
+      });
       return () => subscription.unsubscribe();
-    }, [form, bumpSettingsRevision]);
+    }, [form, bumpSettingsRevision, settingsReady]);
 
     const fix = useCallback(
       (field?: string) => {
@@ -360,6 +391,7 @@ export const withProvider = function <T extends object>(params: {
           };
         },
         isSettingsReady: () => settingsReady,
+        getBaselineSettings: () => initializedSettings.current,
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
           form.setValue('firstComment', firstComment, {
