@@ -1541,6 +1541,49 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
+  it('restores the saved value when revalidation removes an edited saved plug', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.change(
+      document.querySelector('select[name="plug--saved--delay"]')!,
+      { target: { value: '0' } }
+    );
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--saved--delay']
+    ).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
   it('refolds an untouched baseline when revalidation empties the plug list', async () => {
     h.internalPlugs = [{ identifier: 'remove-clean' }];
     const view = render(composer());

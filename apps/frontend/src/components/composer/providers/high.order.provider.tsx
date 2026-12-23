@@ -333,21 +333,34 @@ export const withProvider = function <T extends object>(params: {
                   )
               )
           : [];
-      const removedKeys = Object.keys(form.getValues()).filter(
+      const removedFormKeys = Object.keys(form.getValues()).filter((key) =>
+        removedIdentifiers.some((identifier: string) =>
+          key.startsWith(`plug--${identifier}--`)
+        )
+      );
+      const removedKeys = removedFormKeys.filter(
         (key) =>
-          removedIdentifiers.some((identifier: string) =>
-            key.startsWith(`plug--${identifier}--`)
-          ) &&
           !Object.prototype.hasOwnProperty.call(
             selectedIntegration.settings,
             key
           )
       );
+      const restoredSavedKeys = removedFormKeys.filter(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(
+            selectedIntegration.settings,
+            key
+          ) &&
+          !Object.is(form.getValues(key), selectedIntegration.settings[key])
+      );
       const recoveryDataChanged =
         previousRecoveryData.current !== data && !!nextPlugs?.length;
       if (
         preRecoverySettings.current === null &&
-        (readinessDropped || recoveryDataChanged || removedKeys.length > 0)
+        (readinessDropped ||
+          recoveryDataChanged ||
+          removedKeys.length > 0 ||
+          restoredSavedKeys.length > 0)
       ) {
         preRecoverySettings.current = structuredClone(
           sanitizeProviderSettings(
@@ -356,10 +369,13 @@ export const withProvider = function <T extends object>(params: {
           )
         );
       }
+      for (const key of restoredSavedKeys) {
+        form.setValue(key, selectedIntegration.settings[key]);
+      }
       for (const key of removedKeys) {
         form.unregister(key);
       }
-      if (removedKeys.length > 0) {
+      if (removedKeys.length > 0 || restoredSavedKeys.length > 0) {
         recoveryRequested.current = true;
         bumpSettingsRevision();
       }
