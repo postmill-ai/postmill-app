@@ -1,0 +1,37 @@
+lockfileVersion: '9.0'
+
+packages:
+  unchanged@1.0.0:
+    resolution: {integrity: sha512-unchanged}
+
+  'peer-only@1.0.0(react@19.2.7)':
+    resolution: {integrity: sha512-peer}
+
+  young@2.0.0:
+    resolution: {integrity: sha512-young-new}
+
+  young-exempt@2.0.0:
+    resolution: {integrity: sha512-young-exempt-new}
+
+  provenance-loss@2.0.0:
+    resolution: {integrity: sha512-provenance-new}
+
+  trusted-loss@2.0.0:
+    resolution: {integrity: sha512-trusted-new}
+
+  trust-exempt@2.0.0:
+    resolution: {integrity: sha512-trust-exempt-new}
+
+  prerelease-trust@2.0.0:
+    resolution: {integrity: sha512-prerelease-new}
+
+  old-package@2.0.0:
+    resolution: {integrity: sha512-old-package-new}
+
+  integrity-change@1.0.0:
+    resolution: {integrity: sha512-after}
+
+  '@scope/new@1.0.0':
+    resolution: {integrity: sha512-scoped}
+
+snapshots: {}
