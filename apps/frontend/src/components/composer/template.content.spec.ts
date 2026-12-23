@@ -342,6 +342,26 @@ describe('buildTemplateFallback', () => {
     ]);
   });
 
+  it('uses shared settings only for the opened channel in a multi-channel fallback', () => {
+    const result = buildTemplateFallback(
+      {
+        group: 'group-1',
+        integration: 'x',
+        settings: { post_type: 'story' },
+        posts: [
+          { id: 'post-1', integrationId: 'x', settings: null },
+          { id: 'post-2', integrationId: 'linkedin', settings: null },
+        ],
+      },
+      [x, linkedin],
+    );
+
+    expect(result.posts).toEqual([
+      expect.objectContaining({ settings: { post_type: 'story' } }),
+      expect.objectContaining({ settings: {} }),
+    ]);
+  });
+
   it('marks a mixed group unavailable instead of supplying an unsafe fallback', () => {
     const result = buildTemplateFallback(
       {

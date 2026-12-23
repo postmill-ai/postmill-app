@@ -311,7 +311,12 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
         addOrRemoveSelectedIntegration(
           integration,
           preservedSettings.get(integrationId) ??
-            parsePostSettings(root.settings, existingData.settings)
+            parsePostSettings(
+              root.settings,
+              integrationId === existingData.integration
+                ? existingData.settings
+                : {}
+            )
         );
         if (
           !useLaunchStore

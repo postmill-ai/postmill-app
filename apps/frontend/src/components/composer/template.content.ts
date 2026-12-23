@@ -82,7 +82,10 @@ export const buildTemplateFallback = (
       {
         ...post,
         integration: { id: integrationId },
-        settings: parsePostSettings(post.settings, existingData.settings),
+        settings: parsePostSettings(
+          post.settings,
+          integrationId === existingData.integration ? existingData.settings : {},
+        ),
       },
     ];
   });
