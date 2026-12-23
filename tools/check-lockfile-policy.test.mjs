@@ -281,4 +281,5 @@ test('manual and tag runs compare against the default branch', async () => {
   assert.match(action, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(action, /elif \[ -n "\$DEFAULT_BRANCH" \]; then\n\s+BASE_REF="origin\/\$DEFAULT_BRANCH"/);
   assert.match(action, /git cat-file -e "\$EVENT_BEFORE\^\{commit\}"/);
+  assert.match(action, /GITHUB_REF" = "refs\/heads\/\$DEFAULT_BRANCH"/);
 });

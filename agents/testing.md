@@ -389,7 +389,7 @@ explicit authorization and no automatic retries.
 - **i18next/no-literal-string**: opt-in — `off` by default, `warn` when `I18N_LINT=1`
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
-- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. Policy exclusions are exact `name@version` selectors only.
+- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
   runs plain eslint and `pnpm run typecheck:providers`; the `unit` matrix runs each Vitest
   root once on its own runner, the six covered roots with `--coverage` only and sdk +
