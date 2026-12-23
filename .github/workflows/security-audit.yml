@@ -89,7 +89,7 @@ jobs:
         #                                     htmlparser2 and css-select accept domutils 4.1+, or when any listed
         #                                     package is imported or wired into a path handling untrusted HTML or feeds.
         # Drop entries the moment a compatible patched release exists. Any NON-allowlisted
-        # high/critical advisory fails the job.
+        # high/critical advisory or unreviewed dependency path fails the job.
         run: |
           set +e
           OUT=$(pnpm audit --audit-level=high --json 2>&1)
@@ -102,15 +102,7 @@ jobs:
             echo "No high/critical advisories."
             exit 0
           fi
-          ALLOWED='[
-            "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-            "https://github.com/advisories/GHSA-xcx6-jx8p-x3h5",
-            "https://github.com/advisories/GHSA-x8rm-f576-gq67",
-            "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
-            "https://github.com/advisories/GHSA-67qx-9g9r-35qr"
-          ]'
-          REMAINING=$(echo "$OUT" | jq -c --argjson allowed "$ALLOWED" \
-            '[.advisories[] | select(.url as $u | $allowed | index($u) | not) | {module: .module_name, severity, url}]')
+          REMAINING=$(echo "$OUT" | node tools/security/check-audit-allowlist.mjs)
           if [ "$REMAINING" != "[]" ]; then
             echo "$REMAINING" | jq .
             echo "::error::high/critical advisories present (see above)"
