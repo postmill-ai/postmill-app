@@ -10,6 +10,7 @@ import { clsx } from 'clsx';
 import { useFormContext } from 'react-hook-form';
 import dayjs from 'dayjs';
 import { TranslatedLabel } from '../translation/translated-label';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const Canonical: FC<
   DetailedHTMLProps<InputHTMLAttributes<HTMLInputElement>, HTMLInputElement> & {
@@ -35,6 +36,7 @@ export const Canonical: FC<
     ...rest
   } = props;
   const form = useFormContext();
+  const t = useT();
   const err =
     error ||
     (form && form.formState.errors[props?.name!]
@@ -67,9 +69,13 @@ export const Canonical: FC<
             translationParams={translationParams}
           />
         </div>
-        <div>
+        <button
+          type="button"
+          aria-label={t('select_post', 'Select post')}
+          onClick={onPostSelector}
+          className="flex"
+        >
           <svg
-            onClick={onPostSelector}
             className="cursor-pointer"
             xmlns="http://www.w3.org/2000/svg"
             width="13"
@@ -82,7 +88,7 @@ export const Canonical: FC<
               fill="#fff"
             />
           </svg>
-        </div>
+        </button>
       </div>
       <input
         {...(disableForm ? {} : form.register(props.name))}

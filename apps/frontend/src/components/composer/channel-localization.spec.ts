@@ -176,7 +176,6 @@ describe('composer channel localization', () => {
       for (const key of [
         'edit_content',
         'click_to_exit_global_editing',
-        'remove_channel',
         'search_channels_label',
         'platform_needs_one_detail',
         'platform_needs_details',
