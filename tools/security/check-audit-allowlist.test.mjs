@@ -10,28 +10,32 @@ const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
-    routeSuffixes: {
-      'postmill-backend>@copilotkit/runtime>@langchain/community': [
-        '@langchain/classic',
-        'cheerio',
-        'cheerio-select',
-        'css-select',
-        'domutils',
-        'html-to-text',
-        'htmlparser2',
-      ],
-      'postmill-backend>@react-email/render>html-to-text': [
-        'domutils',
-        'htmlparser2',
-      ],
-      'postmill-extension>@crxjs/vite-plugin>node-html-parser': [
-        'css-select',
-        'domutils',
-      ],
-      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': [
-        'css-select',
-        'domutils',
-      ],
+    routeEdges: {
+      'postmill-backend>@copilotkit/runtime>@langchain/community': {
+        '@langchain/classic': ['cheerio'],
+        '@langchain/community': [
+          '@langchain/classic',
+          'cheerio',
+          'html-to-text',
+        ],
+        cheerio: ['cheerio-select', 'domutils', 'htmlparser2'],
+        'cheerio-select': ['css-select', 'domutils'],
+        'css-select': ['domutils'],
+        'html-to-text': ['htmlparser2'],
+        htmlparser2: ['domutils'],
+      },
+      'postmill-backend>@react-email/render>html-to-text': {
+        'html-to-text': ['htmlparser2'],
+        htmlparser2: ['domutils'],
+      },
+      'postmill-extension>@crxjs/vite-plugin>node-html-parser': {
+        'css-select': ['domutils'],
+        'node-html-parser': ['css-select'],
+      },
+      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': {
+        'css-select': ['domutils'],
+        svgo: ['css-select'],
+      },
     },
   },
 ];
@@ -166,15 +170,15 @@ describe('findUnreviewedAuditEntries', () => {
     const nestedAllowlist = [
       {
         url,
-        routeSuffixes: {
-          'postmill-backend>@copilotkit/runtime': [
-            '@langchain/community',
-            'cheerio',
-            'domutils',
-          ],
-          'postmill-backend>@copilotkit/runtime>@langchain/community': [
-            'domutils',
-          ],
+        routeEdges: {
+          'postmill-backend>@copilotkit/runtime': {
+            '@copilotkit/runtime': ['@langchain/community'],
+            '@langchain/community': ['cheerio'],
+            cheerio: ['domutils'],
+          },
+          'postmill-backend>@copilotkit/runtime>@langchain/community': {
+            '@langchain/community': ['domutils'],
+          },
         },
       },
     ];
@@ -357,8 +361,9 @@ describe('findUnreviewedAuditEntries', () => {
     '@postmill-ai/nestjs-libraries>@atproto/api>@mastra/core>@ai-sdk/openai>zod',
     'postmill-frontend>@copilotkit/react-core>puppeteer>chromium-bidi>zod',
     'postmill-frontend>@copilotkit/react-core>@farcaster/miniapp-sdk>zod',
+    '@postmill-ai/nestjs-libraries>@ag-ui/mastra>@mastra/core>puppeteer>chromium-bidi>zod',
   ]) {
-    it(`rejects a zod suffix borrowed across entry families: ${route}`, async () => {
+    it(`rejects an unreviewed zod dependency edge: ${route}`, async () => {
       const zodUrl = 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5';
       const input = {
         advisories: {
@@ -436,8 +441,12 @@ describe('findUnreviewedAuditEntries', () => {
         [
           {
             url,
-            routeSuffixes: {
-              [reviewedPrefix]: ['cycle-entry', 'cycle-link', 'domutils'],
+            routeEdges: {
+              [reviewedPrefix]: {
+                cheerio: ['cycle-entry'],
+                'cycle-entry': ['cycle-link', 'domutils'],
+                'cycle-link': ['later-path'],
+              },
             },
           },
         ],
