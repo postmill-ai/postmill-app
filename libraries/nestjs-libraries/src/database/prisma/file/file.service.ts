@@ -1397,6 +1397,10 @@ export class FileService {
     return total;
   }
 
+  getHistoricalUploadOrigins(org: string): Promise<string[]> {
+    return this._fileRepository.getHistoricalUploadOrigins(org);
+  }
+
   getFileById(org: string, id: string) {
     return this._fileRepository.getFileById(org, id);
   }

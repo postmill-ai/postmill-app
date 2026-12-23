@@ -123,15 +123,18 @@ const STOCK_SOURCES = new Set([
   'adobe-stock', 'vecteezy', 'envato', 'magnific',
 ]);
 
-const instanceOrigin = () => {
-  const frontendUrl = process.env.FRONTEND_URL;
-  if (!frontendUrl) return null;
+const validOrigin = (value: string | null | undefined) => {
+  if (!value) return null;
   try {
-    return new URL(frontendUrl).origin;
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.origin;
   } catch {
     return null;
   }
 };
+
+const instanceOrigin = () => validOrigin(process.env.FRONTEND_URL);
 
 /**
  * Only this instance's own upload URLs are local. Path shape alone is not
@@ -567,10 +570,17 @@ export class TemplateStoreSubmissionService {
     }
 
     const mediaOrigin = instanceOrigin();
+    const historicalOrigins = await this._files.getHistoricalUploadOrigins(org.id);
+    const mediaOrigins = [...new Set(
+      [mediaOrigin, validOrigin(process.env.MAIN_URL), ...historicalOrigins]
+        .map((origin) => validOrigin(origin))
+        .filter((origin): origin is string => !!origin)
+    )].sort();
     const metadata = {
       sellerAgreementVersion: body.sellerAgreementVersion,
       name: body.name,
       ...(mediaOrigin ? { mediaOrigin } : {}),
+      ...(mediaOrigins.length ? { mediaOrigins } : {}),
       ...(body.description === undefined ? {} : { description: body.description }),
       categories: body.categories,
       ...(body.tags === undefined ? {} : { tags: body.tags }),

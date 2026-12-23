@@ -110,6 +110,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     ]),
   };
   const files = {
+    getHistoricalUploadOrigins: vi.fn(async () => []),
     getFileById: vi.fn(async () => ({
       id: 'file-1', folderId: null, path: 'missing-current.mp4', fileSize: renderBytes.length,
       metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
@@ -530,6 +531,30 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     expect(JSON.parse(created.metadataJson).mediaOrigin).toBe(
       'https://app.example.com',
     );
+  });
+
+  it('records configured aliases and historical upload origins', async () => {
+    const f = fixture();
+    vi.stubEnv('FRONTEND_URL', 'https://app.example.com/designer');
+    vi.stubEnv('MAIN_URL', 'https://alias.example.com/studio');
+    f.files.getHistoricalUploadOrigins.mockResolvedValue([
+      'https://old.example.com',
+      'https://app.example.com',
+      'local',
+    ]);
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: imageDoc });
+    f.designerDocs.validate.mockReturnValue(imageDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, createBody, 'image', undefined, f.jobsReady);
+
+    const metadata = JSON.parse(f.repository.createSubmission.mock.calls[0][0].metadataJson);
+    expect(metadata.mediaOrigin).toBe('https://app.example.com');
+    expect(metadata.mediaOrigins).toEqual([
+      'https://alias.example.com',
+      'https://app.example.com',
+      'https://old.example.com',
+    ]);
   });
 
   it('refuses to upload retained artifacts when the seller account changed', async () => {
