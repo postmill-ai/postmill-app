@@ -494,8 +494,8 @@ describe('Composer existing-data initialization', () => {
       <ExistingDataContextProvider value={{} as any}>
         <Composer
           key="second"
-          allIntegrations={[secondChannel]}
-          integrations={[secondChannel]}
+          allIntegrations={[channel, secondChannel]}
+          integrations={[channel]}
           selectedChannels={[secondChannel.id]}
           onlyValues={[{ content: '<p>Replacement session</p>', image: [] }]}
           date={replacementDate}
@@ -507,7 +507,7 @@ describe('Composer existing-data initialization', () => {
     await waitFor(() => expect(firstReplacementRender).toEqual({
       content: '<p>Replacement session</p>',
       selected: [secondChannel.id],
-      integrations: [secondChannel.id],
+      integrations: [channel.id, secondChannel.id],
       date: replacementDate.toISOString(),
       brandId: 'brand-2',
     }));

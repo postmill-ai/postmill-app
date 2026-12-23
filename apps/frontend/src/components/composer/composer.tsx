@@ -132,7 +132,8 @@ export const Composer: FC<ComposerProps> = (props) => {
     if (state.seededGroup?.instanceId !== composerInstanceId) {
       state.reset({ instanceId: composerInstanceId, preserveContext: true });
     }
-  }, [activeComposerInstanceId, composerInstanceId]);
+    state.setAllIntegrations(props.allIntegrations || []);
+  }, [activeComposerInstanceId, composerInstanceId, props.allIntegrations]);
   const { setAllIntegrations, setDate, setIsCreateSet, setDummy } =
     useLaunchStore(
       useShallow((state) => ({
@@ -172,7 +173,9 @@ export const Composer: FC<ComposerProps> = (props) => {
     composerInstanceId,
   ]);
 
-  if (activeComposerInstanceId !== composerInstanceId) return null;
+  if (activeComposerInstanceId !== composerInstanceId) {
+    return <LoadingComponent />;
+  }
   return <ComposerInner {...props} composerInstanceId={composerInstanceId} />;
 };
 
@@ -221,21 +224,23 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     ) {
       return;
     }
+    const currentIntegrations = useLaunchStore.getState().integrations;
     if (
       props.integrations.some(
-        ({ id }) => !integrations.some((integration) => integration.id === id)
+        ({ id }) =>
+          !currentIntegrations.some((integration) => integration.id === id)
       )
     ) {
       return;
     }
     const selectedChannels = (props.selectedChannels || []).filter((id) =>
-      integrations.some((integration) => integration.id === id)
+      currentIntegrations.some((integration) => integration.id === id)
     );
 
     if (props?.set?.posts?.length) {
       for (const post of props?.set?.posts) {
         if (post.integration) {
-          const integration = integrations.find(
+          const integration = currentIntegrations.find(
             (i) => i.id === post.integration.id
           );
           if (integration) {
@@ -279,7 +284,7 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     if (loadedChannels.length) {
       for (const { root, thread } of loadedChannels) {
         const integrationId = root.integration.id;
-        const integration = integrations.find((i) => i.id === integrationId);
+        const integration = currentIntegrations.find((i) => i.id === integrationId);
         if (!integration) {
           continue;
         }
@@ -300,7 +305,7 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     } else if (existingData.integration && !isDisconnectedRecovery) {
       // Older payloads may not carry per-root integrations; keep the
       // single-channel fallback for them.
-      const integration = integrations.find(
+      const integration = currentIntegrations.find(
         (i) => i.id === existingData.integration
       );
       if (integration) {
@@ -316,7 +321,7 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
 
     if (selectedChannels.length) {
       for (const channel of selectedChannels) {
-        const integration = integrations.find((i) => i.id === channel);
+        const integration = currentIntegrations.find((i) => i.id === channel);
         if (integration) {
           addOrRemoveSelectedIntegration(integration, {});
         }
