@@ -352,8 +352,9 @@ const DeferredSettings = () => {
       />
       <div
         {...labelInteraction}
+        role="button"
+        tabIndex={0}
         data-testid="label-write"
-        data-deferred-write
       />
       <div
         role="option"

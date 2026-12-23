@@ -449,7 +449,7 @@ export const withProvider = function <T extends object>(params: {
         const registered = !!name && !!get(form.control._fields, name);
         const explicitlyDeferred = !!target?.closest('[data-deferred-write]');
         const control = target?.closest(
-          'button, input, select, textarea, a[href], [role="button"], [role="option"], [role="combobox"], [role="switch"], [contenteditable="true"]'
+          'button, input, select, textarea, a[href], [role="button"], [role="option"], [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
         );
         const tabOnNonInput =
           event.type === 'keydown' &&
