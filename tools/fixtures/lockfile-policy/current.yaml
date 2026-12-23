@@ -50,12 +50,15 @@ packages:
     resolution: {integrity: sha512-metadata, lockfileVersion: 2}
 
   'git-package@git+ssh://git@github.com/example/repo.git':
-    resolution: {integrity: sha512-git}
+    resolution: {repo: git+ssh://git@github.com/example/repo.git}
 
   'new-git@https://github.com/example/repo.git':
     resolution: {integrity: sha512-new-git}
 
   'file-tarball@file:vendor/foo.tgz':
-    resolution: {tarball: file:vendor/foo.tgz}
+    resolution: {integrity: sha512-file, tarball: file:vendor/foo.tgz}
+
+  resolution-details@1.0.0:
+    resolution: {integrity: sha512-details, cpu: [x64, arm64]}
 
 snapshots: {}

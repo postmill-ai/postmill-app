@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Pinned directly (no single-element matrix): matrix values leak into the
       # check-run name and break branch protection's required-check contexts on
@@ -41,6 +43,9 @@ jobs:
 
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages
+
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
 
       - name: Install dependencies
         run: pnpm install
