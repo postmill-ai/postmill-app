@@ -11,6 +11,7 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 function makeModel() {
   return {
+    $queryRaw: vi.fn(),
     file: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -79,6 +80,25 @@ function mockRawReferenceQueries(
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe('FileRepository — historical upload origins', () => {
+  it('selects distinct absolute upload origins across the org file history', async () => {
+    const { repo, model } = makeRepo();
+    model.$queryRaw.mockResolvedValue([
+      { origin: 'https://old.example.com' },
+      { origin: null },
+    ]);
+
+    await expect(repo.getHistoricalUploadOrigins('org-1')).resolves.toEqual([
+      'https://old.example.com',
+    ]);
+    const query = model.$queryRaw.mock.calls[0][0];
+    expect(querySqlText(query)).toContain('SELECT DISTINCT');
+    expect(querySqlText(query)).toContain('FROM "File"');
+    expect(querySqlText(query)).not.toContain('deletedAt');
+    expect(model.$queryRaw.mock.calls[0][1]).toBe('org-1');
+  });
 });
 
 describe('FileRepository — getFileById', () => {

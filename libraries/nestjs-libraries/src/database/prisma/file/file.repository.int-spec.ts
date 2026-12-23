@@ -20,6 +20,40 @@ import { FileService } from './file.service';
 import { StorageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.repository';
 import { StorageProviderType } from '@prisma/client';
 
+describe('FileRepository historical upload origins (integration)', () => {
+  it('returns distinct current, aliased, and deleted historical origins only for the org', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file' | '$queryRaw'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgOne = `upload-origins-one-${suffix}`;
+    const orgTwo = `upload-origins-two-${suffix}`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [{ id: orgOne, name: 'Upload origins one' }, { id: orgTwo, name: 'Upload origins two' }],
+      });
+      await prisma.file.createMany({
+        data: [
+          { organizationId: orgOne, name: 'old-1', path: 'https://old.example/uploads/old-1.png' },
+          { organizationId: orgOne, name: 'old-2', path: 'https://old.example/uploads/old-2.png', deletedAt: new Date() },
+          { organizationId: orgOne, name: 'alias', path: 'https://alias.example/api/uploads/alias.png' },
+          { organizationId: orgOne, name: 'relative', path: '/uploads/relative.png' },
+          { organizationId: orgTwo, name: 'other', path: 'https://other.example/uploads/other.png' },
+        ],
+      });
+
+      const origins = await repository.getHistoricalUploadOrigins(orgOne);
+      expect(origins.sort()).toEqual(['https://alias.example', 'https://old.example']);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: { in: [orgOne, orgTwo] } } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
 describe('FileRepository working-asset visibility (integration)', () => {
   it('hides working rows from ordinary queries without breaking owned references or tenant isolation', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
