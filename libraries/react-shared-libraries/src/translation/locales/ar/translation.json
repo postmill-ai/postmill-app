@@ -982,6 +982,7 @@
   "failed_loading_integrations": "فشل تحميل التكاملات",
   "template_saved": "تم حفظ القالب بنجاح",
   "template_save_failed": "فشل حفظ القالب",
+  "template_unavailable_mixed_group": "لا يمكن تطبيق هذا القالب على مجموعة تحتوي على قناة غير متاحة",
   "template_deleted": "تم حذف القالب بنجاح",
   "label_template_name": "اسم القالب",
   "save_as_template": "حفظ كقالب",

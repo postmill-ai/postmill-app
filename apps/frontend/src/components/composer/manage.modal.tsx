@@ -77,6 +77,7 @@ import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/h
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 import {
   buildTemplateContent,
+  buildTemplateFallback,
   buildTemplatePayload,
 } from '@postmill-ai/frontend/components/composer/template.content';
 
@@ -256,54 +257,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         .sort(),
     [selectedIntegrations]
   );
-  const templateFallbackPosts = useMemo(() => {
-    const connected = props.integrations || [];
-    if (
-      !existingData.group ||
-      !existingData.integration ||
-      !connected.some((item) => item.id === existingData.integration)
-    ) {
-      return [];
-    }
-    const rootPosts = (existingData.posts || []).filter(
-      (post: any) => !post.parentPostId
-    );
-    const hasUnavailableChannel = rootPosts.some((post: any) => {
-      const integrationId = post.integration?.id || post.integrationId;
-      return (
-        !!integrationId &&
-        !connected.some((item) => item.id === integrationId)
-      );
-    });
-    if (hasUnavailableChannel) return [];
-    return rootPosts.flatMap((post: any) => {
-      const integrationId = post.integration?.id || post.integrationId;
-      if (
-        !integrationId ||
-        !connected.some((item) => item.id === integrationId)
-      ) {
-        return [];
-      }
-      let settings = post.settings;
-      if (!settings || typeof settings !== 'object') {
-        try {
-          settings = JSON.parse(post.settings || '{}');
-        } catch {
-          settings = existingData.settings;
-        }
-      }
-      return [
-        {
-          ...post,
-          integration: { id: integrationId },
-          settings:
-            settings && typeof settings === 'object'
-              ? settings
-              : existingData.settings,
-        },
-      ];
-    });
-  }, [existingData, props.integrations]);
+  const {
+    posts: templateFallbackPosts,
+    hasUnavailableChannel: templateFallbackUnavailable,
+  } = useMemo(
+    () => buildTemplateFallback(existingData, props.integrations || []),
+    [existingData, props.integrations]
+  );
 
   const { data: defaultPostDate } = useDefaultPostDate(
     !!props.autoDate,
@@ -1752,6 +1712,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                             children: (close) => (
                               <ComposerLibraryModal
                                 templateFallbackPosts={templateFallbackPosts}
+                                onTemplateFallbackUnavailable={
+                                  templateFallbackUnavailable
+                                    ? () =>
+                                        toaster.show(
+                                          t(
+                                            'template_unavailable_mixed_group',
+                                            "This template can't be applied to a group with an unavailable channel"
+                                          ),
+                                          'warning'
+                                        )
+                                    : undefined
+                                }
                                 onLoadDraft={(group) => {
                                   if (props.onLoadDraft) {
                                     props.onLoadDraft(group);

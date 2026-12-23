@@ -970,6 +970,7 @@
   "failed_loading_integrations": "Gagal memuat integrasi",
   "template_saved": "Templat berhasil disimpan",
   "template_save_failed": "Gagal menyimpan templat",
+  "template_unavailable_mixed_group": "Templat ini tidak dapat diterapkan ke grup dengan saluran yang tidak tersedia",
   "template_deleted": "Templat berhasil dihapus",
   "label_template_name": "Nama templat",
   "save_as_template": "Simpan sebagai templat",

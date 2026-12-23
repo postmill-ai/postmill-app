@@ -970,6 +970,7 @@
   "failed_loading_integrations": "Tải tích hợp thất bại",
   "template_saved": "Đã lưu mẫu thành công",
   "template_save_failed": "Lưu mẫu thất bại",
+  "template_unavailable_mixed_group": "Không thể áp dụng mẫu này cho nhóm có kênh không khả dụng",
   "template_deleted": "Đã xóa mẫu thành công",
   "label_template_name": "Tên mẫu",
   "save_as_template": "Lưu thành mẫu",

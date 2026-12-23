@@ -970,6 +970,7 @@
   "failed_loading_integrations": "Integraties laden mislukt",
   "template_saved": "Sjabloon opgeslagen",
   "template_save_failed": "Sjabloon opslaan mislukt",
+  "template_unavailable_mixed_group": "Dit sjabloon kan niet worden toegepast op een groep met een niet-beschikbaar kanaal",
   "template_deleted": "Sjabloon verwijderd",
   "label_template_name": "Sjabloonnaam",
   "save_as_template": "Opslaan als sjabloon",
