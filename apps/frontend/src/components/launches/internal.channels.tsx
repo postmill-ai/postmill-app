@@ -274,6 +274,7 @@ const Plug: FC<{
   return (
     <div
       key={plug.title}
+      data-plug-identifier={plug.identifier}
       data-testid={`plug-${plug.identifier}`}
       className="flex flex-col gap-[10px] border-newTableBorder border p-[15px] rounded-lg"
     >

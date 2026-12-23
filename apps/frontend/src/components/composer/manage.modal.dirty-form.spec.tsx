@@ -260,7 +260,7 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
       return (
         <>
           {plugs.map((plug: any) => (
-            <React.Fragment key={plug.identifier}>
+            <div key={plug.identifier} data-plug-identifier={plug.identifier}>
               <select {...form.register(`plug--${plug.identifier}--delay`)}>
                 <option value="0">Immediately</option>
                 <option value="3600000">1 hour</option>
@@ -276,7 +276,7 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
               >
                 Toggle
               </button>
-            </React.Fragment>
+            </div>
           ))}
           {omittedSavedPlugs.map((plug: any) => (
             <button
@@ -1694,6 +1694,65 @@ describe('ManageModal provider-form dirty baseline', () => {
         .settings
     ).not.toHaveProperty('plug--saved--delay');
     expect(screen.queryByRole('button', { name: 'Remove from post' })).toBeNull();
+  });
+
+  it('treats a returned saved plug as restored after the user edits it', async () => {
+    h.internalPlugs = [{ identifier: 'saved', delay: '3600000' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--active': true,
+          'plug--saved--delay': '3600000',
+          'plug--saved--integrations': [],
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Toggle saved' }));
+    fireEvent.change(
+      document.querySelector('select[name="plug--saved--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
+    );
+
+    h.internalPlugs = [{ identifier: 'saved' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    expect(await screen.findByRole('button', { name: 'Remove from post' })).toBeTruthy();
+    const settings =
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings;
+    expect(settings['plug--saved--active']).toBe(true);
+    expect(settings['plug--saved--delay']).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
   });
 
   it('restores the saved value when revalidation removes an edited saved plug', async () => {

@@ -463,6 +463,12 @@ export const withProvider = function <T extends object>(params: {
         const control = target?.closest(
           'button, input, select, textarea, a[href], [role="button"], [role="option"], [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
         );
+        const plugIdentifier = target
+          ?.closest('[data-plug-identifier]')
+          ?.getAttribute('data-plug-identifier');
+        if (plugIdentifier && control) {
+          removedSavedPlugIdentifiers.current.delete(plugIdentifier);
+        }
         const tabOnNonInput =
           event.type === 'keydown' &&
           (event as React.KeyboardEvent).key === 'Tab' &&
