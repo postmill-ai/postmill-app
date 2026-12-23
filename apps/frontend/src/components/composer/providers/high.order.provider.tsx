@@ -44,6 +44,10 @@ class Empty {
 
 const USER_INTERACTION_WINDOW_MS = 2000;
 
+export const sameNormalizedValue = (left: any, right: any) =>
+  JSON.stringify(normalizeForComparison({ value: left })) ===
+  JSON.stringify(normalizeForComparison({ value: right }));
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -333,16 +337,37 @@ export const withProvider = function <T extends object>(params: {
                   )
               )
           : [];
-      const removedKeys = Object.keys(form.getValues()).filter((key) =>
+      const removedFormKeys = Object.keys(form.getValues()).filter((key) =>
         removedIdentifiers.some((identifier: string) =>
           key.startsWith(`plug--${identifier}--`)
         )
+      );
+      const removedKeys = removedFormKeys.filter(
+        (key) =>
+          !Object.prototype.hasOwnProperty.call(
+            selectedIntegration.settings,
+            key
+          )
+      );
+      const restoredSavedKeys = removedFormKeys.filter(
+        (key) =>
+          Object.prototype.hasOwnProperty.call(
+            selectedIntegration.settings,
+            key
+          ) &&
+          !sameNormalizedValue(
+            form.getValues(key),
+            selectedIntegration.settings[key]
+          )
       );
       const recoveryDataChanged =
         previousRecoveryData.current !== data && !!nextPlugs?.length;
       if (
         preRecoverySettings.current === null &&
-        (readinessDropped || recoveryDataChanged || removedKeys.length > 0)
+        (readinessDropped ||
+          recoveryDataChanged ||
+          removedKeys.length > 0 ||
+          restoredSavedKeys.length > 0)
       ) {
         preRecoverySettings.current = structuredClone(
           sanitizeProviderSettings(
@@ -351,10 +376,15 @@ export const withProvider = function <T extends object>(params: {
           )
         );
       }
+      for (const key of restoredSavedKeys) {
+        form.setValue(key, selectedIntegration.settings[key], {
+          shouldValidate: true,
+        });
+      }
       for (const key of removedKeys) {
         form.unregister(key);
       }
-      if (removedKeys.length > 0) {
+      if (removedKeys.length > 0 || restoredSavedKeys.length > 0) {
         recoveryRequested.current = true;
         bumpSettingsRevision();
       }
@@ -364,6 +394,7 @@ export const withProvider = function <T extends object>(params: {
       data,
       form,
       selectedIntegration.integration.identifier,
+      selectedIntegration.settings,
       settingsReady,
       bumpSettingsRevision,
     ]);
@@ -644,14 +675,11 @@ export const withProvider = function <T extends object>(params: {
           const preRecovery = preRecoverySettings.current || baseline;
           const hasOwn = (settings: Record<string, any>, key: string) =>
             Object.prototype.hasOwnProperty.call(settings, key);
-          const sameValue = (left: any, right: any) =>
-            JSON.stringify(normalizeForComparison({ value: left })) ===
-            JSON.stringify(normalizeForComparison({ value: right }));
           const recoveredPlugs = Object.fromEntries(
             Object.entries(current).filter(([key]) => {
               if (!key.startsWith('plug--')) return false;
               if (!hasOwn(preRecovery, key)) return true;
-              return sameValue(preRecovery[key], baseline[key]);
+              return sameNormalizedValue(preRecovery[key], baseline[key]);
             })
           );
           const merged = { ...baseline, ...recoveredPlugs };
