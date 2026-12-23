@@ -24,6 +24,7 @@ import { Input } from '@postmill-ai/react/form/input';
 import { DribbbleDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { IsBoolean } from 'class-validator';
 import { designAttachmentKey } from '@postmill-ai/frontend/components/composer/design-format-matching';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -42,7 +43,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: (key: string) => mocks.swr(key),
+  default: (key: string, fetcher: unknown, options: unknown) =>
+    mocks.swr(key, fetcher, options),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -96,7 +98,9 @@ vi.mock(
 );
 
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
-  InternalChannels: () => null,
+  InternalChannels: ({ onReady }: any) => (
+    <button data-testid="internal-channels-ready" onClick={onReady} />
+  ),
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
@@ -283,6 +287,50 @@ describe('withProvider selection lifecycle', () => {
     act(() => selectChannel());
     expect(container.firstChild).not.toBeNull();
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('tags internal-plugs failures and retries only transient statuses', async () => {
+    render(<TestProvider id={channel.id} />);
+    const [, fetcher, options] = mocks.swr.mock.calls.find(
+      ([key]) => key === `internal-${channel.identifier}`
+    )!;
+    const response = { internalPlugs: [] };
+    mocks.fetch
+      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({ ok: true, json: async () => response });
+
+    expect(options).toEqual({ shouldRetryOnError: shouldRetryReadError });
+    const refusal = await fetcher().catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ status: 403 });
+    expect(options.shouldRetryOnError(refusal)).toBe(false);
+    const transient = await fetcher().catch((error: unknown) => error);
+    expect(transient).toMatchObject({ status: 503 });
+    expect(options.shouldRetryOnError(transient)).toBe(true);
+    await expect(fetcher()).resolves.toBe(response);
+  });
+
+  it('keeps cached plug data ready when revalidation reports an error', async () => {
+    useLaunchStore.getState().setDummy(false);
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const data = { internalPlugs: [{ identifier: 'cached-plug' }] };
+    let swrState: any = { data, error: null, isLoading: false };
+    mocks.swr.mockImplementation(() => swrState);
+    const view = render(<TestProvider id={channel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    swrState = { ...swrState, error: new Error('revalidation failed') };
+    view.rerender(<TestProvider id={channel.id} ref={ref} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(ref?.current.isSettingsReady()).toBe(true);
   });
 
   it('focuses the requested provider settings field', () => {

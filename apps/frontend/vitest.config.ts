@@ -43,6 +43,7 @@ export default defineConfig({
       'src/components/guided-tour/**/*.spec.{ts,tsx}',
       'src/components/launches/post-detail/*.spec.{ts,tsx}',
       'src/components/launches/general.preview.component.spec.{ts,tsx}',
+      'src/components/launches/internal.channels.spec.{ts,tsx}',
       'src/components/launches/add.provider.component.spec.{ts,tsx}',
       'src/components/launches/web3/**/*.spec.{ts,tsx}',
       'src/components/launches/calendar.spec.{ts,tsx}',

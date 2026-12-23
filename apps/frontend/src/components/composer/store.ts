@@ -75,8 +75,12 @@ interface StoreState {
   setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
-  seededGroup: { group?: string } | null;
-  contentInitialized: boolean;
+  activeComposerInstanceId: string | null;
+  composerInstanceQueue: string[];
+  claimComposerInstance: (instanceId: string) => void;
+  releaseComposerInstance: (instanceId: string) => void;
+  seededGroup: { group?: string; instanceId: string } | null;
+  contentInitialized: string | null;
   global: Values[];
   internal: Internal[];
   designAttachments: Record<string, DesignExportedFormatsResponse>;
@@ -141,8 +145,8 @@ interface StoreState {
     mediaIndex: number
   ) => void;
   setAllIntegrations: (integrations: Integrations[]) => void;
-  setSeededGroup: (group?: string) => void;
-  setContentInitialized: () => void;
+  setSeededGroup: (group: string | undefined, instanceId: string) => void;
+  setContentInitialized: (instanceId: string) => void;
   setCurrent: (current: string) => void;
   addOrRemoveSelectedIntegration: (
     integration: Integrations,
@@ -152,6 +156,7 @@ interface StoreState {
     preserveInitialization?: boolean;
     preserveContext?: boolean;
     preserveContent?: boolean;
+    instanceId?: string;
   }) => void;
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
@@ -221,8 +226,10 @@ const initialState = {
   submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
-  seededGroup: null as { group?: string } | null,
-  contentInitialized: false,
+  activeComposerInstanceId: null as string | null,
+  composerInstanceQueue: [] as string[],
+  seededGroup: null as { group?: string; instanceId: string } | null,
+  contentInitialized: null as string | null,
   global: [] as Values[],
   internal: [] as Internal[],
   designAttachments: {} as Record<string, DesignExportedFormatsResponse>,
@@ -782,51 +789,85 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
       preserveInitialization = false,
       preserveContext = false,
       preserveContent = false,
+      instanceId,
     } = {}
   ) =>
-    set((state) => ({
-      ...state,
-      ...initialState,
-      date: newDayjs(),
-      ...(preserveInitialization
-        ? {
-            seededGroup: state.seededGroup,
-            contentInitialized: state.contentInitialized,
-          }
-        : {}),
-      ...(preserveContext
-        ? {
-            integrations: state.integrations,
-            date: state.date,
-            dateUserPicked: state.dateUserPicked,
-            brandId: state.brandId,
-            campaignId: state.campaignId,
-            dummy: state.dummy,
-            isCreateSet: state.isCreateSet,
-          }
-        : {}),
-      ...(preserveContent
-        ? {
-            global: state.global,
-            internal: state.internal,
-            selectedIntegrations: state.selectedIntegrations,
-            designAttachments: state.designAttachments,
-            designManualSelections: state.designManualSelections,
-            designFormatReadiness: state.designFormatReadiness,
-            repeater: state.repeater,
-            tags: state.tags,
-            firstComment: state.firstComment,
-            dateUserPicked: state.dateUserPicked,
-          }
-        : {}),
-    })),
+    set((state) => {
+      if (
+        instanceId &&
+        state.activeComposerInstanceId &&
+        state.activeComposerInstanceId !== instanceId
+      ) {
+        return {};
+      }
+      return {
+        ...state,
+        ...initialState,
+        activeComposerInstanceId: state.activeComposerInstanceId,
+        composerInstanceQueue: state.composerInstanceQueue,
+        date: newDayjs(),
+        ...(preserveInitialization
+          ? {
+              seededGroup: state.seededGroup,
+              contentInitialized: state.contentInitialized,
+            }
+          : {}),
+        ...(preserveContext
+          ? {
+              integrations: state.integrations,
+              date: state.date,
+              dateUserPicked: state.dateUserPicked,
+              brandId: state.brandId,
+              campaignId: state.campaignId,
+              dummy: state.dummy,
+              isCreateSet: state.isCreateSet,
+            }
+          : {}),
+        ...(preserveContent
+          ? {
+              global: state.global,
+              internal: state.internal,
+              selectedIntegrations: state.selectedIntegrations,
+              designAttachments: state.designAttachments,
+              designManualSelections: state.designManualSelections,
+              designFormatReadiness: state.designFormatReadiness,
+              repeater: state.repeater,
+              tags: state.tags,
+              firstComment: state.firstComment,
+              dateUserPicked: state.dateUserPicked,
+            }
+          : {}),
+      };
+    }),
   setAllIntegrations: (integrations: Integrations[]) =>
     set((state) => ({
       integrations: integrations,
     })),
-  setSeededGroup: (group?: string) =>
-    set((state) => ({ seededGroup: { group } })),
-  setContentInitialized: () => set((state) => ({ contentInitialized: true })),
+  claimComposerInstance: (instanceId) =>
+    set((state) => ({
+      composerInstanceQueue: state.composerInstanceQueue.includes(instanceId)
+        ? state.composerInstanceQueue
+        : [...state.composerInstanceQueue, instanceId],
+      activeComposerInstanceId:
+        state.activeComposerInstanceId ?? instanceId,
+    })),
+  releaseComposerInstance: (instanceId) =>
+    set((state) => {
+      const composerInstanceQueue = state.composerInstanceQueue.filter(
+        (id) => id !== instanceId
+      );
+      return {
+        composerInstanceQueue,
+        activeComposerInstanceId:
+          state.activeComposerInstanceId === instanceId
+            ? composerInstanceQueue.at(-1) ?? null
+            : state.activeComposerInstanceId,
+      };
+    }),
+  setSeededGroup: (group, instanceId) =>
+    set((state) => ({ seededGroup: { group, instanceId } })),
+  setContentInitialized: (instanceId) =>
+    set((state) => ({ contentInitialized: instanceId })),
   setTab: (tab: 0 | 1) =>
     set((state) => ({
       tab: tab,

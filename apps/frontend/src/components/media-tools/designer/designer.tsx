@@ -67,12 +67,10 @@ import { StartDialog } from './start-dialog';
 import { beginDesignImport, settleDesignImport } from './design-import-guard';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
-import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
-import { discardBackgroundRemovalAsset } from './background-removal-asset';
+import { aiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
-import { BackgroundRemovalDialog } from './background-removal-dialog';
-import { saveStickerToBrand } from './sticker-export';
+import { openBackgroundRemovalReview } from './background-removal-review';
 import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
@@ -1652,77 +1650,7 @@ const DesignerContent: FC<
         runAi(async (id) => {
           const candidate = await aiRemoveBackground({ fetch, store, elementId: id });
           if (!candidate) throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-          let preserveAsset = false;
-          let applying = false;
-          let dismissed = false;
-          let discardPromise: Promise<void> | undefined;
-          const discard = () => {
-            if (preserveAsset || applying) return Promise.resolve();
-            if (!discardPromise) {
-              discardPromise = discardBackgroundRemovalAsset(fetch, candidate.asset.fileId)
-                .catch((err) => {
-                  discardPromise = undefined;
-                  throw err;
-                });
-            }
-            return discardPromise;
-          };
-          const dismiss = () => {
-            dismissed = true;
-            void discard().catch(() => undefined);
-          };
-          modals.openModal({
-            title: translate('designer_review_background_removal', 'Review background removal'),
-            size: 720,
-            onClose: dismiss,
-            onDismiss: dismiss,
-            children: (close: () => void) => (
-              <BrandKitModalProvider store={store}>
-                <BackgroundRemovalDialog
-                  originalUrl={candidate.before.src!}
-                  asset={candidate.asset}
-                  onCancel={async () => {
-                    await discard();
-                    close();
-                  }}
-                  onApply={async (fit, sticker) => {
-                    applying = true;
-                    try {
-                      const state = store.getState();
-                      const output = state.doc.outputs[state.currentOutput];
-                      const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
-                      if (applied) {
-                        preserveAsset = true;
-                        close();
-                      } else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-                    } finally {
-                      applying = false;
-                      if (dismissed && !preserveAsset) {
-                        void discard().catch(() => undefined);
-                      }
-                    }
-                  }}
-                  onSaveSticker={async (settings, brand) => {
-                    applying = true;
-                    try {
-                      await saveStickerToBrand({
-                        fetch,
-                        doc: store.getState().doc,
-                        asset: candidate.asset,
-                        settings,
-                        brand,
-                      });
-                    } finally {
-                      applying = false;
-                      if (dismissed && !preserveAsset) {
-                        void discard().catch(() => undefined);
-                      }
-                    }
-                  }}
-                />
-              </BrandKitModalProvider>
-            ),
-          });
+          openBackgroundRemovalReview({ fetch, store, modals, t: translate, candidate });
         }, translate('background_removal_failed', 'Background removal failed')),
       onAiUpscale: (scale) =>
         runAi((id) => aiUpscale({ fetch, store, elementId: id }, scale), translate('upscale_failed', 'Upscale failed')),
