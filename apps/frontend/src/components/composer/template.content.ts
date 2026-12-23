@@ -31,6 +31,85 @@ export interface TemplatePost {
   value?: TemplateValueInput[] | null;
 }
 
+export const parsePostSettings = (value: unknown, fallback: any) => {
+  if (value && typeof value === 'object') return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+};
+
+export const getSettingsSourceIntegrationId = (existingData: {
+  integration?: string;
+  posts?: any[];
+}) =>
+  existingData.posts?.[0]?.integration?.id ||
+  existingData.posts?.[0]?.integrationId ||
+  existingData.integration;
+
+export const buildTemplateFallback = (
+  existingData: {
+    group?: string;
+    integration?: string;
+    settings?: any;
+    posts?: any[];
+  },
+  connected: { id: string }[],
+) => {
+  if (
+    !existingData.group ||
+    !existingData.integration ||
+    !connected.some((item) => item.id === existingData.integration)
+  ) {
+    return { posts: [] as TemplatePost[], hasUnavailableChannel: false };
+  }
+  const rootPosts = (existingData.posts || []).filter(
+    (post) => !post.parentPostId,
+  );
+  const settingsSourceIntegrationId =
+    getSettingsSourceIntegrationId(existingData);
+  const hasUnavailableChannel = rootPosts.some((post) => {
+    const integrationId = post.integration?.id || post.integrationId;
+    return (
+      !!integrationId && !connected.some((item) => item.id === integrationId)
+    );
+  });
+  if (hasUnavailableChannel) {
+    return { posts: [] as TemplatePost[], hasUnavailableChannel };
+  }
+
+  const posts = rootPosts.flatMap((post) => {
+    const integrationId = post.integration?.id || post.integrationId;
+    if (!integrationId || !connected.some((item) => item.id === integrationId)) {
+      return [];
+    }
+    return [
+      {
+        ...post,
+        integration: { id: integrationId },
+        settings: parsePostSettings(
+          post.settings,
+          integrationId === settingsSourceIntegrationId
+            ? existingData.settings
+            : {},
+        ),
+      },
+    ];
+  });
+  if (!rootPosts.some((post) => post.integration?.id || post.integrationId)) {
+    posts.push({
+      integration: { id: existingData.integration },
+      settings: parsePostSettings(undefined, existingData.settings),
+    });
+  }
+  return { posts, hasUnavailableChannel };
+};
+
 export interface TemplateInternal {
   integration?: { id?: string } | null;
   integrationId?: string;

@@ -3,6 +3,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import {
   applyTemplateContent,
   buildTemplateContent,
+  buildTemplateFallback,
   resolveTemplateContent,
 } from '@postmill-ai/frontend/components/composer/template.content';
 
@@ -296,5 +297,92 @@ describe('applyTemplateContent', () => {
         .internal.find((item) => item.integration.id === 'linkedin')
         ?.integrationValue.map((value) => value.content),
     ).toEqual(['<p>Global caption</p>']);
+  });
+});
+
+describe('buildTemplateFallback', () => {
+  it.each([undefined, ''])(
+    'keeps existing channel settings when root settings are %s',
+    (settings) => {
+      const result = buildTemplateFallback(
+        {
+          group: 'group-1',
+          integration: 'x',
+          settings: { post_type: 'story' },
+          posts: [{ id: 'post-1', integrationId: 'x', settings }],
+        },
+        [x],
+      );
+
+      expect(result.posts).toEqual([
+        expect.objectContaining({
+          integration: { id: 'x' },
+          settings: { post_type: 'story' },
+        }),
+      ]);
+    },
+  );
+
+  it('uses the legacy single-channel fallback when roots have no integration id', () => {
+    const result = buildTemplateFallback(
+      {
+        group: 'group-1',
+        integration: 'x',
+        settings: { post_type: 'post' },
+        posts: [{ id: 'post-1' }],
+      },
+      [x],
+    );
+
+    expect(result.posts).toEqual([
+      {
+        integration: { id: 'x' },
+        settings: { post_type: 'post' },
+      },
+    ]);
+  });
+
+  it.each(['x', 'linkedin'])(
+    'uses first-root shared settings when the fallback opens %s',
+    (openedChannelId) => {
+      const result = buildTemplateFallback(
+        {
+          group: 'group-1',
+          integration: openedChannelId,
+          settings: { post_type: 'story' },
+          posts: [
+            {
+              id: 'post-1',
+              integrationId: 'x',
+              settings: JSON.stringify({ post_type: 'story' }),
+            },
+            { id: 'post-2', integrationId: 'linkedin', settings: null },
+          ],
+        },
+        [x, linkedin],
+      );
+
+      expect(result.posts).toEqual([
+        expect.objectContaining({ settings: { post_type: 'story' } }),
+        expect.objectContaining({ settings: {} }),
+      ]);
+    },
+  );
+
+  it('marks a mixed group unavailable instead of supplying an unsafe fallback', () => {
+    const result = buildTemplateFallback(
+      {
+        group: 'group-1',
+        integration: 'x',
+        settings: {},
+        posts: [
+          { id: 'post-1', integrationId: 'x' },
+          { id: 'post-2', integrationId: 'disconnected' },
+        ],
+      },
+      [x],
+    );
+
+    expect(result).toEqual({ posts: [], hasUnavailableChannel: true });
   });
 });

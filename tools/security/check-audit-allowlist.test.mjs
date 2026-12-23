@@ -278,6 +278,42 @@ describe('findUnreviewedAuditEntries', () => {
     });
   }
 
+  it('checks an unreviewed route that requires walking through a dependency cycle', async () => {
+    const root = { name: 'domutils', version: '3.2.2', dependents: [] };
+    const cycleEntry = { name: 'cycle-entry', version: '1.0.0', dependents: [] };
+    const cycleLink = { name: 'cycle-link', version: '1.0.0', dependents: [] };
+    const laterPath = { name: 'later-path', version: '1.0.0', dependents: [] };
+    const reviewedParent = {
+      name: 'cheerio',
+      version: '1.2.0',
+      dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+    };
+    root.dependents.push(cycleEntry, laterPath);
+    cycleEntry.dependents.push(cycleLink, reviewedParent);
+    cycleLink.dependents.push(cycleEntry);
+    laterPath.dependents.push(cycleLink);
+    const directRoute =
+      'postmill-backend>cheerio>cycle-entry>domutils';
+    const cyclicRoute =
+      'postmill-backend>cheerio>cycle-entry>cycle-link>later-path>domutils';
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        audit(),
+        [{ url, routePrefixes: [directRoute] }],
+        async () => [root],
+      ),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [cyclicRoute],
+        },
+      ],
+    );
+  });
+
   it('expands a deduped node through its twin and reports an unreviewed route', async () => {
     const why = [
       {

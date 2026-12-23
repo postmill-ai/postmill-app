@@ -59,6 +59,7 @@ interface ComposerLibraryModalProps {
   onLoadDraft: (group: string) => void;
   onClose: () => void;
   templateFallbackPosts?: TemplatePost[];
+  onTemplateFallbackUnavailable?: () => void;
 }
 
 const TAB_ORDER: Tab[] = ['drafts', 'templates', 'signatures'];
@@ -92,6 +93,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   onLoadDraft,
   onClose,
   templateFallbackPosts = [],
+  onTemplateFallbackUnavailable,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -233,6 +235,17 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
+      const { integrationIds } = parseTemplateContent(template.content);
+      if (
+        onTemplateFallbackUnavailable &&
+        templateFallbackPosts.length === 0 &&
+        !integrationIds.some((id: string) =>
+          integrations.some((integration) => integration.id === id)
+        )
+      ) {
+        onTemplateFallbackUnavailable();
+        return;
+      }
       let templateRepeater: number | undefined;
       try {
         const parsed = JSON.parse(template.content || '{}');
@@ -270,6 +283,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     [
       integrations,
       templateFallbackPosts,
+      onTemplateFallbackUnavailable,
       brandId,
       campaignId,
       date,

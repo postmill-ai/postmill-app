@@ -77,6 +77,7 @@ import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/h
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 import {
   buildTemplateContent,
+  buildTemplateFallback,
   buildTemplatePayload,
 } from '@postmill-ai/frontend/components/composer/template.content';
 
@@ -256,54 +257,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         .sort(),
     [selectedIntegrations]
   );
-  const templateFallbackPosts = useMemo(() => {
-    const connected = props.integrations || [];
-    if (
-      !existingData.group ||
-      !existingData.integration ||
-      !connected.some((item) => item.id === existingData.integration)
-    ) {
-      return [];
-    }
-    const rootPosts = (existingData.posts || []).filter(
-      (post: any) => !post.parentPostId
-    );
-    const hasUnavailableChannel = rootPosts.some((post: any) => {
-      const integrationId = post.integration?.id || post.integrationId;
-      return (
-        !!integrationId &&
-        !connected.some((item) => item.id === integrationId)
-      );
-    });
-    if (hasUnavailableChannel) return [];
-    return rootPosts.flatMap((post: any) => {
-      const integrationId = post.integration?.id || post.integrationId;
-      if (
-        !integrationId ||
-        !connected.some((item) => item.id === integrationId)
-      ) {
-        return [];
-      }
-      let settings = post.settings;
-      if (!settings || typeof settings !== 'object') {
-        try {
-          settings = JSON.parse(post.settings || '{}');
-        } catch {
-          settings = existingData.settings;
-        }
-      }
-      return [
-        {
-          ...post,
-          integration: { id: integrationId },
-          settings:
-            settings && typeof settings === 'object'
-              ? settings
-              : existingData.settings,
-        },
-      ];
-    });
-  }, [existingData, props.integrations]);
+  const {
+    posts: templateFallbackPosts,
+    hasUnavailableChannel: templateFallbackUnavailable,
+  } = useMemo(
+    () => buildTemplateFallback(existingData, props.integrations || []),
+    [existingData, props.integrations]
+  );
 
   const { data: defaultPostDate } = useDefaultPostDate(
     !!props.autoDate,
@@ -675,6 +635,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         date: dateUserPicked ? null : mountDirtyState.current.date,
       };
       const initializedState = latestDirtyState.current;
+      const initializedAttachmentKeys = Object.keys(
+        initializedState.designAttachments || {}
+      );
       const baselineState = {
         ...initialState,
         channels: initialState.channels.map((channel) => {
@@ -691,6 +654,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           };
         }),
         designAttachments: initializedState.designAttachments,
+        designManualSelections: Object.fromEntries(
+          Object.entries(initialState.designManualSelections || {}).filter(([key]) =>
+            initializedAttachmentKeys.some((attachmentKey) =>
+              key.startsWith(`${attachmentKey}:`)
+            )
+          )
+        ),
       };
       dirtyBaselineState.current = baselineState;
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
@@ -718,32 +688,28 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
     if (!providerChannelsUnchanged) {
-      providerRecoveryChannels.current.clear();
-    } else {
-      const baselineClean =
-        dirtyBaselineCaptured.current &&
-        !isComposerDirty(
-          initialDirtySnapshot.current,
-          previousDirtySnapshot.current
-        );
-      for (const current of providerFormReadiness) {
-        const previous = previousReadiness.get(current.id);
-        if (previous === true && !current.ready) {
-          if (baselineClean) {
-            providerRecoveryChannels.current.add(current.id);
-          } else {
-            providerRecoveryChannels.current.delete(current.id);
-          }
+      const currentChannels = new Set(
+        providerFormReadiness.map(({ id }) => id)
+      );
+      for (const id of providerRecoveryChannels.current) {
+        if (!currentChannels.has(id)) {
+          providerRecoveryChannels.current.delete(id);
         }
-        if (
-          previous === false &&
-          current.ready &&
-          dirtyBaselineCaptured.current
-        ) {
-          settledChannels.push(current.id);
-          if (providerRecoveryChannels.current.delete(current.id)) {
-            recoveredChannels.push(current.id);
-          }
+      }
+    }
+    for (const current of providerFormReadiness) {
+      const previous = previousReadiness.get(current.id);
+      if (previous === true && !current.ready) {
+        providerRecoveryChannels.current.add(current.id);
+      }
+      if (
+        previous === false &&
+        current.ready &&
+        dirtyBaselineCaptured.current
+      ) {
+        settledChannels.push(current.id);
+        if (providerRecoveryChannels.current.delete(current.id)) {
+          recoveredChannels.push(current.id);
         }
       }
     }
@@ -778,6 +744,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         designAttachments: foldDesignData
           ? latestDirtyState.current.designAttachments
           : baseline.designAttachments,
+        designManualSelections: foldDesignData
+          ? latestDirtyState.current.designManualSelections
+          : baseline.designManualSelections,
       };
       dirtyBaselineState.current = baselineState;
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
@@ -1752,6 +1721,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                             children: (close) => (
                               <ComposerLibraryModal
                                 templateFallbackPosts={templateFallbackPosts}
+                                onTemplateFallbackUnavailable={
+                                  templateFallbackUnavailable
+                                    ? () =>
+                                        toaster.show(
+                                          t(
+                                            'template_unavailable_mixed_group',
+                                            "This template can't be applied to a group with an unavailable channel"
+                                          ),
+                                          'warning'
+                                        )
+                                    : undefined
+                                }
                                 onLoadDraft={(group) => {
                                   if (props.onLoadDraft) {
                                     props.onLoadDraft(group);

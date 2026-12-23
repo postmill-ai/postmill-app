@@ -978,6 +978,7 @@
   "failed_loading_integrations": "Nie udało się wczytać integracji",
   "template_saved": "Szablon został zapisany",
   "template_save_failed": "Nie udało się zapisać szablonu",
+  "template_unavailable_mixed_group": "Nie można zastosować tego szablonu do grupy z niedostępnym kanałem",
   "template_deleted": "Szablon został usunięty",
   "label_template_name": "Nazwa szablonu",
   "save_as_template": "Zapisz jako szablon",

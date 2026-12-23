@@ -973,6 +973,7 @@
   "failed_loading_integrations": "Error al cargar las integraciones",
   "template_saved": "Plantilla guardada correctamente",
   "template_save_failed": "Error al guardar la plantilla",
+  "template_unavailable_mixed_group": "Esta plantilla no se puede aplicar a un grupo con un canal no disponible",
   "template_deleted": "Plantilla eliminada correctamente",
   "label_template_name": "Nombre de la plantilla",
   "save_as_template": "Guardar como plantilla",

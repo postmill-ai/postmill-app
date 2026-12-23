@@ -970,6 +970,7 @@
   "failed_loading_integrations": "加载集成失败",
   "template_saved": "模板保存成功",
   "template_save_failed": "保存模板失败",
+  "template_unavailable_mixed_group": "此模板无法应用于包含不可用频道的群组",
   "template_deleted": "模板删除成功",
   "label_template_name": "模板名称",
   "save_as_template": "另存为模板",
