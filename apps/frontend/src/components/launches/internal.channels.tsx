@@ -76,11 +76,20 @@ type InternalChannelsProps = {
 const settingText = (value: unknown) =>
   typeof value === 'string' ? value : JSON.stringify(value);
 
-const settingLabel = (key: string, identifier: string) => {
+const settingLabel = (
+  key: string,
+  identifier: string
+): { key?: string; fallback: string } => {
   const suffix = key.slice(`plug--${identifier}--`.length);
-  if (suffix === 'delay') return 'label_delay';
-  if (suffix === 'integrations') return 'accounts_that_will_engage';
-  return suffix.replaceAll('_', ' ');
+  if (suffix === 'delay') return { key: 'label_delay', fallback: 'Delay' };
+  if (suffix === 'integrations') {
+    return {
+      key: 'accounts_that_will_engage',
+      fallback: 'Accounts that will engage:',
+    };
+  }
+  if (suffix === 'active') return { key: 'active', fallback: 'Active' };
+  return { fallback: suffix.replaceAll('_', ' ') };
 };
 
 const OmittedSavedPlugCard: FC<{
@@ -91,6 +100,9 @@ const OmittedSavedPlugCard: FC<{
   const { allIntegrations } = useIntegration();
   const settingValue = (key: string, value: unknown) => {
     const suffix = key.slice(`plug--${plug.identifier}--`.length);
+    if (suffix === 'active') {
+      return value ? t('on', 'On') : t('off', 'Off');
+    }
     if (suffix === 'delay') {
       return (
         delayOptions.find((option) => String(option.value) === String(value))
@@ -123,7 +135,7 @@ const OmittedSavedPlugCard: FC<{
           const label = settingLabel(key, plug.identifier);
           return (
             <div key={key} className="flex gap-[8px]">
-              <dt>{t(label, label === 'label_delay' ? 'Delay' : label === 'accounts_that_will_engage' ? 'Accounts that will engage:' : label)}</dt>
+              <dt>{label.key ? t(label.key, label.fallback) : label.fallback}</dt>
               <dd className="break-all">{settingValue(key, value)}</dd>
             </div>
           );

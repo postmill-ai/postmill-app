@@ -373,8 +373,13 @@ export const withProvider = function <T extends object>(params: {
           key.startsWith(`plug--${identifier}--`)
         )
       );
+      const isDeliberatelyRemovedKey = (key: string) => {
+        const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+        return !!identifier && removedSavedPlugIdentifiers.current.has(identifier);
+      };
       const removedKeys = removedFormKeys.filter(
         (key) =>
+          isDeliberatelyRemovedKey(key) ||
           !Object.prototype.hasOwnProperty.call(
             selectedIntegration.settings,
             key
@@ -382,6 +387,7 @@ export const withProvider = function <T extends object>(params: {
       );
       const restoredSavedKeys = removedFormKeys.filter(
         (key) =>
+          !isDeliberatelyRemovedKey(key) &&
           Object.prototype.hasOwnProperty.call(
             selectedIntegration.settings,
             key
@@ -872,6 +878,7 @@ export const withProvider = function <T extends object>(params: {
       .filter(
         (identifier) =>
           !removedSavedPlugs.has(identifier) &&
+          !removedSavedPlugIdentifiers.current.has(identifier) &&
           !catalogPlugs.some(
             (plug: { identifier: string }) => plug.identifier === identifier
           )

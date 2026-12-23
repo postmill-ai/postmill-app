@@ -28,7 +28,11 @@ const Harness = ({
 }: {
   plugs: ReturnType<typeof plug>[];
   onReady: () => void;
-  omittedSavedPlugs?: { identifier: string; values: Record<string, unknown> }[];
+  omittedSavedPlugs?: {
+    identifier: string;
+    title?: string;
+    values: Record<string, unknown>;
+  }[];
   onRemoveSavedPlug?: (identifier: string) => void;
 }) => {
   const form = useForm();
@@ -71,6 +75,7 @@ describe('InternalChannels readiness', () => {
               'plug--saved--active': true,
               'plug--saved--delay': '3600000',
               'plug--saved--integrations': [{ id: 'channel-1' }],
+              'plug--saved--post_message': 'Thanks!',
             },
           },
         ]}
@@ -83,7 +88,16 @@ describe('InternalChannels readiness', () => {
     expect(card.textContent).toContain('Delay');
     expect(card.textContent).toContain('1 hour');
     expect(card.textContent).toContain('Accounts that will engage');
-    expect(card.textContent).toContain('1');
+    const rows = [...card.querySelectorAll('dl > div')].map((row) => ({
+      label: row.querySelector('dt')?.textContent,
+      value: row.querySelector('dd')?.textContent,
+    }));
+    expect(rows).toContainEqual({ label: 'Active', value: 'On' });
+    expect(rows).toContainEqual({
+      label: 'Accounts that will engage:',
+      value: '1',
+    });
+    expect(rows).toContainEqual({ label: 'post message', value: 'Thanks!' });
     expect(card.textContent).not.toContain('3600000');
     expect(card.textContent).not.toContain('channel-1');
     expect(card.querySelector('input, textarea, select')).toBeNull();
