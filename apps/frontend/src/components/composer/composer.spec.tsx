@@ -422,6 +422,40 @@ describe('Composer existing-data initialization', () => {
     expect(mockManageModalUnmount).not.toHaveBeenCalled();
   });
 
+  it('keeps a channel-less template mounted instead of restoring the original post', async () => {
+    render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+    await expectLoadedPost();
+    mockManageModalUnmount.mockClear();
+
+    const template = JSON.stringify([
+      {
+        integration: { id: 'disconnected-channel' },
+        settings: {},
+        value: [{ content: 'Channel-less template', delay: 0, image: [] }],
+      },
+    ]);
+    act(() => {
+      applyTemplateContent(
+        template,
+        [channel],
+        useLaunchStore.getState()
+      );
+      useLaunchStore.getState().setAllIntegrations([channel]);
+    });
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]?.content).toBe(
+        '<p>Channel-less template</p>'
+      )
+    );
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+    expect(mockManageModalUnmount).not.toHaveBeenCalled();
+  });
+
   it('restores a positive repeat interval when opening a template', async () => {
     renderTemplateComposer(7);
 
