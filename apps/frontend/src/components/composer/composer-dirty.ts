@@ -53,7 +53,7 @@ const emptyComparisonValue = (value: any) =>
   value === '' ||
   (Array.isArray(value) && value.length === 0);
 
-const normalizeForComparison = (value: any): any => {
+export const normalizeForComparison = (value: any): any => {
   if (Array.isArray(value)) {
     return value.map(normalizeForComparison);
   }

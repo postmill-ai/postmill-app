@@ -699,7 +699,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     }
     for (const current of providerFormReadiness) {
       const previous = previousReadiness.get(current.id);
-      if (previous === true && !current.ready) {
+      if (
+        previous === true &&
+        !current.ready &&
+        dirtyBaselineCaptured.current
+      ) {
         providerRecoveryChannels.current.add(current.id);
       }
       if (

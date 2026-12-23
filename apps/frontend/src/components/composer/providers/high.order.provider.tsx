@@ -34,6 +34,7 @@ import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-i
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
+import { normalizeForComparison } from '@postmill-ai/frontend/components/composer/composer-dirty';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 class Empty {
@@ -264,14 +265,6 @@ export const withProvider = function <T extends object>(params: {
       setSettingsTarget(document.getElementById('social-settings'));
     }, []);
 
-    useLayoutEffect(() => {
-      preRecoverySettings.current = structuredClone(
-        sanitizeProviderSettings(
-          selectedIntegration.integration.identifier,
-          form.getValues()
-        )
-      );
-    }, [data, form, selectedIntegration.integration.identifier]);
     useEffect(() => {
       if (data) {
         setInternalPlugsReady(!data.internalPlugs?.length);
@@ -315,6 +308,27 @@ export const withProvider = function <T extends object>(params: {
       }
       pendingUserInteractions.current.clear();
     }, []);
+    const previousSettingsReady = useRef<boolean | null>(null);
+    const previousRecoveryData = useRef(data);
+    useLayoutEffect(() => {
+      const readinessDropped =
+        previousSettingsReady.current === true && !settingsReady;
+      const recoveryDataChanged =
+        previousRecoveryData.current !== data && !!data?.internalPlugs?.length;
+      if (
+        preRecoverySettings.current === null &&
+        (readinessDropped || recoveryDataChanged)
+      ) {
+        preRecoverySettings.current = structuredClone(
+          sanitizeProviderSettings(
+            selectedIntegration.integration.identifier,
+            form.getValues()
+          )
+        );
+      }
+      previousSettingsReady.current = settingsReady;
+      previousRecoveryData.current = data;
+    }, [data, form, selectedIntegration.integration.identifier, settingsReady]);
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
@@ -537,6 +551,7 @@ export const withProvider = function <T extends object>(params: {
         getBaselineSettings: () => {
           const settings = readBaselineSettings();
           capturedBaselineSettings.current = structuredClone(settings);
+          preRecoverySettings.current = null;
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
@@ -553,25 +568,18 @@ export const withProvider = function <T extends object>(params: {
           const hasOwn = (settings: Record<string, any>, key: string) =>
             Object.prototype.hasOwnProperty.call(settings, key);
           const sameValue = (left: any, right: any) =>
-            JSON.stringify(left) === JSON.stringify(right);
+            JSON.stringify(normalizeForComparison({ value: left })) ===
+            JSON.stringify(normalizeForComparison({ value: right }));
           const recoveredPlugs = Object.fromEntries(
             Object.entries(current).filter(([key]) => {
               if (!key.startsWith('plug--')) return false;
               if (!hasOwn(preRecovery, key)) return true;
-              return (
-                hasOwn(baseline, key) &&
-                sameValue(preRecovery[key], baseline[key])
-              );
+              return sameValue(preRecovery[key], baseline[key]);
             })
           );
           const merged = { ...baseline, ...recoveredPlugs };
           for (const key of Object.keys(baseline)) {
-            if (
-              key.startsWith('plug--') &&
-              !hasOwn(current, key) &&
-              hasOwn(preRecovery, key) &&
-              sameValue(preRecovery[key], baseline[key])
-            ) {
+            if (key.startsWith('plug--') && !hasOwn(current, key)) {
               delete merged[key];
             }
           }
