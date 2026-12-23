@@ -8,19 +8,28 @@ const REQUIRED_MINIMUM_RELEASE_AGE = 1440;
 const REQUIRED_TRUST_POLICY = 'no-downgrade';
 const REGISTRY_URL = 'https://registry.npmjs.org';
 
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 export function parsePackageKey(key) {
   const peerStart = key.indexOf('(');
   const dependencyPath = peerStart === -1 ? key : key.slice(0, peerStart);
-  const versionSeparator = dependencyPath.lastIndexOf('@');
-  if (versionSeparator <= 0 || versionSeparator === dependencyPath.length - 1) {
+  const nameEnd = dependencyPath.startsWith('@')
+    ? dependencyPath.indexOf('@', dependencyPath.indexOf('/') + 1)
+    : dependencyPath.indexOf('@');
+  if (nameEnd <= 0 || nameEnd === dependencyPath.length - 1) {
     throw new Error(`Invalid pnpm package key: ${key}`);
   }
 
-  let name = dependencyPath.slice(0, versionSeparator);
-  const version = dependencyPath.slice(versionSeparator + 1);
-  const aliasSeparator = name.lastIndexOf('@npm:');
-  if (aliasSeparator !== -1) {
-    name = name.slice(aliasSeparator + 5);
+  let name = dependencyPath.slice(0, nameEnd);
+  let version = dependencyPath.slice(nameEnd + 1);
+  if (version.startsWith('npm:')) {
+    const alias = version.slice(4);
+    const aliasVersionSeparator = alias.lastIndexOf('@');
+    if (aliasVersionSeparator <= 0 || aliasVersionSeparator === alias.length - 1) {
+      throw new Error(`Invalid npm alias in pnpm package key: ${key}`);
+    }
+    name = alias.slice(0, aliasVersionSeparator);
+    version = alias.slice(aliasVersionSeparator + 1);
   }
   if (!/^(?:@[^/@\s]+\/[^/@\s]+|[^/@\s]+)$/.test(name)) {
     throw new Error(`Invalid package name in pnpm package key: ${key}`);
@@ -37,7 +46,11 @@ function packageEntries(lockfileText) {
 }
 
 function resolutionSignature(entry) {
-  return JSON.stringify(entry?.resolution ?? null);
+  return JSON.stringify({
+    integrity: entry?.resolution?.integrity ?? null,
+    tarball: entry?.resolution?.tarball ?? null,
+    repo: entry?.resolution?.repo ?? null,
+  });
 }
 
 export function changedPackageVersions(baseLockfileText, currentLockfileText) {
@@ -55,14 +68,17 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
     const identity = parsePackageKey(key);
     if (
       entry?.resolution?.type === 'directory' ||
-      identity.version.startsWith('file:') ||
       identity.version.startsWith('link:')
     ) {
       continue;
     }
     const baseEntryResolutions = baseResolutions.get(identity.id);
     if (!baseEntryResolutions || !baseEntryResolutions.has(resolutionSignature(entry))) {
-      changed.set(identity.id, { ...identity, resolution: entry?.resolution ?? {} });
+      changed.set(identity.id, {
+        ...identity,
+        resolution: entry?.resolution ?? {},
+        nonRegistry: !SEMVER.test(identity.version),
+      });
     }
   }
   return [...changed.values()].sort((left, right) => left.id.localeCompare(right.id));
@@ -79,7 +95,7 @@ function exactExclusions(value, settingName) {
     if (typeof selector === 'string' && !selector.includes('(')) {
       try {
         const parsed = parsePackageKey(selector);
-        const isExactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(parsed.version);
+        const isExactVersion = SEMVER.test(parsed.version);
         if (isExactVersion && parsed.id === selector) return selector;
       } catch {
         // Report the policy setting below rather than a generic package-key error.
@@ -134,6 +150,17 @@ function publicationTime(packument, name, version) {
   return timestamp;
 }
 
+function manifestIntegrity(manifest) {
+  if (typeof manifest?.dist?.integrity === 'string' && manifest.dist.integrity) {
+    return manifest.dist.integrity;
+  }
+  const shasum = manifest?.dist?.shasum;
+  if (typeof shasum === 'string' && /^[a-f0-9]{40}$/i.test(shasum)) {
+    return `sha1-${Buffer.from(shasum, 'hex').toString('base64')}`;
+  }
+  return undefined;
+}
+
 export function checkPackagePolicy(pkg, packument, policy, now) {
   const failures = [];
   const currentManifest = packument?.versions?.[pkg.version];
@@ -153,7 +180,7 @@ export function checkPackagePolicy(pkg, packument, policy, now) {
   if (pkg.resolution?.repo || (tarball !== undefined && !registryTarball)) {
     failures.push(`${pkg.id} has a non-registry resolution; changed packages must resolve from ${REGISTRY_URL}.`);
   }
-  if (pkg.resolution?.integrity !== currentManifest.dist?.integrity) {
+  if (pkg.resolution?.integrity !== manifestIntegrity(currentManifest)) {
     failures.push(`${pkg.id} lockfile integrity does not match the npm dist.integrity.`);
   }
 
@@ -215,6 +242,9 @@ export async function evaluateLockfilePolicy({
   const changed = changedPackageVersions(baseLockfileText, currentLockfileText);
   const packuments = new Map();
   const failures = await mapLimit(changed, 4, async (pkg) => {
+    if (pkg.nonRegistry) {
+      return [`${pkg.id} has a non-semver, non-registry resolution; changed packages must use an exact npm release from ${REGISTRY_URL}.`];
+    }
     if (!packuments.has(pkg.name)) {
       packuments.set(pkg.name, Promise.resolve(fetchPackument(pkg.name)));
     }

@@ -46,4 +46,16 @@ packages:
   workspace-link@link:libraries/workspace-link:
     resolution: {directory: libraries/workspace-link, type: directory}
 
+  metadata-only@1.0.0:
+    resolution: {integrity: sha512-metadata, lockfileVersion: 2}
+
+  'git-package@git+ssh://git@github.com/example/repo.git':
+    resolution: {integrity: sha512-git}
+
+  'new-git@https://github.com/example/repo.git':
+    resolution: {integrity: sha512-new-git}
+
+  'file-tarball@file:vendor/foo.tgz':
+    resolution: {tarball: file:vendor/foo.tgz}
+
 snapshots: {}

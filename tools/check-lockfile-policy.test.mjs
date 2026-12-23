@@ -75,6 +75,11 @@ test('package keys handle scopes, peer suffixes, and npm aliases', () => {
   assert.deepEqual(parsePackageKey('alias@npm:real-package@2.0.0'), {
     name: 'real-package', version: '2.0.0', id: 'real-package@2.0.0',
   });
+  assert.deepEqual(parsePackageKey('git-package@git+ssh://git@github.com/example/repo.git'), {
+    name: 'git-package',
+    version: 'git+ssh://git@github.com/example/repo.git',
+    id: 'git-package@git+ssh://git@github.com/example/repo.git',
+  });
 });
 
 test('only new versions and changed resolutions are selected', async () => {
@@ -92,22 +97,28 @@ test('only new versions and changed resolutions are selected', async () => {
     '@scope/new@1.0.0',
     'remote-tarball@1.0.0',
     'repo-package@1.0.0',
+    'new-git@https://github.com/example/repo.git',
+    'file-tarball@file:vendor/foo.tgz',
   ]));
   assert.ok(!changed.includes('unchanged@1.0.0'));
   assert.ok(!changed.includes('peer-only@1.0.0'));
+  assert.ok(!changed.includes('metadata-only@1.0.0'));
+  assert.ok(!changed.some((id) => id.startsWith('git-package@')));
   assert.ok(!changed.some((id) => id.startsWith('workspace-')));
 });
 
 test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
   const { changed, failures } = await evaluate();
-  assert.equal(changed.length, 11);
-  assert.equal(failures.length, 6, failures.join('\n'));
+  assert.equal(changed.length, 13);
+  assert.equal(failures.length, 8, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
   assert.ok(failures.some((failure) => failure.startsWith('integrity-change@1.0.0 lockfile integrity does not match')));
   assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
   assert.ok(failures.some((failure) => failure.startsWith('repo-package@1.0.0 has a non-registry resolution')));
+  assert.ok(failures.some((failure) => failure.startsWith('new-git@https://github.com/example/repo.git has a non-semver')));
+  assert.ok(failures.some((failure) => failure.startsWith('file-tarball@file:vendor/foo.tgz has a non-semver')));
   assert.ok(!failures.some((failure) => failure.startsWith('prerelease-trust@2.0.0')));
 });
 
@@ -158,6 +169,18 @@ test('earlier versions without publication times do not block trust comparison',
   assert.deepEqual(checkPackagePolicy(
     { name: 'example', version: '2.0.0', id: 'example@2.0.0', resolution: { integrity: 'sha512-new' } },
     metadata,
+    policy,
+    NOW,
+  ), []);
+});
+
+test('accepts pnpm SHA-1 SRI when npm only provides dist.shasum', () => {
+  const policy = readPolicy('minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n');
+  const shasum = '0123456789abcdef0123456789abcdef01234567';
+  const integrity = `sha1-${Buffer.from(shasum, 'hex').toString('base64')}`;
+  assert.deepEqual(checkPackagePolicy(
+    { name: 'legacy', version: '1.0.0', id: 'legacy@1.0.0', resolution: { integrity } },
+    packument('1.0.0', { dist: { shasum } }),
     policy,
     NOW,
   ), []);

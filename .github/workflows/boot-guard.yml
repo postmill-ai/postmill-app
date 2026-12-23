@@ -69,9 +69,12 @@ jobs:
       - name: Enforce release policy on changed lockfile entries
         env:
           EVENT_BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ -n "$GITHUB_BASE_REF" ]; then
             BASE_REF="origin/$GITHUB_BASE_REF"
+          elif [ "$GITHUB_EVENT_NAME" = 'merge_group' ] && [[ "$MERGE_GROUP_BASE" =~ [1-9a-f] ]]; then
+            BASE_REF="$MERGE_GROUP_BASE"
           elif [ "$GITHUB_EVENT_NAME" = 'push' ] && [[ "$EVENT_BEFORE" =~ [1-9a-f] ]]; then
             BASE_REF="$EVENT_BEFORE"
           else
@@ -91,6 +94,7 @@ jobs:
           fi
 
   backend-boot:
+    needs: lockfile-drift
     # Catches #1-#4: backend boot crashes (telegram ESM, ProviderHealthService DI,
     # IdempotencyFactory, path-to-regexp wildcards). Compiling is not booting.
     runs-on: ubuntu-latest

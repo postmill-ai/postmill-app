@@ -31,4 +31,10 @@ packages:
   integrity-change@1.0.0:
     resolution: {integrity: sha512-before}
 
+  metadata-only@1.0.0:
+    resolution: {integrity: sha512-metadata, lockfileVersion: 1}
+
+  'git-package@git+ssh://git@github.com/example/repo.git':
+    resolution: {integrity: sha512-git}
+
 snapshots: {}
