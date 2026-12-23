@@ -1565,22 +1565,24 @@ describe('ManageModal provider-form dirty baseline', () => {
       document.querySelector('select[name="plug--saved--delay"]')!,
       { target: { value: '0' } }
     );
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      false
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
     );
 
     h.internalPlugs = [];
     view.rerender(composer());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    });
-
-    expect(
-      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
-        .settings['plug--saved--delay']
-    ).toBe('3600000');
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      true
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings['plug--saved--delay']
+      ).toBe('3600000')
+    );
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
     );
   });
 
