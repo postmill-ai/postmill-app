@@ -10,6 +10,15 @@ const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
+    suffixPackages: [
+      '@langchain/classic',
+      'cheerio',
+      'cheerio-select',
+      'css-select',
+      'domutils',
+      'html-to-text',
+      'htmlparser2',
+    ],
     routePrefixes: [
       'postmill-backend>@copilotkit/runtime>@langchain/community',
       'postmill-backend>@react-email/render>html-to-text',
@@ -167,6 +176,27 @@ describe('findUnreviewedAuditEntries', () => {
           paths: [
             'postmill-backend>new-scraper>@langchain/community>@langchain/classic>cheerio>domutils',
           ],
+        },
+      ],
+    );
+  });
+
+  it('rejects a new package below a reviewed entry on the vulnerable route', async () => {
+    const route =
+      'postmill-backend>@copilotkit/runtime>@langchain/community>new-feed-loader>htmlparser2>domutils';
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        audit(),
+        allowlist,
+        async () => whyForRoute(route, '3.2.2'),
+      ),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [route],
         },
       ],
     );

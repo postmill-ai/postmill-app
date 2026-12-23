@@ -20,6 +20,69 @@ const throughNestjsLibraries = (suffix) =>
   NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
 const COPILOTKIT_TEAMS_ROUTE =
   '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
+const ZOD_SUFFIX_PACKAGES = [
+  '@a2ui/web_core',
+  '@ag-ui/a2ui-middleware',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/langgraph',
+  '@ag-ui/mcp-apps-middleware',
+  '@ag-ui/mcp-middleware',
+  '@ag-ui/proto',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/gateway',
+  '@ai-sdk/google',
+  '@ai-sdk/google-vertex',
+  '@ai-sdk/mcp',
+  '@ai-sdk/openai',
+  '@ai-sdk/openai-compatible',
+  '@ai-sdk/provider-utils',
+  '@ai-sdk/ui-utils',
+  '@atproto/common-web',
+  '@atproto/lexicon',
+  '@atproto/xrpc',
+  '@copilotkit/a2ui-renderer',
+  '@copilotkit/channels-core',
+  '@copilotkit/channels-intelligence',
+  '@copilotkit/channels-slack',
+  '@copilotkit/channels-teams',
+  '@copilotkit/channels-ui',
+  '@copilotkit/core',
+  '@copilotkit/runtime',
+  '@copilotkit/runtime-client-gql',
+  '@copilotkit/shared',
+  '@copilotkit/web-inspector',
+  '@farcaster/miniapp-core',
+  '@farcaster/miniapp-sdk',
+  '@farcaster/quick-auth',
+  '@langchain/community',
+  '@mastra/client-js',
+  '@mastra/core',
+  '@mastra/schema-compat',
+  '@microsoft/agents-activity',
+  '@microsoft/agents-hosting',
+  '@microsoft/agents-telemetry',
+  '@modelcontextprotocol/sdk',
+  'abitype',
+  'ai',
+  'chromium-bidi',
+  'ox',
+  'puppeteer',
+  'puppeteer-core',
+  'zod',
+  'zod-from-json-schema',
+  'zod-to-json-schema',
+];
+const DOMUTILS_SUFFIX_PACKAGES = [
+  '@langchain/classic',
+  'cheerio',
+  'cheerio-select',
+  'css-select',
+  'domutils',
+  'html-to-text',
+  'htmlparser2',
+];
 const DOMUTILS_ROUTE_PREFIXES = [
   ...throughNestjsLibraries(
     '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
@@ -40,6 +103,7 @@ const DOMUTILS_ROUTE_PREFIXES = [
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
+    suffixPackages: ZOD_SUFFIX_PACKAGES,
     routePrefixes: [
       ...throughNestjsLibraries('@ag-ui/mastra'),
       ...throughNestjsLibraries('@atproto/api'),
@@ -58,6 +122,7 @@ export const AUDIT_ALLOWLIST = [
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
+    suffixPackages: ['@azure/msal-node'],
     routePrefixes: [
       ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
       `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
@@ -65,6 +130,7 @@ export const AUDIT_ALLOWLIST = [
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
+    suffixPackages: ['graphql-scalars', 'type-graphql'],
     routePrefixes: [
       ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
       'postmill-backend>@copilotkit/runtime',
@@ -72,10 +138,12 @@ export const AUDIT_ALLOWLIST = [
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
+    suffixPackages: DOMUTILS_SUFFIX_PACKAGES,
     routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
+    suffixPackages: DOMUTILS_SUFFIX_PACKAGES,
     routePrefixes: DOMUTILS_ROUTE_PREFIXES,
   },
 ];
@@ -155,10 +223,16 @@ const failure = (advisory, paths) => ({
   paths,
 });
 
-const isReviewedRoute = (route, routePrefixes) =>
-  routePrefixes.some(
-    (prefix) => route === prefix || route.startsWith(`${prefix}>`),
+const isReviewedRoute = (route, reviewed) => {
+  const prefix = reviewed.routePrefixes.find(
+    (candidate) => route === candidate || route.startsWith(`${candidate}>`),
   );
+  if (!prefix || route === prefix) return false;
+  return route
+    .slice(prefix.length + 1)
+    .split('>')
+    .every((part) => reviewed.suffixPackages.has(part));
+};
 
 export const findUnreviewedAuditEntries = async (
   audit,
@@ -166,7 +240,13 @@ export const findUnreviewedAuditEntries = async (
   whyLoader = loadPnpmWhy,
 ) => {
   const reviewedPaths = new Map(
-    allowlist.map((entry) => [entry.url, entry.routePrefixes]),
+    allowlist.map((entry) => [
+      entry.url,
+      {
+        routePrefixes: entry.routePrefixes,
+        suffixPackages: new Set(entry.suffixPackages),
+      },
+    ]),
   );
   const whyCache = new Map();
   const results = [];
