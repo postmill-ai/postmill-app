@@ -15,7 +15,7 @@ import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/la
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { useFormContext } from 'react-hook-form';
 import { createPortal } from 'react-dom';
-import { withProvider } from './high.order.provider';
+import { sameNormalizedValue, withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
 
@@ -553,6 +553,14 @@ const renderThreadsSettings = (savedPlugs: any[] = []) => {
 
   return render(<ThreadsTestProvider id={threadsChannel.id} />);
 };
+
+describe('sameNormalizedValue', () => {
+  it('compares saved arrays and objects by value rather than identity', () => {
+    expect(sameNormalizedValue(['one', 'two'], ['one', 'two'])).toBe(true);
+    expect(sameNormalizedValue({ ids: ['one'] }, { ids: ['one'] })).toBe(true);
+    expect(sameNormalizedValue(['one'], ['two'])).toBe(false);
+  });
+});
 
 describe('withProvider selection lifecycle', () => {
   beforeEach(() => {

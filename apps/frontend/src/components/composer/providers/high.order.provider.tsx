@@ -44,6 +44,10 @@ class Empty {
 
 const USER_INTERACTION_WINDOW_MS = 2000;
 
+export const sameNormalizedValue = (left: any, right: any) =>
+  JSON.stringify(normalizeForComparison({ value: left })) ===
+  JSON.stringify(normalizeForComparison({ value: right }));
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -351,7 +355,10 @@ export const withProvider = function <T extends object>(params: {
             selectedIntegration.settings,
             key
           ) &&
-          !Object.is(form.getValues(key), selectedIntegration.settings[key])
+          !sameNormalizedValue(
+            form.getValues(key),
+            selectedIntegration.settings[key]
+          )
       );
       const recoveryDataChanged =
         previousRecoveryData.current !== data && !!nextPlugs?.length;
@@ -370,7 +377,9 @@ export const withProvider = function <T extends object>(params: {
         );
       }
       for (const key of restoredSavedKeys) {
-        form.setValue(key, selectedIntegration.settings[key]);
+        form.setValue(key, selectedIntegration.settings[key], {
+          shouldValidate: true,
+        });
       }
       for (const key of removedKeys) {
         form.unregister(key);
@@ -666,14 +675,11 @@ export const withProvider = function <T extends object>(params: {
           const preRecovery = preRecoverySettings.current || baseline;
           const hasOwn = (settings: Record<string, any>, key: string) =>
             Object.prototype.hasOwnProperty.call(settings, key);
-          const sameValue = (left: any, right: any) =>
-            JSON.stringify(normalizeForComparison({ value: left })) ===
-            JSON.stringify(normalizeForComparison({ value: right }));
           const recoveredPlugs = Object.fromEntries(
             Object.entries(current).filter(([key]) => {
               if (!key.startsWith('plug--')) return false;
               if (!hasOwn(preRecovery, key)) return true;
-              return sameValue(preRecovery[key], baseline[key]);
+              return sameNormalizedValue(preRecovery[key], baseline[key]);
             })
           );
           const merged = { ...baseline, ...recoveredPlugs };
