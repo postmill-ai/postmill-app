@@ -20,7 +20,9 @@ export const Canonical: FC<
     name: string;
     translationKey?: string;
     translationParams?: Record<string, string | number>;
-    postSelector?: (date: dayjs.Dayjs) => Promise<string>;
+    postSelector?: (
+      date: dayjs.Dayjs
+    ) => Promise<string | null | undefined>;
   }
 > = (props) => {
   const {
@@ -45,6 +47,9 @@ export const Canonical: FC<
       return;
     }
     const id = await postSelector(date);
+    if (id === null) {
+      return;
+    }
     if (disableForm) {
       // @ts-ignore
       return rest.onChange({
@@ -55,7 +60,7 @@ export const Canonical: FC<
         },
       });
     }
-    return form.setValue(props.name, id);
+    return form.setValue(props.name, id, { shouldDirty: true });
   }, [form, postSelector, date, disableForm, props.name, rest.onChange]);
   return (
     <div className="flex flex-col gap-[6px]">

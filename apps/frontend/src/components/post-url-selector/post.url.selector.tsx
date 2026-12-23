@@ -15,9 +15,9 @@ const postUrlEmitter = new EventEmitter();
 export const ShowPostSelector = () => {
   const [showPostSelector, setShowPostSelector] = useState(false);
   const [callback, setCallback] = useState<{
-    callback: (tag: string | undefined) => void;
+    callback: (tag: string | null | undefined) => void;
   } | null>({
-    callback: (tag: string | undefined) => {
+    callback: (tag: string | null | undefined) => {
       return tag;
     },
   } as any);
@@ -25,7 +25,7 @@ export const ShowPostSelector = () => {
   const handleShow = useCallback(
     (params: {
       date: dayjs.Dayjs;
-      callback: (url: string | undefined) => void;
+      callback: (url: string | null | undefined) => void;
     }) => {
       setCallback(params);
       setDate(params.date);
@@ -56,10 +56,10 @@ export const ShowPostSelector = () => {
   );
 };
 export const showPostSelector = (date: dayjs.Dayjs) => {
-  return new Promise<string>((resolve) => {
+  return new Promise<string | null | undefined>((resolve) => {
     postUrlEmitter.emit('show', {
       date,
-      callback: (tag: string) => {
+      callback: (tag: string | null | undefined) => {
         resolve(tag);
       },
     });
@@ -72,7 +72,7 @@ export const useShowPostSelector = (day: dayjs.Dayjs) => {
 };
 export const PostSelector: FC<{
   onClose: () => void;
-  onSelect: (tag: string | undefined) => void;
+  onSelect: (tag: string | null | undefined) => void;
   only?: 'article' | 'social';
   noModal?: boolean;
   date: dayjs.Dayjs;
@@ -90,8 +90,8 @@ export const PostSelector: FC<{
       }
     ).then((res) => res.json());
   }, [date, fetch]);
-  const onCloseWithEmptyString = useCallback(() => {
-    onSelect('');
+  const cancel = useCallback(() => {
+    onSelect(null);
     onClose();
   }, [onClose, onSelect]);
   const [current, setCurrent] = useState<string | undefined>(undefined);
@@ -115,9 +115,8 @@ export const PostSelector: FC<{
 
   return (
     <>
-      {!noModal ||
-        (data?.length > 0 && (
-          <div
+      {(!noModal || data?.length > 0) && (
+        <div
             className={
               !noModal
                 ? 'text-textColor fixed start-0 top-0 bg-primary/80 z-300 w-full h-full p-[60px] animate-fade'
@@ -141,7 +140,7 @@ export const PostSelector: FC<{
                     />
                   </div>
                   <button
-                    onClick={onCloseWithEmptyString}
+                    onClick={cancel}
                     aria-label={t('close', 'Close')}
                     className="outline-hidden absolute inset-e-[20px] top-[20px] mantine-UnstyledButton-root mantine-ActionIcon-root bg-primary hover:bg-tableBorder cursor-pointer mantine-Modal-close mantine-1dcetaa"
                     type="button"
@@ -210,8 +209,8 @@ export const PostSelector: FC<{
                 </div>
               )}
             </div>
-          </div>
-        ))}
+        </div>
+      )}
     </>
   );
 };
