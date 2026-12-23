@@ -140,19 +140,14 @@ export const Composer: FC<ComposerProps> = (props) => {
       previousDateContext.dateValue !== dateValue;
     dateContext.current = { group: existingData.group, dateValue };
     setDummy(!!props.dummy);
-    if (!useLaunchStore.getState().dateUserPicked || dateContextChanged) {
+    const state = useLaunchStore.getState();
+    if (!state.dateUserPicked || dateContextChanged) {
+      if (dateContextChanged) state.setDateUserPicked(false);
       setDate(props.date || newDayjs(undefined, props.timezone));
     }
     setAllIntegrations(props.allIntegrations || []);
     setIsCreateSet(!!props.addEditSets);
     useLaunchStore.getState().setBrandId(props.brandId ?? null);
-
-    return () => {
-      // Campaign/brand context is set by callers (campaign dashboard, etc.) and
-      // should not leak into the next composer session.
-      useLaunchStore.getState().setCampaignId(null);
-      useLaunchStore.getState().setBrandId(null);
-    };
   }, [
     props.dummy,
     props.date,
@@ -166,6 +161,15 @@ export const Composer: FC<ComposerProps> = (props) => {
     setAllIntegrations,
     setIsCreateSet,
   ]);
+
+  useEffect(
+    () => () => {
+      // Campaign/brand context is caller-owned and must survive group navigation.
+      useLaunchStore.getState().setCampaignId(null);
+      useLaunchStore.getState().setBrandId(null);
+    },
+    []
+  );
 
   return <ComposerInner {...props} />;
 };
@@ -484,7 +488,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       previousOnlyValues.current === props.onlyValues &&
       previousSet.current === props.set;
     if (initialized.current && !preserveContent) {
-      reset({ preserveContext: true, preserveInitialization: true });
+      reset({ preserveContext: true });
     }
     previousGroup.current = existingData.group;
     previousIntegration.current = existingData.integration;

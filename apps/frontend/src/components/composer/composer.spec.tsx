@@ -241,6 +241,7 @@ describe('Composer existing-data initialization', () => {
   it('mounts a switched group with its own content and composer context', async () => {
     const integrations = [channel];
     const initialDate = dayjs('2030-06-01T10:00:00Z');
+    useLaunchStore.getState().setCampaignId('campaign-1');
     const initialGroup = {
       ...existingData,
       integration: undefined,
@@ -263,6 +264,10 @@ describe('Composer existing-data initialization', () => {
     );
     await expectLoadedPost();
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    act(() => {
+      useLaunchStore.getState().setDate(dayjs('2031-01-01T10:00:00Z'));
+      useLaunchStore.getState().setDateUserPicked(true);
+    });
 
     let firstNewGroupRender:
       | {
@@ -271,6 +276,8 @@ describe('Composer existing-data initialization', () => {
           integrations: string[];
           date: string;
           brandId: string | null;
+          campaignId: string | null;
+          dateUserPicked: boolean;
         }
       | undefined;
     mockManageModal.mockImplementationOnce(() => {
@@ -283,6 +290,8 @@ describe('Composer existing-data initialization', () => {
         integrations: state.integrations.map((item) => item.id),
         date: state.date.toISOString(),
         brandId: state.brandId,
+        campaignId: state.campaignId,
+        dateUserPicked: state.dateUserPicked,
       };
     });
     const nextGroup = {
@@ -296,12 +305,13 @@ describe('Composer existing-data initialization', () => {
         },
       ],
     };
+    const nextDate = dayjs('2032-02-01T10:00:00Z');
     view.rerender(
       <ExistingDataContextProvider value={nextGroup}>
         <Composer
           allIntegrations={integrations}
           integrations={integrations}
-          date={initialDate}
+          date={nextDate}
           brandId="brand-1"
         />
       </ExistingDataContextProvider>
@@ -312,8 +322,10 @@ describe('Composer existing-data initialization', () => {
         content: '<p>Second group content</p>',
         selected: [channel.id],
         integrations: [channel.id],
-        date: '2030-06-01T10:00:00.000Z',
+        date: nextDate.toISOString(),
         brandId: 'brand-1',
+        campaignId: 'campaign-1',
+        dateUserPicked: false,
       })
     );
   });
@@ -483,6 +495,7 @@ describe('Composer existing-data initialization', () => {
         <Composer
           allIntegrations={[channel]}
           integrations={[channel]}
+          selectedChannels={[channel.id]}
           onlyValues={onlyValues}
         />
       </ExistingDataContextProvider>
@@ -503,6 +516,12 @@ describe('Composer existing-data initialization', () => {
     await waitFor(() =>
       expect(useLaunchStore.getState().global[0]?.media).toEqual([media])
     );
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map(
+        (selected) => selected.integration.id
+      )
+    ).toEqual([channel.id]);
 
     view.rerender(
       handoff([{ content: 'Second handoff', image: [media] }])
