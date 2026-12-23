@@ -302,11 +302,16 @@ export const withProvider = function <T extends object>(params: {
         }
       >()
     );
+    const pendingInteractionEvent = useRef<{
+      id: number;
+      target: HTMLElement;
+    } | null>(null);
     const clearPendingUserInteractions = useCallback(() => {
       for (const interaction of pendingUserInteractions.current.values()) {
         clearTimeout(interaction.timeout);
       }
       pendingUserInteractions.current.clear();
+      pendingInteractionEvent.current = null;
     }, []);
     const previousSettingsReady = useRef<boolean | null>(null);
     const previousRecoveryData = useRef(data);
@@ -366,16 +371,34 @@ export const withProvider = function <T extends object>(params: {
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
         if (target === event.currentTarget) return;
+        if (pendingInteractionEvent.current?.target === target) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
+        const namedTarget = target?.closest('[name]');
+        const namedName = namedTarget?.getAttribute('name');
+        const wrapsSection = namedTarget?.contains(event.currentTarget) ?? false;
+        const name =
+          namedName &&
+          get(form.control._fields, namedName) &&
+          !wrapsSection
+            ? namedName
+            : namedTarget && event.currentTarget.contains(namedTarget)
+              ? namedName
+              : null;
         // Slow network writes beyond this bound are treated as initialization.
         const timeout = setTimeout(() => {
           pendingUserInteractions.current.delete(id);
         }, USER_INTERACTION_WINDOW_MS);
         pendingUserInteractions.current.set(id, {
-          name: target?.closest('[name]')?.getAttribute('name') || null,
+          name,
           timeout,
         });
+        pendingInteractionEvent.current = { id, target };
+        setTimeout(() => {
+          if (pendingInteractionEvent.current?.id === id) {
+            pendingInteractionEvent.current = null;
+          }
+        }, 0);
       },
       [form]
     );
@@ -458,9 +481,10 @@ export const withProvider = function <T extends object>(params: {
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
         if (name && (!baselineCaptured.current || !settingsReady)) {
+          const isRegisteredInteraction = (interactionName: string | null) =>
+            !!interactionName && !!get(form.control._fields, interactionName);
           const matchesInteraction = (interactionName: string | null) => {
-            const registeredInteraction =
-              interactionName && get(form.control._fields, interactionName);
+            const registeredInteraction = isRegisteredInteraction(interactionName);
             return (
               !interactionName ||
               !registeredInteraction ||
@@ -471,12 +495,13 @@ export const withProvider = function <T extends object>(params: {
             ...pendingUserInteractions.current.values(),
           ].some(
             (interaction) =>
-              !!interaction.name && matchesInteraction(interaction.name)
+              isRegisteredInteraction(interaction.name) &&
+              matchesInteraction(interaction.name)
           );
           for (const [id, interaction] of pendingUserInteractions.current) {
             const interactionName = interaction.name;
             if (
-              (!interactionName && hasNamedInteraction) ||
+              (!isRegisteredInteraction(interactionName) && hasNamedInteraction) ||
               !matchesInteraction(interactionName)
             ) {
               continue;
@@ -491,9 +516,16 @@ export const withProvider = function <T extends object>(params: {
               );
             }
             earlyEditedSettings.current.add(key);
-            if (!interactionName) {
+            if (!isRegisteredInteraction(interactionName)) {
               clearTimeout(interaction.timeout);
-              pendingUserInteractions.current.delete(id);
+              // A single action may write several fields before the next task. Close
+              // its one-shot attribution at that boundary, then let no other write
+              // claim this interaction.
+              interaction.timeout = setTimeout(
+                () => pendingUserInteractions.current.delete(id),
+                0
+              );
+              break;
             }
           }
         }
