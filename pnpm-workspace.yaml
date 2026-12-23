@@ -13,7 +13,6 @@ minimumReleaseAgeExclude: []
 # exact name@version in trustPolicyExclude in the same PR; keep no-downgrade enabled.
 trustPolicy: no-downgrade
 trustPolicyExclude:
-  - chromium-bidi@157.0.8090-0
   - chokidar@4.0.3
   - eslint-import-resolver-typescript@3.10.1
   - jose@4.15.9
