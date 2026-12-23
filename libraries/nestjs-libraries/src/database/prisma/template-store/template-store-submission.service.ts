@@ -58,6 +58,18 @@ const LEGACY_DUPLICATE_RISK_STATUSES = [
 ];
 const LEGACY_UNKNOWN_UPLOAD_CODE = 'upload_outcome_unknown';
 
+const TERMINAL_STORE_REFUSAL_CODES = new Set([
+  'file_unreadable', 'file_wrong_type', 'file_unsupported_format',
+  'file_inconsistent', 'file_unexpected_entry', 'doc_unreadable',
+  'doc_mode_unknown', 'doc_no_variants', 'doc_too_many_variants',
+  'doc_instance_reference', 'asset_missing', 'asset_unreferenced',
+  'preview_missing', 'render_missing', 'render_unknown_variant',
+  'render_unexpected', 'unsupported_media_type', 'submission_too_large',
+  'category_unknown', 'category_not_assignable', 'category_limit',
+  'tag_invalid', 'tag_limit', 'invalid_terms', 'idempotency_mismatch',
+  'not_found', 'not_reviewable',
+]);
+
 // Store statuses worth telling the submitter about. The dialog polls only while
 // a submission is actionable, so a member who closes it learns these outcomes
 // only by reopening Sell Design — unless the outcome is delivered as a notice.
@@ -78,6 +90,7 @@ const FAILURE_COPY: Record<string, string> = {
   artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
   submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
+  store_validation_unknown: 'The store could not validate this submission with the installed version. Your files are preserved; update or retry after the store and install are compatible.',
 };
 
 // Legacy unbound rows cannot be resumed from Sell Design, so their failure
@@ -1007,6 +1020,23 @@ export class TemplateStoreSubmissionService {
     );
   }
 
+  private async reconcileUpload(submission: any, message: string) {
+    const parked = await this.park(submission, {
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      errorMessage: message.slice(0, 1000),
+      nextAttemptAt: null,
+    });
+    if (parked.count) {
+      await this.notifyFailed(
+        submission,
+        'store_validation_unknown',
+        message,
+        'needs_reconciliation'
+      );
+    }
+  }
+
   private async deferUpload(submission: any, code: string, message: string) {
     if (submission.attempts >= TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS) {
       const ended = await this.park(submission, {
@@ -1117,6 +1147,10 @@ export class TemplateStoreSubmissionService {
       const refusal = await errorBody(response);
       if (refusal.code === `http_${response.status}`) {
         await this.deferUpload(current, 'upload_outcome_unknown', 'The store did not return a definitive submission decision.');
+        return;
+      }
+      if (!TERMINAL_STORE_REFUSAL_CODES.has(refusal.code)) {
+        await this.reconcileUpload(current, refusal.message);
         return;
       }
       await this.fail(submission, refusal.code, refusal.message);

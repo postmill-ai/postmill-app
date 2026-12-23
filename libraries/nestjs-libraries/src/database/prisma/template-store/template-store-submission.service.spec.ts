@@ -782,6 +782,37 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.submission.storeTemplateId).toBe('store-template-recovered');
   });
 
+  it('keeps a generic store validation 400 recoverable with its frozen files', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'Bad Request',
+      message: 'property mediaOrigin should not exist',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.submission.errorCode).toBe('store_validation_unknown');
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.submission.renders).toEqual([]);
+    expect(f.local.removeFile).not.toHaveBeenCalled();
+    expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
+  });
+
+  it('keeps a documented store refusal terminal', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'doc_unreadable',
+      error_description: 'The design document is unreadable',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('doc_unreadable');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+  });
+
   it('stops at the upload attempt limit and expires a stale ready intent', async () => {
     const limited = fixture({ attempts: 8 });
     await limited.service.processOne(limited.submission.id);
