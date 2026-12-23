@@ -6,6 +6,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -261,6 +262,14 @@ export const withProvider = function <T extends object>(params: {
       setSettingsTarget(document.getElementById('social-settings'));
     }, []);
 
+    useLayoutEffect(() => {
+      preRecoverySettings.current = structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          form.getValues()
+        )
+      );
+    }, [data, form, selectedIntegration.integration.identifier]);
     useEffect(() => {
       if (data) {
         setInternalPlugsReady(!data.internalPlugs?.length);
@@ -283,6 +292,7 @@ export const withProvider = function <T extends object>(params: {
     const earlyEditedSettings = useRef(new Set<string>());
     const editedBaselineValues = useRef<Record<string, any>>({});
     const capturedBaselineSettings = useRef<Record<string, any> | null>(null);
+    const preRecoverySettings = useRef<Record<string, any> | null>(null);
     const previousFormValues = useRef<Record<string, any>>(
       structuredClone(form.getValues())
     );
@@ -488,22 +498,40 @@ export const withProvider = function <T extends object>(params: {
             modalBaseline ||
             capturedBaselineSettings.current ||
             initialSettings.current;
+          const preRecovery = preRecoverySettings.current || baseline;
+          const hasOwn = (settings: Record<string, any>, key: string) =>
+            Object.prototype.hasOwnProperty.call(settings, key);
+          const sameValue = (left: any, right: any) =>
+            JSON.stringify(left) === JSON.stringify(right);
+          const recoveredPlugs = Object.fromEntries(
+            Object.entries(current).filter(([key]) => {
+              if (!key.startsWith('plug--')) return false;
+              if (!hasOwn(preRecovery, key)) return true;
+              return (
+                hasOwn(baseline, key) &&
+                sameValue(preRecovery[key], baseline[key])
+              );
+            })
+          );
+          const merged = { ...baseline, ...recoveredPlugs };
+          for (const key of Object.keys(baseline)) {
+            if (
+              key.startsWith('plug--') &&
+              !hasOwn(current, key) &&
+              hasOwn(preRecovery, key) &&
+              sameValue(preRecovery[key], baseline[key])
+            ) {
+              delete merged[key];
+            }
+          }
           const settings = structuredClone(
             sanitizeProviderSettings(
               selectedIntegration.integration.identifier,
-              {
-                ...baseline,
-                ...Object.fromEntries(
-                  Object.entries(current).filter(
-                    ([key]) =>
-                      key.startsWith('plug--') &&
-                      !Object.prototype.hasOwnProperty.call(baseline, key)
-                  )
-                ),
-              }
+              merged
             )
           );
           capturedBaselineSettings.current = structuredClone(settings);
+          preRecoverySettings.current = null;
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
@@ -511,6 +539,7 @@ export const withProvider = function <T extends object>(params: {
           return settings;
         },
         finishRecovery: () => {
+          preRecoverySettings.current = null;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
           userInteractionPending.current = false;

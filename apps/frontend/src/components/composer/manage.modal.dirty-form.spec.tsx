@@ -242,7 +242,10 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
       }, []);
       React.useEffect(() => {
         plugs.forEach((plug: any) => {
-          form.setValue(`plug--${plug.identifier}--integrations`, []);
+          form.setValue(
+            `plug--${plug.identifier}--integrations`,
+            plug.integrations ?? []
+          );
         });
       }, [form, plugs]);
       React.useEffect(() => {
@@ -250,10 +253,23 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
       }, [loaded, onReady]);
       if (!loaded) return null;
       return plugs.map((plug: any) => (
-        <select key={plug.identifier} {...form.register(`plug--${plug.identifier}--delay`)}>
-          <option value="0">Immediately</option>
-          <option value="3600000">1 hour</option>
-        </select>
+        <React.Fragment key={plug.identifier}>
+          <select {...form.register(`plug--${plug.identifier}--delay`)}>
+            <option value="0">Immediately</option>
+            <option value="3600000">1 hour</option>
+          </select>
+          <button
+            type="button"
+            aria-label={`Toggle ${plug.identifier}`}
+            onClick={() =>
+              form.setValue(`plug--${plug.identifier}--active`, true, {
+                shouldDirty: true,
+              })
+            }
+          >
+            Toggle
+          </button>
+        </React.Fragment>
       ));
     },
   };
@@ -1020,6 +1036,79 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(delay.value).toBe('3600000');
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
       false
+    );
+  });
+
+  it('keeps a user-created plug toggle dirty when plug data revalidates', async () => {
+    h.internalPlugs = [{ identifier: 'toggle-plug' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click(screen.getByLabelText('Toggle toggle-plug'));
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
+    );
+
+    h.internalPlugs = [{ identifier: 'toggle-plug', label: 'Changed payload' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--toggle-plug--active']
+    ).toBe(true);
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('refreshes an untouched plug default after revalidation', async () => {
+    h.internalPlugs = [
+      { identifier: 'refresh-plug', integrations: [{ id: 'before' }] },
+    ];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const normalized = [{ id: 'normalized' }];
+    h.internalPlugs = [
+      { identifier: 'refresh-plug', integrations: normalized, label: 'Changed' },
+    ];
+    view.rerender(composer());
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.isSettingsReady()).toBe(true);
+      expect(provider.getValues().settings['plug--refresh-plug--integrations']).toEqual(
+        normalized
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
     );
   });
 
