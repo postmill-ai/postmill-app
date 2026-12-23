@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "We konden uw betaalmethode niet belasten. Werk deze bij om uw abonnement te herstellen.",
   "billing_subscription_ended_title": "Abonnement beëindigd",
   "billing_subscription_ended_description": "Uw abonnement is beëindigd. Werk uw betaalmethode bij of kies een nieuw abonnement om verder te gaan.",
+  "composer_close_current_before_stacking": "Sluit het huidige bericht voordat je een andere editor opent.",
   "billing_update_payment_method": "Betaalmethode bijwerken"
 }

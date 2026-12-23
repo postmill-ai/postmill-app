@@ -12,7 +12,6 @@ import { useModals, areYouSure } from '@postmill-ai/frontend/components/layout/n
 import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
 import {
@@ -249,9 +248,7 @@ export const CampaignFilesSection: FC<{
   const openNewPostDraft = useCallback(
     (file: FileItem) => {
       if (!canCreateRef.current) return;
-      useLaunchStore.getState().setCampaignId(campaignId);
       const close = () => {
-        useLaunchStore.getState().setCampaignId(null);
         modal.closeAll();
       };
       modal.openModal({

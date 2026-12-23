@@ -9513,5 +9513,6 @@
   "billing_payment_failed_lapsed": "تعذّر خصم المبلغ من طريقة الدفع. حدّثها لاستعادة خطتك.",
   "billing_subscription_ended_title": "انتهى الاشتراك",
   "billing_subscription_ended_description": "انتهى اشتراكك. حدّث طريقة الدفع أو اختر خطة جديدة للمتابعة.",
+  "composer_close_current_before_stacking": "أغلق المنشور الحالي قبل فتح محرر آخر.",
   "billing_update_payment_method": "تحديث طريقة الدفع"
 }

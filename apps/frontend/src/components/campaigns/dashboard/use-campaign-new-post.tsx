@@ -6,7 +6,6 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
 
@@ -35,9 +34,7 @@ export const useCampaignNewPost = (
         return;
       }
 
-      useLaunchStore.getState().setCampaignId(campaignId);
       const close = () => {
-        useLaunchStore.getState().setCampaignId(null);
         modals.closeAll();
       };
       const refresh = () => {

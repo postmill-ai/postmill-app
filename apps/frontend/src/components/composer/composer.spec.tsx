@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Composer } from './composer';
@@ -642,27 +642,31 @@ describe('Composer existing-data initialization', () => {
     );
   });
 
-  it('restores the original session without leaking stacked campaign or date context', async () => {
+  it('blocks overlapping composers without changing the active session', async () => {
     const firstDate = dayjs('2030-06-01T10:00:00Z');
-    const firstPickedDate = dayjs('2031-03-03T10:00:00Z');
     const secondDate = dayjs('2032-04-04T10:00:00Z');
-    const secondPickedDate = dayjs('2032-05-05T10:00:00Z');
+    const firstValues = [{ content: '<p>Original composer</p>', image: [] }];
+    const secondValues = [{ content: '<p>Topmost composer</p>', image: [] }];
+    const emptyExistingData = {} as any;
     const composerTree = (stacked: boolean) => (
-      <ExistingDataContextProvider value={{} as any}>
+      <ExistingDataContextProvider value={emptyExistingData}>
         <Composer
           key="first"
           allIntegrations={[channel]}
           integrations={[channel]}
-          onlyValues={[{ content: '<p>Original composer</p>', image: [] }]}
+          selectedChannels={[channel.id]}
+          onlyValues={firstValues}
           date={firstDate}
           brandId="brand-A"
+          campaignId="camp-A"
         />
         {stacked && (
           <Composer
             key="second"
             allIntegrations={[secondChannel]}
             integrations={[secondChannel]}
-            onlyValues={[{ content: '<p>Topmost composer</p>', image: [] }]}
+            selectedChannels={[secondChannel.id]}
+            onlyValues={secondValues}
             date={secondDate}
             brandId="brand-B"
             campaignId="camp-B"
@@ -672,74 +676,44 @@ describe('Composer existing-data initialization', () => {
     );
     const view = render(composerTree(false));
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    const ownerRef = useLaunchStore.getState().selectedIntegrations[0]?.ref;
     act(() => {
       const state = useLaunchStore.getState();
       state.setGlobalValue([
         { id: 'draft', key: 'draft', content: 'A EDIT', delay: 0, media: [] },
       ]);
-      state.addOrRemoveSelectedIntegration(channel, { title: 'A settings' });
-      useLaunchStore.getState().selectedIntegrations[0]!.ref!.current = {
-        getValues: () => ({ settings: { title: 'A live settings' } }),
-      };
-      state.setDate(firstPickedDate);
-      state.setDateUserPicked(true);
-      state.setCampaignId('camp-A');
       state.acquireLock('A');
     });
     mockManageModalUnmount.mockClear();
-    mockManageModal.mockClear();
 
     view.rerender(composerTree(true));
-    await waitFor(() => {
-      expect(mockManageModal.mock.lastCall?.[0].onlyValues).toEqual([
-        { content: '<p>Topmost composer</p>', image: [] },
-      ]);
-      const state = useLaunchStore.getState();
-      expect(state.composerInstanceQueue).toHaveLength(2);
-      expect(state.activeComposerInstanceId).toBe(
-        state.composerInstanceQueue[1]
-      );
-      expect(state.global[0]?.content).toBe('<p>Topmost composer</p>');
-      expect(state.campaignId).toBe('camp-B');
-      expect(state.brandId).toBe('brand-B');
-      expect(state.date.toISOString()).toBe(secondDate.toISOString());
-      expect(state.dateUserPicked).toBe(false);
-    });
+    await screen.findByText(
+      'Close the current post before opening another composer.'
+    );
+    const state = useLaunchStore.getState();
+    expect(state.activeComposerInstanceId).toBe(state.composerInstanceQueue[0]);
+    expect(state.global[0]?.content).toBe('A EDIT');
+    expect(state.date.toISOString()).toBe(firstDate.toISOString());
+    expect(state.campaignId).toBe('camp-A');
+    expect(state.brandId).toBe('brand-A');
+    expect(state.lockedBy).toEqual(['A']);
+    expect(state.selectedIntegrations).toHaveLength(1);
+    expect(state.selectedIntegrations[0]?.ref).toBe(ownerRef);
     expect(mockManageModalUnmount).not.toHaveBeenCalled();
-    act(() => {
-      const state = useLaunchStore.getState();
-      state.setDate(secondPickedDate);
-      state.setDateUserPicked(true);
-      state.setSubmissionPending(true);
-      state.setHide(true);
-      state.acquireLock('B');
-    });
-    mockManageModal.mockClear();
+    expect(
+      mockManageModal.mock.calls.some(
+        ([props]) => props.onlyValues?.[0]?.content === '<p>Topmost composer</p>'
+      )
+    ).toBe(false);
 
     view.rerender(composerTree(false));
-    await waitFor(() => {
-      const state = useLaunchStore.getState();
-      expect(state.composerInstanceQueue).toHaveLength(1);
-      expect(state.activeComposerInstanceId).toBe(
-        state.composerInstanceQueue[0]
-      );
-      expect(state.global[0]?.content).toBe('A EDIT');
-      expect(state.global).toHaveLength(1);
-      expect(state.submissionPending).toBe(false);
-      expect(state.hide).toBe(false);
-      expect(state.locked).toBe(true);
-      expect(state.lockedBy).toEqual(['A']);
-      expect(state.selectedIntegrations.map((item) => item.integration.id)).toEqual([
-        channel.id,
-      ]);
-      expect(state.selectedIntegrations[0]?.settings).toEqual({
-        title: 'A live settings',
-      });
-      expect(state.campaignId).toBe('camp-A');
-      expect(state.brandId).toBe('brand-A');
-      expect(state.date.toISOString()).toBe(firstPickedDate.toISOString());
-      expect(state.dateUserPicked).toBe(true);
-    });
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Close the current post before opening another composer.')
+      ).toBeNull()
+    );
+    expect(useLaunchStore.getState().global[0]?.content).toBe('A EDIT');
+    expect(useLaunchStore.getState().selectedIntegrations[0]?.ref).toBe(ownerRef);
   });
 
   it('mounts only the replacement new-post session without a stale first render', async () => {
@@ -1317,6 +1291,51 @@ describe('Composer existing-data initialization', () => {
     ).toEqual([channel.id, secondChannel.id]);
     expect(useLaunchStore.getState().current).toBe(secondChannel.id);
   });
+
+  it.each([channel.id, secondChannel.id])(
+    'keeps null sibling settings empty when opening %s',
+    async (openedChannelId) => {
+      const groupData = {
+        group: 'group-1',
+        integration: openedChannelId,
+        settings: { post_type: 'story' },
+        posts: [
+          {
+            ...existingData.posts[0],
+            integration: { id: channel.id },
+            settings: JSON.stringify({ post_type: 'story' }),
+          },
+          {
+            ...existingData.posts[0],
+            id: 'post-2',
+            integration: { id: secondChannel.id },
+            settings: null,
+          },
+        ],
+      };
+      render(
+        <ExistingDataContextProvider value={groupData}>
+          <Composer
+            allIntegrations={[channel, secondChannel]}
+            integrations={[channel, secondChannel]}
+          />
+        </ExistingDataContextProvider>
+      );
+
+      await waitFor(() =>
+        expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(2)
+      );
+      expect(
+        useLaunchStore.getState().selectedIntegrations.map((selected) => ({
+          id: selected.integration.id,
+          settings: selected.settings,
+        }))
+      ).toEqual([
+        { id: channel.id, settings: { post_type: 'story' } },
+        { id: secondChannel.id, settings: {} },
+      ]);
+    }
+  );
 
   it('seeds a flat thread for one channel without clearing the channel', async () => {
     const flatThread = {

@@ -9341,5 +9341,6 @@
   "billing_payment_failed_lapsed": "Не удалось списать средства с вашего способа оплаты. Обновите его, чтобы восстановить план.",
   "billing_subscription_ended_title": "Подписка завершена",
   "billing_subscription_ended_description": "Ваша подписка завершена. Обновите способ оплаты или выберите новый план, чтобы продолжить.",
+  "composer_close_current_before_stacking": "Закройте текущую публикацию перед открытием другого редактора.",
   "billing_update_payment_method": "Обновить способ оплаты"
 }

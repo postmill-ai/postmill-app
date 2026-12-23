@@ -77,7 +77,6 @@ interface StoreState {
   selectedIntegrations: SelectedIntegrations[];
   activeComposerInstanceId: string | null;
   composerInstanceQueue: string[];
-  composerInstanceSessions: Record<string, ComposerSession>;
   claimComposerInstance: (instanceId: string) => void;
   releaseComposerInstance: (instanceId: string) => void;
   seededGroup: { group?: string; instanceId: string } | null;
@@ -203,59 +202,6 @@ interface StoreState {
   setBrandId: (brandId: string | null) => void;
 }
 
-const COMPOSER_SESSION_KEYS = [
-  'editor',
-  'loaded',
-  'date',
-  'dateUserPicked',
-  'postComment',
-  'dummy',
-  'repeater',
-  'isCreateSet',
-  'totalChars',
-  'activateExitButton',
-  'tags',
-  'tab',
-  'current',
-  'comments',
-  'locked',
-  'lockedBy',
-  'hide',
-  'submissionPending',
-  'integrations',
-  'selectedIntegrations',
-  'seededGroup',
-  'contentInitialized',
-  'global',
-  'internal',
-  'designAttachments',
-  'designManualSelections',
-  'designFormatReadiness',
-  'channelPostTypes',
-  'chars',
-  'providerValidation',
-  'settingsRevision',
-  'firstComment',
-  'campaignId',
-  'brandId',
-] as const;
-type ComposerSession = Pick<
-  StoreState,
-  (typeof COMPOSER_SESSION_KEYS)[number]
->;
-const captureComposerSession = (state: StoreState): ComposerSession => {
-  return {
-    ...(Object.fromEntries(
-      COMPOSER_SESSION_KEYS.map((key) => [key, state[key]]),
-    ) as ComposerSession),
-    selectedIntegrations: state.selectedIntegrations.map((selected) => ({
-      ...selected,
-      settings:
-        selected.ref?.current?.getValues?.().settings ?? selected.settings,
-    })),
-  };
-};
-
 const initialState = {
   editor: undefined as undefined,
   loaded: true,
@@ -282,7 +228,6 @@ const initialState = {
   selectedIntegrations: [] as SelectedIntegrations[],
   activeComposerInstanceId: null as string | null,
   composerInstanceQueue: [] as string[],
-  composerInstanceSessions: {} as Record<string, ComposerSession>,
   seededGroup: null as { group?: string; instanceId: string } | null,
   contentInitialized: null as string | null,
   global: [] as Values[],
@@ -860,9 +805,6 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         ...initialState,
         activeComposerInstanceId: state.activeComposerInstanceId,
         composerInstanceQueue: state.composerInstanceQueue,
-        composerInstanceSessions: state.composerInstanceQueue.length
-          ? state.composerInstanceSessions
-          : {},
         date: newDayjs(),
         ...(preserveInitialization
           ? {
@@ -902,56 +844,24 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
       integrations: integrations,
     })),
   claimComposerInstance: (instanceId) =>
-    set((state) => {
-      const composerInstanceQueue = state.composerInstanceQueue.includes(instanceId)
+    set((state) => ({
+      composerInstanceQueue: state.composerInstanceQueue.includes(instanceId)
         ? state.composerInstanceQueue
-        : [...state.composerInstanceQueue, instanceId];
-      const previousInstanceId = state.activeComposerInstanceId;
-      const stacked =
-        !!previousInstanceId &&
-        previousInstanceId !== instanceId &&
-        state.composerInstanceQueue.includes(previousInstanceId);
-      return {
-        composerInstanceQueue,
-        activeComposerInstanceId: instanceId,
-        ...(stacked
-          ? {
-              composerInstanceSessions: {
-                ...state.composerInstanceSessions,
-                [previousInstanceId]: captureComposerSession(state),
-              },
-              campaignId: null,
-              brandId: null,
-              dateUserPicked: false,
-            }
-          : {}),
-      };
-    }),
+        : [...state.composerInstanceQueue, instanceId],
+      activeComposerInstanceId:
+        state.activeComposerInstanceId ?? instanceId,
+    })),
   releaseComposerInstance: (instanceId) =>
     set((state) => {
       const composerInstanceQueue = state.composerInstanceQueue.filter(
         (id) => id !== instanceId
       );
-      const restoredInstanceId =
-        state.activeComposerInstanceId === instanceId
-          ? composerInstanceQueue.at(-1)
-          : undefined;
-      const restoredSession = restoredInstanceId
-        ? state.composerInstanceSessions[restoredInstanceId]
-        : undefined;
-      const composerInstanceSessions = {
-        ...state.composerInstanceSessions,
-      };
-      delete composerInstanceSessions[instanceId];
-      if (restoredInstanceId) delete composerInstanceSessions[restoredInstanceId];
       return {
-        ...restoredSession,
         composerInstanceQueue,
         activeComposerInstanceId:
           state.activeComposerInstanceId === instanceId
-            ? restoredInstanceId ?? null
+            ? composerInstanceQueue.at(-1) ?? null
             : state.activeComposerInstanceId,
-        composerInstanceSessions,
       };
     }),
   setSeededGroup: (group, instanceId) =>

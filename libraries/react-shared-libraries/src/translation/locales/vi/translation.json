@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "Chúng tôi không thể thu tiền từ phương thức thanh toán của bạn. Hãy cập nhật để khôi phục gói của bạn.",
   "billing_subscription_ended_title": "Gói đăng ký đã kết thúc",
   "billing_subscription_ended_description": "Gói đăng ký của bạn đã kết thúc. Hãy cập nhật phương thức thanh toán hoặc chọn gói mới để tiếp tục.",
+  "composer_close_current_before_stacking": "Đóng bài đăng hiện tại trước khi mở trình chỉnh sửa khác.",
   "billing_update_payment_method": "Cập nhật phương thức thanh toán"
 }

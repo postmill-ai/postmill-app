@@ -9169,5 +9169,6 @@
   "billing_payment_failed_lapsed": "Ödeme yönteminizden tahsilat yapamadık. Planınızı geri yüklemek için güncelleyin.",
   "billing_subscription_ended_title": "Abonelik sona erdi",
   "billing_subscription_ended_description": "Aboneliğiniz sona erdi. Devam etmek için ödeme yönteminizi güncelleyin veya yeni bir plan seçin.",
+  "composer_close_current_before_stacking": "Başka bir düzenleyici açmadan önce mevcut gönderiyi kapatın.",
   "billing_update_payment_method": "Ödeme Yöntemini Güncelle"
 }

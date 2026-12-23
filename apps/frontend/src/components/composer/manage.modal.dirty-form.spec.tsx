@@ -40,8 +40,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('swr', () => {
   const dataCache = new Map<string, { source: any[]; data: { internalPlugs: any[] } }>();
   return {
-    default: (_key: string | null, _fetcher: unknown, options: any) => {
-      if (!_key?.startsWith('internal-')) {
+    default: (_key: string, _fetcher: unknown, options: any) => {
+      if (!_key.startsWith('internal-')) {
         return { data: undefined, error: null, isLoading: true };
       }
       h.swrOptions = options;
@@ -309,7 +309,6 @@ vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
 }));
 
 import { ManageModal } from './manage.modal';
-import { Composer } from './composer';
 import { useLaunchStore } from './store';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 
@@ -1205,81 +1204,6 @@ describe('ManageModal provider-form dirty baseline', () => {
 
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
       true
-    );
-  });
-
-  it('keeps the resumed composer dirty guard armed after a stacked composer closes', async () => {
-    const firstData = {
-      ...existingData,
-      posts: [
-        {
-          ...existingData.posts[0],
-          content: 'Loaded caption',
-          delay: 0,
-          image: [],
-          integration: { id: channel.id },
-        },
-      ],
-    };
-    const composerTree = (stacked: boolean) => (
-      <>
-        <ExistingDataContextProvider value={firstData}>
-          <Composer
-            key="first"
-            allIntegrations={[channel]}
-            integrations={[channel]}
-          />
-        </ExistingDataContextProvider>
-        {stacked && (
-          <ExistingDataContextProvider value={{} as any}>
-            <Composer
-              key="second"
-              allIntegrations={[secondChannel]}
-              integrations={[secondChannel]}
-              onlyValues={[{ content: '<p>B</p>', image: [] }]}
-            />
-          </ExistingDataContextProvider>
-        )}
-      </>
-    );
-    const view = render(composerTree(false));
-    await waitFor(() =>
-      expect(
-        useLaunchStore.getState().selectedIntegrations[0]?.ref?.current?.isSettingsReady()
-      ).toBe(true)
-    );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    act(() => {
-      useLaunchStore.getState().setGlobalValue([
-        { id: 'draft', key: 'draft', content: 'A EDIT', delay: 0, media: [] },
-      ]);
-    });
-    await waitFor(() =>
-      expect(
-        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
-      ).toBe(false)
-    );
-
-    view.rerender(composerTree(true));
-    await waitFor(() => {
-      const state = useLaunchStore.getState();
-      expect(state.composerInstanceQueue).toHaveLength(2);
-      expect(state.global[0]?.content).toBe('<p>B</p>');
-    });
-    view.rerender(composerTree(false));
-    await waitFor(() => {
-      const state = useLaunchStore.getState();
-      expect(state.composerInstanceQueue).toHaveLength(1);
-      expect(state.global[0]?.content).toBe('A EDIT');
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      false
     );
   });
 
