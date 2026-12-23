@@ -76,7 +76,9 @@ interface StoreState {
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   activeComposerInstanceId: string | null;
-  setActiveComposerInstanceId: (instanceId: string) => void;
+  composerInstanceQueue: string[];
+  claimComposerInstance: (instanceId: string) => void;
+  releaseComposerInstance: (instanceId: string) => void;
   seededGroup: { group?: string; instanceId: string } | null;
   contentInitialized: string | null;
   global: Values[];
@@ -221,6 +223,7 @@ const initialState = {
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   activeComposerInstanceId: null as string | null,
+  composerInstanceQueue: [] as string[],
   seededGroup: null as { group?: string; instanceId: string } | null,
   contentInitialized: null as string | null,
   global: [] as Values[],
@@ -796,6 +799,7 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         ...state,
         ...initialState,
         activeComposerInstanceId: state.activeComposerInstanceId,
+        composerInstanceQueue: state.composerInstanceQueue,
         date: newDayjs(),
         ...(preserveInitialization
           ? {
@@ -819,8 +823,27 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
     set((state) => ({
       integrations: integrations,
     })),
-  setActiveComposerInstanceId: (instanceId) =>
-    set((state) => ({ activeComposerInstanceId: instanceId })),
+  claimComposerInstance: (instanceId) =>
+    set((state) => ({
+      composerInstanceQueue: state.composerInstanceQueue.includes(instanceId)
+        ? state.composerInstanceQueue
+        : [...state.composerInstanceQueue, instanceId],
+      activeComposerInstanceId:
+        state.activeComposerInstanceId ?? instanceId,
+    })),
+  releaseComposerInstance: (instanceId) =>
+    set((state) => {
+      const composerInstanceQueue = state.composerInstanceQueue.filter(
+        (id) => id !== instanceId
+      );
+      return {
+        composerInstanceQueue,
+        activeComposerInstanceId:
+          state.activeComposerInstanceId === instanceId
+            ? composerInstanceQueue.at(-1) ?? null
+            : state.activeComposerInstanceId,
+      };
+    }),
   setSeededGroup: (group, instanceId) =>
     set((state) => ({ seededGroup: { group, instanceId } })),
   setContentInitialized: (instanceId) =>

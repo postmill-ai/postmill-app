@@ -118,13 +118,21 @@ type ComposerInstanceProps = ComposerProps & { composerInstanceId: string };
 
 export const Composer: FC<ComposerProps> = (props) => {
   const [composerInstanceId] = useState(() => makeId(10));
+  const activeComposerInstanceId = useLaunchStore(
+    (state) => state.activeComposerInstanceId
+  );
   useLayoutEffect(() => {
     const state = useLaunchStore.getState();
-    state.setActiveComposerInstanceId(composerInstanceId);
-    if (state.seededGroup?.instanceId !== composerInstanceId) {
-      state.reset({ instanceId: composerInstanceId });
-    }
+    state.claimComposerInstance(composerInstanceId);
+    return () => state.releaseComposerInstance(composerInstanceId);
   }, [composerInstanceId]);
+  useLayoutEffect(() => {
+    if (activeComposerInstanceId !== composerInstanceId) return;
+    const state = useLaunchStore.getState();
+    if (state.seededGroup?.instanceId !== composerInstanceId) {
+      state.reset({ instanceId: composerInstanceId, preserveContext: true });
+    }
+  }, [activeComposerInstanceId, composerInstanceId]);
   const { setAllIntegrations, setDate, setIsCreateSet, setDummy } =
     useLaunchStore(
       useShallow((state) => ({
@@ -136,6 +144,7 @@ export const Composer: FC<ComposerProps> = (props) => {
     );
 
   useEffect(() => {
+    if (activeComposerInstanceId !== composerInstanceId) return;
     setDummy(!!props.dummy);
     setDate(props.date || newDayjs(undefined, props.timezone));
     setAllIntegrations(props.allIntegrations || []);
@@ -159,8 +168,11 @@ export const Composer: FC<ComposerProps> = (props) => {
     setDate,
     setAllIntegrations,
     setIsCreateSet,
+    activeComposerInstanceId,
+    composerInstanceId,
   ]);
 
+  if (activeComposerInstanceId !== composerInstanceId) return null;
   return <ComposerInner {...props} composerInstanceId={composerInstanceId} />;
 };
 
@@ -212,13 +224,13 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     if (
       props.integrations.some(
         ({ id }) => !integrations.some((integration) => integration.id === id)
-      ) ||
-      props.selectedChannels?.some(
-        (id) => !integrations.some((integration) => integration.id === id)
       )
     ) {
       return;
     }
+    const selectedChannels = (props.selectedChannels || []).filter((id) =>
+      integrations.some((integration) => integration.id === id)
+    );
 
     if (props?.set?.posts?.length) {
       for (const post of props?.set?.posts) {
@@ -302,8 +314,8 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
       }
     }
 
-    if (props?.selectedChannels?.length) {
-      for (const channel of props.selectedChannels) {
+    if (selectedChannels.length) {
+      for (const channel of selectedChannels) {
         const integration = integrations.find((i) => i.id === channel);
         if (integration) {
           addOrRemoveSelectedIntegration(integration, {});
@@ -337,14 +349,6 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     !seededGroup ||
     seededGroup.group !== existingData.group ||
     seededGroup.instanceId !== props.composerInstanceId
-  ) {
-    return null;
-  }
-
-  if (
-    props.selectedChannels?.some(
-      (id) => !selectedIntegrations.some((item) => item.integration.id === id)
-    )
   ) {
     return null;
   }

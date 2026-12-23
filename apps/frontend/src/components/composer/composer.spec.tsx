@@ -384,6 +384,71 @@ describe('Composer existing-data initialization', () => {
     });
   });
 
+  it('preserves caller campaign context through the mount reset', async () => {
+    useLaunchStore.getState().setCampaignId('campaign-1');
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          onlyValues={[{ content: 'Campaign draft', image: [] }]}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().campaignId).toBe('campaign-1');
+  });
+
+  it('keeps the draft when a preselected channel is deselected', async () => {
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          selectedChannels={[channel.id]}
+          onlyValues={[{ content: 'Initial draft', image: [] }]}
+        />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        { id: 'draft', key: 'draft', content: 'USER DRAFT', delay: 0, media: [] },
+      ]);
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(channel, {});
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+    expect(useLaunchStore.getState().global[0]?.content).toBe('USER DRAFT');
+    expect(mockManageModalUnmount).not.toHaveBeenCalled();
+  });
+
+  it('opens normally when a requested preselected channel is unknown', async () => {
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          selectedChannels={['deleted-channel']}
+          onlyValues={[{ content: 'Available draft', image: [] }]}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+    expect(useLaunchStore.getState().global[0]?.content).toBe(
+      '<p>Available draft</p>'
+    );
+  });
+
   it('mounts only the replacement new-post session without a stale first render', async () => {
     const firstDate = dayjs('2030-06-01T10:00:00Z');
     const view = render(
