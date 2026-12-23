@@ -41,8 +41,6 @@ class Empty {
 }
 
 const USER_INTERACTION_WINDOW_MS = 2000;
-const USER_INTERACTION_CONTROLS =
-  'input, select, textarea, button, [contenteditable="true"], [role="button"], [role="switch"], [role="checkbox"], [role="combobox"]';
 
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
@@ -291,42 +289,42 @@ export const withProvider = function <T extends object>(params: {
       structuredClone(form.getValues())
     );
     const baselineCaptured = useRef(false);
-    const userInteractionPending = useRef(false);
-    const userInteractionName = useRef<string | null>(null);
     const userInteractionVersion = useRef(0);
-    const userInteractionTimeout = useRef<ReturnType<typeof setTimeout> | null>(
-      null
+    const pendingUserInteractions = useRef(
+      new Map<
+        number,
+        {
+          name: string | null;
+          timeout: ReturnType<typeof setTimeout>;
+        }
+      >()
     );
+    const clearPendingUserInteractions = useCallback(() => {
+      for (const interaction of pendingUserInteractions.current.values()) {
+        clearTimeout(interaction.timeout);
+      }
+      pendingUserInteractions.current.clear();
+    }, []);
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
-        const control = target?.closest(USER_INTERACTION_CONTROLS) as
-          | HTMLInputElement
-          | null;
-        if (!control) return;
-        if (userInteractionTimeout.current) {
-          clearTimeout(userInteractionTimeout.current);
-        }
-        const version = ++userInteractionVersion.current;
+        if (target === event.currentTarget) return;
+        const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
-        userInteractionPending.current = true;
-        userInteractionName.current = control.name || null;
-        userInteractionTimeout.current = setTimeout(() => {
-          if (userInteractionVersion.current !== version) return;
-          userInteractionPending.current = false;
-          userInteractionName.current = null;
-          userInteractionTimeout.current = null;
+        // Slow network writes beyond this bound are treated as initialization.
+        const timeout = setTimeout(() => {
+          pendingUserInteractions.current.delete(id);
         }, USER_INTERACTION_WINDOW_MS);
+        pendingUserInteractions.current.set(id, {
+          name: target?.closest('[name]')?.getAttribute('name') || null,
+          timeout,
+        });
       },
       [form]
     );
     useEffect(
-      () => () => {
-        if (userInteractionTimeout.current) {
-          clearTimeout(userInteractionTimeout.current);
-        }
-      },
-      []
+      () => () => clearPendingUserInteractions(),
+      [clearPendingUserInteractions]
     );
 
     useEffect(() => {
@@ -341,10 +339,12 @@ export const withProvider = function <T extends object>(params: {
       capturedBaselineSettings.current = null;
       previousFormValues.current = structuredClone(form.getValues());
       baselineCaptured.current = false;
+      clearPendingUserInteractions();
     }, [
       form,
       selectedIntegration.integration.identifier,
       selectedIntegration.settings,
+      clearPendingUserInteractions,
     ]);
 
     useEffect(() => {
@@ -397,29 +397,45 @@ export const withProvider = function <T extends object>(params: {
 
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
-        const interactionName = userInteractionName.current;
-        const registeredInteraction =
-          interactionName && get(form.control._fields, interactionName);
-        const matchesInteraction =
-          !interactionName ||
-          !registeredInteraction ||
-          interactionName.split('.')[0] === name?.split('.')[0];
-        if (
-          name &&
-          matchesInteraction &&
-          userInteractionPending.current &&
-          (!baselineCaptured.current || !settingsReady)
-        ) {
-          const key = name.split('.')[0];
-          if (!earlyEditedSettings.current.has(key)) {
-            const previousValues = previousFormValues.current;
-            editedBaselineValues.current[key] = structuredClone(
-              Object.prototype.hasOwnProperty.call(previousValues, key)
-                ? previousValues[key]
-                : get(form.control._defaultValues, key)
+        if (name && (!baselineCaptured.current || !settingsReady)) {
+          const matchesInteraction = (interactionName: string | null) => {
+            const registeredInteraction =
+              interactionName && get(form.control._fields, interactionName);
+            return (
+              !interactionName ||
+              !registeredInteraction ||
+              interactionName.split('.')[0] === name.split('.')[0]
             );
+          };
+          const hasNamedInteraction = [
+            ...pendingUserInteractions.current.values(),
+          ].some(
+            (interaction) =>
+              !!interaction.name && matchesInteraction(interaction.name)
+          );
+          for (const [id, interaction] of pendingUserInteractions.current) {
+            const interactionName = interaction.name;
+            if (
+              (!interactionName && hasNamedInteraction) ||
+              !matchesInteraction(interactionName)
+            ) {
+              continue;
+            }
+            const key = name.split('.')[0];
+            if (!earlyEditedSettings.current.has(key)) {
+              const previousValues = previousFormValues.current;
+              editedBaselineValues.current[key] = structuredClone(
+                Object.prototype.hasOwnProperty.call(previousValues, key)
+                  ? previousValues[key]
+                  : get(form.control._defaultValues, key)
+              );
+            }
+            earlyEditedSettings.current.add(key);
+            if (!interactionName) {
+              clearTimeout(interaction.timeout);
+              pendingUserInteractions.current.delete(id);
+            }
           }
-          earlyEditedSettings.current.add(key);
         }
         previousFormValues.current = structuredClone(values);
         bumpSettingsRevision();
@@ -546,8 +562,7 @@ export const withProvider = function <T extends object>(params: {
         finishRecovery: () => {
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
-          userInteractionPending.current = false;
-          userInteractionName.current = null;
+          clearPendingUserInteractions();
         },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
@@ -583,6 +598,7 @@ export const withProvider = function <T extends object>(params: {
         preview,
         settingsReady,
         readBaselineSettings,
+        clearPendingUserInteractions,
       ]
     );
 

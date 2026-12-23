@@ -227,25 +227,48 @@ const ProgrammaticProvider = withProvider({
 });
 
 const DeferredSettings = () => {
-  const { setValue } = useFormContext();
+  const { register, setValue } = useFormContext();
   const [writeFromEffect, setWriteFromEffect] = React.useState(false);
+  const writeStory = () =>
+    setValue('post_type', 'story', { shouldDirty: true });
   React.useEffect(() => {
     if (!writeFromEffect) return;
     setValue('post_type', 'story', { shouldDirty: true });
   }, [setValue, writeFromEffect]);
+  const labelInteraction = {
+    onClick: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      writeStory();
+    },
+  };
   return (
     <>
       <button
         data-testid="awaited-write"
         onClick={async () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
-          setValue('post_type', 'story', { shouldDirty: true });
+          writeStory();
         }}
       />
       <button
         data-testid="effect-write"
         onClick={() => setWriteFromEffect(true)}
       />
+      <div
+        {...labelInteraction}
+        data-testid="label-write"
+      />
+      <div
+        role="option"
+        aria-selected={false}
+        tabIndex={0}
+        data-testid="option-write"
+        onClick={writeStory}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') writeStory();
+        }}
+      />
+      <input aria-label="Deferred title" {...register('title')} />
     </>
   );
 };
@@ -591,6 +614,47 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a deferred write from a label-style div control', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('label-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a write from a listbox option control', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('option-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('keeps a nameless deferred interaction open alongside a later named edit', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('awaited-write'));
+    fireEvent.change(await screen.findByLabelText('Deferred title'), {
+      target: { value: 'Edited title' },
+    });
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('');
   });
 
   it('expires a click that writes nothing before a later programmatic update', async () => {
