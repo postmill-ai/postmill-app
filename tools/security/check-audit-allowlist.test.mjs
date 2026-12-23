@@ -146,7 +146,43 @@ describe('findUnreviewedAuditEntries', () => {
     assert.deepEqual(
       await findUnreviewedAuditEntries(
         audit(),
-        allowlist,
+        AUDIT_ALLOWLIST,
+        async () => whyForRoute(route, '3.2.2'),
+      ),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [route],
+        },
+      ],
+    );
+  });
+
+  it('uses the longest matching prefix for nested reviewed families', async () => {
+    const route =
+      'postmill-backend>@copilotkit/runtime>@langchain/community>cheerio>domutils';
+    const nestedAllowlist = [
+      {
+        url,
+        routeSuffixes: {
+          'postmill-backend>@copilotkit/runtime': [
+            '@langchain/community',
+            'cheerio',
+            'domutils',
+          ],
+          'postmill-backend>@copilotkit/runtime>@langchain/community': [
+            'domutils',
+          ],
+        },
+      },
+    ];
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        audit(),
+        nestedAllowlist,
         async () => whyForRoute(route, '3.2.2'),
       ),
       [
@@ -315,6 +351,43 @@ describe('findUnreviewedAuditEntries', () => {
       ],
     );
   });
+
+  for (const route of [
+    '@postmill-ai/nestjs-libraries>puppeteer>@copilotkit/runtime>zod',
+    '@postmill-ai/nestjs-libraries>@atproto/api>@mastra/core>@ai-sdk/openai>zod',
+    'postmill-frontend>@copilotkit/react-core>puppeteer>chromium-bidi>zod',
+    'postmill-frontend>@copilotkit/react-core>@farcaster/miniapp-sdk>zod',
+  ]) {
+    it(`rejects a zod suffix borrowed across entry families: ${route}`, async () => {
+      const zodUrl = 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5';
+      const input = {
+        advisories: {
+          '1': {
+            module_name: 'zod',
+            severity: 'high',
+            url: zodUrl,
+            findings: [{ version: '3.25.76', paths: [route] }],
+          },
+        },
+      };
+
+      assert.deepEqual(
+        await findUnreviewedAuditEntries(
+          input,
+          AUDIT_ALLOWLIST,
+          async () => whyForRoute(route, '3.25.76'),
+        ),
+        [
+          {
+            module: 'zod',
+            severity: 'high',
+            url: zodUrl,
+            paths: [route],
+          },
+        ],
+      );
+    });
+  }
 
   for (const route of [
     'postmill-command>@react-email/render>html-to-text>htmlparser2>domutils',

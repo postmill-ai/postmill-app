@@ -22,8 +22,7 @@ const withSuffixPackages = (prefixes, suffixPackages) =>
   Object.fromEntries(prefixes.map((prefix) => [prefix, suffixPackages]));
 const COPILOTKIT_TEAMS_ROUTE =
   '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
-const ZOD_SUFFIX_PACKAGES = [
-  '@a2ui/web_core',
+const MASTRA_ZOD_SUFFIX_PACKAGES = [
   '@ag-ui/a2ui-middleware',
   '@ag-ui/client',
   '@ag-ui/core',
@@ -41,10 +40,6 @@ const ZOD_SUFFIX_PACKAGES = [
   '@ai-sdk/openai-compatible',
   '@ai-sdk/provider-utils',
   '@ai-sdk/ui-utils',
-  '@atproto/common-web',
-  '@atproto/lexicon',
-  '@atproto/xrpc',
-  '@copilotkit/a2ui-renderer',
   '@copilotkit/channels-core',
   '@copilotkit/channels-intelligence',
   '@copilotkit/channels-slack',
@@ -52,12 +47,7 @@ const ZOD_SUFFIX_PACKAGES = [
   '@copilotkit/channels-ui',
   '@copilotkit/core',
   '@copilotkit/runtime',
-  '@copilotkit/runtime-client-gql',
   '@copilotkit/shared',
-  '@copilotkit/web-inspector',
-  '@farcaster/miniapp-core',
-  '@farcaster/miniapp-sdk',
-  '@farcaster/quick-auth',
   '@langchain/community',
   '@mastra/client-js',
   '@mastra/core',
@@ -66,14 +56,81 @@ const ZOD_SUFFIX_PACKAGES = [
   '@microsoft/agents-hosting',
   '@microsoft/agents-telemetry',
   '@modelcontextprotocol/sdk',
-  'abitype',
   'ai',
   'chromium-bidi',
-  'ox',
   'puppeteer',
   'puppeteer-core',
   'zod',
   'zod-from-json-schema',
+  'zod-to-json-schema',
+];
+const ATPROTO_ZOD_SUFFIX_PACKAGES = [
+  '@atproto/common-web',
+  '@atproto/lexicon',
+  '@atproto/xrpc',
+  'zod',
+];
+const PUPPETEER_ZOD_SUFFIX_PACKAGES = [
+  'chromium-bidi',
+  'puppeteer-core',
+  'zod',
+];
+const BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES = [
+  '@ag-ui/a2ui-middleware',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/langgraph',
+  '@ag-ui/mcp-apps-middleware',
+  '@ag-ui/mcp-middleware',
+  '@ag-ui/proto',
+  '@ai-sdk/anthropic',
+  '@ai-sdk/gateway',
+  '@ai-sdk/google',
+  '@ai-sdk/google-vertex',
+  '@ai-sdk/mcp',
+  '@ai-sdk/openai',
+  '@ai-sdk/openai-compatible',
+  '@ai-sdk/provider-utils',
+  '@copilotkit/channels-core',
+  '@copilotkit/channels-intelligence',
+  '@copilotkit/channels-slack',
+  '@copilotkit/channels-teams',
+  '@copilotkit/channels-ui',
+  '@copilotkit/core',
+  '@copilotkit/shared',
+  '@langchain/community',
+  '@microsoft/agents-activity',
+  '@microsoft/agents-hosting',
+  '@microsoft/agents-telemetry',
+  '@modelcontextprotocol/sdk',
+  'ai',
+  'chromium-bidi',
+  'puppeteer',
+  'puppeteer-core',
+  'zod',
+  'zod-to-json-schema',
+];
+const FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES = [
+  '@a2ui/web_core',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/proto',
+  '@copilotkit/a2ui-renderer',
+  '@copilotkit/core',
+  '@copilotkit/runtime-client-gql',
+  '@copilotkit/shared',
+  '@copilotkit/web-inspector',
+  'zod',
+  'zod-to-json-schema',
+];
+const COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES = [
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@ag-ui/encoder',
+  '@ag-ui/proto',
+  'zod',
   'zod-to-json-schema',
 ];
 const NEYNAR_ZOD_SUFFIX_PACKAGES = [
@@ -142,21 +199,38 @@ export const AUDIT_ALLOWLIST = [
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
     routeSuffixes: {
       ...withSuffixPackages(
+        throughNestjsLibraries('@ag-ui/mastra'),
+        MASTRA_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
+        throughNestjsLibraries('@atproto/api'),
+        ATPROTO_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
         [
-          ...throughNestjsLibraries('@ag-ui/mastra'),
-          ...throughNestjsLibraries('@atproto/api'),
           ...throughNestjsLibraries('@langchain/community>puppeteer'),
           ...throughNestjsLibraries('puppeteer'),
-          'postmill-backend>@copilotkit/runtime',
+        ],
+        PUPPETEER_ZOD_SUFFIX_PACKAGES,
+      ),
+      'postmill-backend>@copilotkit/runtime':
+        BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES,
+      ...withSuffixPackages(
+        [
           'postmill-frontend>@copilotkit/react-core',
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
+        ],
+        FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES,
+      ),
+      ...withSuffixPackages(
+        [
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
-          'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
           'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
           'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
         ],
-        ZOD_SUFFIX_PACKAGES,
+        COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES,
       ),
       'postmill-frontend>@neynar/react': NEYNAR_ZOD_SUFFIX_PACKAGES,
     },
@@ -280,9 +354,12 @@ const failure = (advisory, paths) => ({
 });
 
 const isReviewedRoute = (route, reviewed) => {
-  const prefix = [...reviewed.keys()].find(
-    (candidate) => route === candidate || route.startsWith(`${candidate}>`),
-  );
+  // A nested prefix has its own more specific reviewed suffix family.
+  const prefix = [...reviewed.keys()]
+    .filter(
+      (candidate) => route === candidate || route.startsWith(`${candidate}>`),
+    )
+    .sort((left, right) => right.length - left.length)[0];
   if (!prefix || route === prefix) return false;
   const suffixPackages = reviewed.get(prefix);
   return route
