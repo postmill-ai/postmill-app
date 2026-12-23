@@ -675,6 +675,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         date: dateUserPicked ? null : mountDirtyState.current.date,
       };
       const initializedState = latestDirtyState.current;
+      const initializedAttachmentKeys = Object.keys(
+        initializedState.designAttachments || {}
+      );
       const baselineState = {
         ...initialState,
         channels: initialState.channels.map((channel) => {
@@ -691,7 +694,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           };
         }),
         designAttachments: initializedState.designAttachments,
-        designManualSelections: initializedState.designManualSelections,
+        designManualSelections: Object.fromEntries(
+          Object.entries(initialState.designManualSelections || {}).filter(([key]) =>
+            initializedAttachmentKeys.some((attachmentKey) =>
+              key.startsWith(`${attachmentKey}:`)
+            )
+          )
+        ),
       };
       dirtyBaselineState.current = baselineState;
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);

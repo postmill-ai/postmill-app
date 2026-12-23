@@ -491,14 +491,16 @@ export const withProvider = function <T extends object>(params: {
           const settings = structuredClone(
             sanitizeProviderSettings(
               selectedIntegration.integration.identifier,
-              Object.fromEntries([
-                ...Object.entries(baseline).filter(
-                  ([key]) => !key.startsWith('plug--')
+              {
+                ...baseline,
+                ...Object.fromEntries(
+                  Object.entries(current).filter(
+                    ([key]) =>
+                      key.startsWith('plug--') &&
+                      !Object.prototype.hasOwnProperty.call(baseline, key)
+                  )
                 ),
-                ...Object.entries(current).filter(([key]) =>
-                  key.startsWith('plug--')
-                ),
-              ])
+              }
             )
           );
           capturedBaselineSettings.current = structuredClone(settings);

@@ -985,6 +985,139 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(false);
   });
 
+  it('keeps a plug edit dirty when plug data revalidates', async () => {
+    h.internalPlugs = [{ identifier: 'revalidate-plug' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const delay = document.querySelector<HTMLSelectElement>(
+      'select[name="plug--revalidate-plug--delay"]'
+    )!;
+    fireEvent.change(delay, { target: { value: '3600000' } });
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
+    );
+
+    h.internalPlugs = [{ identifier: 'revalidate-plug', label: 'Changed payload' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(delay.value).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('keeps a design-format pick made before initial capture dirty', async () => {
+    h.internalPlugs = null;
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Loaded caption</p>',
+          delay: 0,
+          media: [{ id: 'file-1' }],
+        },
+      ]);
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
+        design: { id: 'design-1' },
+        sourceFileId: 'file-1',
+        sourceOutputId: null,
+        formats: [],
+      } as any);
+      useLaunchStore.getState().setDesignFormatReadiness('post-1', true);
+    });
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+    ).toBe(false);
+
+    act(() => {
+      useLaunchStore
+        .getState()
+        .setDesignManualSelection('post-1:file-1', channel.id, 'output-1');
+    });
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('prunes a mount selection when its attachment is removed before initial capture', async () => {
+    h.internalPlugs = null;
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Loaded caption</p>',
+          delay: 0,
+          media: [{ id: 'file-1' }],
+        },
+      ]);
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
+        design: { id: 'design-1' },
+        sourceFileId: 'file-1',
+        sourceOutputId: null,
+        formats: [],
+      } as any);
+      useLaunchStore
+        .getState()
+        .setDesignManualSelection('post-1:file-1', channel.id, 'output-1');
+      useLaunchStore.getState().setDesignFormatReadiness('post-1', true);
+    });
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+    ).toBe(false);
+
+    act(() => {
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', null);
+    });
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
   it('folds retried plug defaults after an unrelated edit is reverted', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('request failed');
