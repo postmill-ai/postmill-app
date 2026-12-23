@@ -333,10 +333,15 @@ export const withProvider = function <T extends object>(params: {
                   )
               )
           : [];
-      const removedKeys = Object.keys(form.getValues()).filter((key) =>
-        removedIdentifiers.some((identifier: string) =>
-          key.startsWith(`plug--${identifier}--`)
-        )
+      const removedKeys = Object.keys(form.getValues()).filter(
+        (key) =>
+          removedIdentifiers.some((identifier: string) =>
+            key.startsWith(`plug--${identifier}--`)
+          ) &&
+          !Object.prototype.hasOwnProperty.call(
+            selectedIntegration.settings,
+            key
+          )
       );
       const recoveryDataChanged =
         previousRecoveryData.current !== data && !!nextPlugs?.length;
@@ -364,6 +369,7 @@ export const withProvider = function <T extends object>(params: {
       data,
       form,
       selectedIntegration.integration.identifier,
+      selectedIntegration.settings,
       settingsReady,
       bumpSettingsRevision,
     ]);
