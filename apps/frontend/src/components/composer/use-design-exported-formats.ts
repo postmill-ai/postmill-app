@@ -8,17 +8,9 @@ export const useDesignExportedFormats = (fileIds: string[]) => {
   const path = ids.length
     ? `/media/designs/exported-formats?ids=${encodeURIComponent(ids.join(','))}`
     : null;
-  return useSWR<DesignExportedFormatsBatchResponse>(
-    path,
-    async (url) => {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('Could not load design formats');
-      return response.json();
-    },
-    {
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-      shouldRetryOnError: false,
-    },
-  );
+  return useSWR<DesignExportedFormatsBatchResponse>(path, async (url: string) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Could not load design formats');
+    return response.json();
+  });
 };

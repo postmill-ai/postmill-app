@@ -5,6 +5,7 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -583,9 +584,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const latestDirtyState = useRef(currentDirtyState);
   latestDirtyState.current = currentDirtyState;
   const mountDirtyState = useRef(currentDirtyState);
+  const dirtyBaselineState = useRef(currentDirtyState);
   const initialDirtySnapshot = useRef<string | null>(null);
   const dirtyBaselineCaptured = useRef(false);
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
+  const [dirtyBaselineRevision, setDirtyBaselineRevision] = useState(0);
+  const previousDirtySnapshot = useRef(currentDirtySnapshot);
+  const previousProviderFormsReady = useRef(providerFormsReady);
+  const providerRecoveryStartedClean = useRef(false);
+  const previousDesignAttachments = useRef(designAttachments);
+  const createDirtyBaselineSnapshot = useCallback(
+    (state: ComposerDirtyState) =>
+      existingData.group && !props.onlyValues
+        ? createComposerDirtySnapshot(state)
+        : createEmptyComposerDirtySnapshot(state),
+    [existingData.group, props.onlyValues]
+  );
 
   useEffect(() => {
     if (dirtyBaselineCaptured.current) return;
@@ -604,24 +618,72 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
         designAttachments: initializedState.designAttachments,
       };
-      initialDirtySnapshot.current =
-        existingData.group && !props.onlyValues
-          ? createComposerDirtySnapshot(baselineState)
-          : createEmptyComposerDirtySnapshot(baselineState);
+      dirtyBaselineState.current = baselineState;
+      initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
       dirtyBaselineCaptured.current = true;
       setDirtyBaselineReady(true);
+      setDirtyBaselineRevision((revision) => revision + 1);
     }, 0);
     return () => window.clearTimeout(timer);
+  }, [providerFormsReady, designFormatsReady, createDirtyBaselineSnapshot]);
+
+  useLayoutEffect(() => {
+    const providerDataStarted =
+      previousProviderFormsReady.current && !providerFormsReady;
+    const providerDataRecovered =
+      !previousProviderFormsReady.current && providerFormsReady;
+    const designDataRecovered =
+      previousDesignAttachments.current !== designAttachments;
+    if (providerDataStarted) {
+      providerRecoveryStartedClean.current =
+        dirtyBaselineCaptured.current &&
+        !isComposerDirty(
+          initialDirtySnapshot.current,
+          previousDirtySnapshot.current
+        );
+    }
+    const recoveryStartedClean = providerDataRecovered
+      ? providerRecoveryStartedClean.current
+      : !isComposerDirty(
+          initialDirtySnapshot.current,
+          previousDirtySnapshot.current
+        );
+    if (
+      dirtyBaselineCaptured.current &&
+      (providerDataRecovered || designDataRecovered) &&
+      recoveryStartedClean
+    ) {
+      const baseline = dirtyBaselineState.current;
+      const baselineState = {
+        ...baseline,
+        channels: providerDataRecovered
+          ? latestDirtyState.current.channels
+          : baseline.channels,
+        designAttachments: designDataRecovered
+          ? latestDirtyState.current.designAttachments
+          : baseline.designAttachments,
+      };
+      dirtyBaselineState.current = baselineState;
+      initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
+      setDirtyBaselineRevision((revision) => revision + 1);
+    }
+    previousDirtySnapshot.current = currentDirtySnapshot;
+    previousProviderFormsReady.current = providerFormsReady;
+    previousDesignAttachments.current = designAttachments;
   }, [
     providerFormsReady,
-    designFormatsReady,
-    existingData.group,
-    props.onlyValues,
+    designAttachments,
+    currentDirtySnapshot,
+    createDirtyBaselineSnapshot,
   ]);
 
-  const hasUnsavedChanges =
-    dirtyBaselineReady &&
-    isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot);
+  const hasUnsavedChanges = useMemo(() => {
+    void dirtyBaselineRevision;
+    return (
+      dirtyBaselineReady &&
+      isComposerDirty(initialDirtySnapshot.current, currentDirtySnapshot)
+    );
+  }, [dirtyBaselineReady, dirtyBaselineRevision, currentDirtySnapshot]);
 
   // Warn before navigating away (refresh / tab close / back button / new URL) with unsaved changes.
   useEffect(() => {

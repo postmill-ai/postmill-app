@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDesignExportedFormats } from './use-design-exported-formats';
 
 const { fetchMock, swrMock } = vi.hoisted(() => ({
@@ -14,6 +14,11 @@ vi.mock('swr', () => ({
 }));
 
 describe('useDesignExportedFormats', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    swrMock.mockReset();
+  });
+
   it('loads a deduplicated media set with one batch request', async () => {
     const response = { results: {} };
     fetchMock.mockResolvedValue({ ok: true, json: async () => response });
@@ -36,15 +41,25 @@ describe('useDesignExportedFormats', () => {
     expect(swrMock.mock.calls.at(-1)?.[0]).toBeNull();
   });
 
-  it('does not retry or revalidate a failed catalog request into a late composer edit', () => {
+  it('uses the app retry and revalidation policy for failed catalog requests', () => {
     swrMock.mockReturnValue({ error: new Error('request failed') });
 
     useDesignExportedFormats(['file-ig']);
 
-    expect(swrMock.mock.calls.at(-1)?.[2]).toMatchObject({
-      shouldRetryOnError: false,
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-    });
+    expect(swrMock.mock.calls.at(-1)?.[2]).toBeUndefined();
+  });
+
+  it('returns catalog data when a retry succeeds after a failed response', async () => {
+    const response = { results: { 'file-ig': null } };
+    fetchMock
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, json: async () => response });
+    swrMock.mockReturnValue({ data: response });
+
+    useDesignExportedFormats(['file-ig']);
+
+    const [key, fetcher] = swrMock.mock.calls[0];
+    await expect(fetcher(key)).rejects.toThrow('Could not load design formats');
+    await expect(fetcher(key)).resolves.toBe(response);
   });
 });

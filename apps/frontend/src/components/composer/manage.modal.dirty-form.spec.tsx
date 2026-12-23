@@ -394,11 +394,10 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('keeps a failed internal-plugs request clean without retry, focus, or reconnect revalidation', async () => {
+  it('restores retry and folds fail-then-succeed internal plugs into an untouched baseline', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('request failed');
-    const addSpy = vi.spyOn(window, 'addEventListener');
-    render(composer());
+    const view = render(composer());
 
     await waitFor(() =>
       expect(
@@ -408,14 +407,124 @@ describe('ManageModal provider-form dirty baseline', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    expect(h.swrOptions).toBeUndefined();
 
-    expect(h.swrOptions).toMatchObject({
-      shouldRetryOnError: false,
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-plug' }];
+    view.rerender(composer());
+
+    await waitFor(() => {
+      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+      expect(provider.getValues().settings['plug--retry-plug--delay']).toBe('0');
+      expect(provider.isSettingsReady()).toBe(true);
     });
-    expect(
-      addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
-    ).toBe(false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('keeps edits dirty when internal plugs succeed after an initial failure', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = render(composer());
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Edited before retry</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('folds late design-catalog data into an untouched baseline', async () => {
+    render(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
+        design: { id: 'design-1' },
+      } as any);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('keeps edits dirty when design-catalog data arrives late', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    render(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Edited before catalog retry</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+
+    act(() => {
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
+        design: { id: 'design-1' },
+      } as any);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
   });
 });

@@ -217,20 +217,15 @@ export const withProvider = function <T extends object>(params: {
     ]);
 
     const getInternalPlugs = useCallback(async () => {
-      return (
-        await fetch(
-          `/integrations/${selectedIntegration.integration.identifier}/internal-plugs`
-        )
-      ).json();
+      const response = await fetch(
+        `/integrations/${selectedIntegration.integration.identifier}/internal-plugs`
+      );
+      if (!response.ok) throw new Error('Could not load internal plugs');
+      return response.json();
     }, [fetch, selectedIntegration.integration.identifier]);
     const { data, error } = useSWR(
       `internal-${selectedIntegration.integration.identifier}`,
-      getInternalPlugs,
-      {
-        shouldRetryOnError: false,
-        revalidateOnFocus: false,
-        revalidateOnReconnect: false,
-      }
+      getInternalPlugs
     );
     const [internalPlugsReady, setInternalPlugsReady] = useState(false);
 
@@ -261,12 +256,16 @@ export const withProvider = function <T extends object>(params: {
 
     const hasInternalPlugs = !!data?.internalPlugs?.length;
     useEffect(() => {
-      if ((data || error) && !hasInternalPlugs) setInternalPlugsReady(true);
+      if (hasInternalPlugs) {
+        setInternalPlugsReady(false);
+      } else if (data || error) {
+        setInternalPlugsReady(true);
+      }
     }, [data, error, hasInternalPlugs]);
     const settingsReady = !!settingsTarget && internalPlugsReady;
 
     useEffect(() => {
-      if (settingsReady) bumpSettingsRevision();
+      bumpSettingsRevision();
     }, [settingsReady, bumpSettingsRevision]);
 
     useEffect(() => {

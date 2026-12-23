@@ -42,7 +42,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: (key: string) => mocks.swr(key),
+  default: (key: string, fetcher: unknown, options: unknown) =>
+    mocks.swr(key, fetcher, options),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -283,6 +284,21 @@ describe('withProvider selection lifecycle', () => {
     act(() => selectChannel());
     expect(container.firstChild).not.toBeNull();
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects failed internal-plugs responses and retains the app retry policy', async () => {
+    render(<TestProvider id={channel.id} />);
+    const [, fetcher, options] = mocks.swr.mock.calls.find(
+      ([key]) => key === `internal-${channel.identifier}`
+    )!;
+    const response = { internalPlugs: [] };
+    mocks.fetch
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, json: async () => response });
+
+    expect(options).toBeUndefined();
+    await expect(fetcher()).rejects.toThrow('Could not load internal plugs');
+    await expect(fetcher()).resolves.toBe(response);
   });
 
   it('focuses the requested provider settings field', () => {
