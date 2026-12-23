@@ -17,14 +17,10 @@ import {
   aiInpaint,
   aiRemoveBackground,
   aiUpscale,
-  applyAiRemoveBackground,
 } from '../ai-image-actions';
 import { OutpaintDialog, type OutpaintRequest } from '../outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from '../outpaint';
-import { BackgroundRemovalDialog } from '../background-removal-dialog';
-import { BrandKitModalProvider } from '../brand-kit-context';
-import { saveStickerToBrand } from '../sticker-export';
-import { discardBackgroundRemovalAsset } from '../background-removal-asset';
+import { openBackgroundRemovalReview } from '../background-removal-review';
 import { prepareStaticMagicGrab, applyStaticMagicGrab } from '../magic-grab';
 import { openMagicGrabReview } from '../magic-grab-modal';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -90,77 +86,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         outdated();
         return;
       }
-      let preserveAsset = false;
-      let applying = false;
-      let dismissed = false;
-      let discardPromise: Promise<void> | undefined;
-      const discard = () => {
-        if (preserveAsset || applying) return Promise.resolve();
-        if (!discardPromise) {
-          discardPromise = discardBackgroundRemovalAsset(fetch, candidate.asset.fileId)
-            .catch((err) => {
-              discardPromise = undefined;
-              throw err;
-            });
-        }
-        return discardPromise;
-      };
-      const dismiss = () => {
-        dismissed = true;
-        void discard().catch(() => undefined);
-      };
-      modals.openModal({
-        title: t('designer_review_background_removal', 'Review background removal'),
-        size: 720,
-        onClose: dismiss,
-        onDismiss: dismiss,
-        children: (close: () => void) => (
-          <BrandKitModalProvider store={store}>
-            <BackgroundRemovalDialog
-              originalUrl={candidate.before.src!}
-              asset={candidate.asset}
-              onCancel={async () => {
-                await discard();
-                close();
-              }}
-              onApply={async (fit, sticker) => {
-                applying = true;
-                try {
-                  const state = store.getState();
-                  const output = state.doc.outputs[state.currentOutput];
-                  const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker, preserveAsset });
-                  if (applied) {
-                    preserveAsset = true;
-                    close();
-                  } else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-                } finally {
-                  applying = false;
-                  if (dismissed && !preserveAsset) {
-                    void discard().catch(() => undefined);
-                  }
-                }
-              }}
-              onSaveSticker={async (settings, brand) => {
-                applying = true;
-                try {
-                  await saveStickerToBrand({
-                    fetch,
-                    doc: store.getState().doc,
-                    asset: candidate.asset,
-                    settings,
-                    brand,
-                  });
-                } finally {
-                  applying = false;
-                  if (dismissed && !preserveAsset) {
-                    void discard().catch(() => undefined);
-                  }
-                }
-              }}
-            />
-          </BrandKitModalProvider>
-        ),
-      });
+      openBackgroundRemovalReview({ fetch, store, modals, t, candidate });
     } catch (err) {
       toaster.show((err as Error)?.message || t('designer_bg_removal_failed', 'Background removal failed'), 'warning');
     } finally {
