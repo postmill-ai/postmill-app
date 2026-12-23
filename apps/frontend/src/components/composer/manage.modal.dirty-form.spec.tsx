@@ -1421,13 +1421,15 @@ describe('ManageModal provider-form dirty baseline', () => {
         useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
       ).toBe(true)
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
     const delay = document.querySelector(
       'select[name="plug--edit-remove--delay"]'
     )!;
     fireEvent.change(delay, { target: { value: '3600000' } });
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
+    );
 
     h.internalPlugs = [{ identifier: 'remaining' }];
     view.rerender(composer());
@@ -1446,8 +1448,11 @@ describe('ManageModal provider-form dirty baseline', () => {
           .settings['plug--edit-remove--delay']
       ).toBeUndefined()
     );
-    const event = new Event('beforeunload', { cancelable: true });
-    await expectSettled(() => expect(window.dispatchEvent(event)).toBe(true));
+    await expectSettled(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
+    );
   });
 
   it('preserves an edit to a remaining plug when another plug is removed', async () => {
