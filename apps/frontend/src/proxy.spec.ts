@@ -54,7 +54,7 @@ describe('proxy federation discovery', () => {
 
     expect(response.status).toBe(307);
     expect(location.origin).toBe('https://app.example.com');
-    expect(location.pathname).toBe('/auth');
+    expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.get('returnUrl')).toBe(pathname);
     expect(response.headers.get('x-middleware-rewrite')).toBeNull();
   });
@@ -67,7 +67,7 @@ describe('proxy federation discovery', () => {
     );
     const location = new URL(response.headers.get('location')!);
 
-    expect(location.pathname).toBe('/auth');
+    expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.get('from')).toBe('calendar');
     expect(location.searchParams.get('returnUrl')).toBe(
       '/posts/post/post-123?from=calendar'
@@ -80,7 +80,7 @@ describe('proxy federation discovery', () => {
     );
     const location = new URL(response.headers.get('location')!);
 
-    expect(location.pathname).toBe('/auth');
+    expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.has('returnUrl')).toBe(false);
   });
 
@@ -335,7 +335,7 @@ describe('proxy template-store callback', () => {
     );
     const location = new URL(response.headers.get('location')!);
 
-    expect(location.pathname).toBe('/auth');
+    expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.get('provider')).toBeNull();
     expect(location.searchParams.get('returnUrl')).toBe('/settings');
   });
@@ -346,7 +346,7 @@ describe('proxy template-store callback', () => {
     );
     const location = new URL(response.headers.get('location')!);
 
-    expect(location.pathname).toBe('/auth');
+    expect(location.pathname).toBe('/auth/login');
     expect(location.searchParams.get('provider')).toBeNull();
     expect(location.searchParams.get('returnUrl')).toBe('/settings/subscription');
   });

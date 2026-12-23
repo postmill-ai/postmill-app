@@ -198,7 +198,7 @@ export async function proxy(request: NextRequest) {
             : 'GITHUB';
     }
     // Any other signed-out page is a deep link the visitor asked for: park its
-    // full pathname and query so the auth page can resume it after sign-in.
+    // full pathname and query so the login page can resume it after sign-in.
     // Callbacks are excluded — their one-shot `code` was not exchanged yet and
     // replaying the URL afterwards would fail, while the real destination (if
     // any) is already parked from the page that started the sign-in. Invite
@@ -222,8 +222,11 @@ export async function proxy(request: NextRequest) {
       params.set('provider', provider);
     }
     const query = params.toString();
+    const authPath = isOAuthCallback || nextUrl.searchParams.has('org')
+      ? '/auth'
+      : '/auth/login';
     return NextResponse.redirect(
-      new URL(`/auth${query ? `?${query}` : ''}`, nextUrl.href)
+      new URL(`${authPath}${query ? `?${query}` : ''}`, nextUrl.href)
     );
   }
 
