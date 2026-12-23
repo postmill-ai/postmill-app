@@ -208,8 +208,17 @@ export class TemplateStoreRepository {
   expiredSubmissions(now = new Date()) {
     return this._submission.model.templateStoreSubmission.findMany({
       where: {
-        status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
-        expiresAt: { not: null, lte: now },
+        OR: [
+          {
+            status: { in: ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'] },
+            expiresAt: { not: null, lte: now },
+          },
+          {
+            status: 'needs_reconciliation',
+            errorCode: 'store_validation_unknown',
+            expiresAt: { not: null, lte: now },
+          },
+        ],
       },
       take: 50,
     });

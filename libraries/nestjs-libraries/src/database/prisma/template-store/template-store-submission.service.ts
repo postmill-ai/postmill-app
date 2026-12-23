@@ -702,15 +702,19 @@ export class TemplateStoreSubmissionService {
       await this.cleanup(cleanup.organizationId, cleanup.id, cleanup.status);
     }
     for (const expired of await this._repository.expiredSubmissions()) {
+      const parked = expired.status === 'needs_reconciliation' && expired.errorCode === 'store_validation_unknown';
+      const status = parked ? 'failed' : 'needs_reconciliation';
       const transitioned = await this._repository.transitionSubmission(
         expired.organizationId,
         expired.id,
-        ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
-        { status: 'needs_reconciliation', errorCode: 'submission_expired', errorMessage: 'The submission expired before a safe outcome was established', nextAttemptAt: null }
+        parked
+          ? ['needs_reconciliation']
+          : ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
+        { status, errorCode: 'submission_expired', errorMessage: 'The submission expired before a safe outcome was established', nextAttemptAt: null }
       );
       if (transitioned.count) {
-        await this.notifyFailed(expired, 'submission_expired', undefined, 'needs_reconciliation');
-        await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
+        await this.notifyFailed(expired, 'submission_expired', undefined, status);
+        await this.cleanup(expired.organizationId, expired.id, status);
       }
     }
     await this.failStalledSubmissions();
@@ -1031,6 +1035,7 @@ export class TemplateStoreSubmissionService {
       errorCode: 'store_validation_unknown',
       errorMessage: message.slice(0, 1000),
       nextAttemptAt: null,
+      expiresAt: new Date(Date.now() + (submission.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
     });
     if (parked.count) {
       await this.notifyFailed(
@@ -1156,6 +1161,10 @@ export class TemplateStoreSubmissionService {
       }
       if (TERMINAL_STORE_REFUSAL_CODES.has(refusal.code)) {
         await this.fail(submission, refusal.code, refusal.message);
+        return;
+      }
+      if (refusal.code === 'unsupported_field') {
+        await this.reconcileUpload(current, refusal.message);
         return;
       }
       if (response.status === 400 && !unsupportedStoreFields(refusal.message)) {

@@ -799,6 +799,21 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
   });
 
+  it('keeps the documented unsupported_field envelope recoverable', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'unsupported_field',
+      error_description: 'mediaOrigin: property mediaOrigin should not exist',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.submission.errorCode).toBe('store_validation_unknown');
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.local.removeFile).not.toHaveBeenCalled();
+  });
+
   it('resumes a parked unsupported-field submission with the same frozen files', async () => {
     inngestState.enabled = true;
     const f = fixture({
@@ -826,6 +841,22 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
 
     expect(f.submission.status).toBe('cancelled');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+  });
+
+  it('expires a parked unsupported-field submission and releases its files', async () => {
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    f.repository.expiredSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('submission_expired');
     expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
   });
 
