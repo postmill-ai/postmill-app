@@ -9,6 +9,7 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { ManageModal } from '@postmill-ai/frontend/components/composer/manage.modal';
 import { ComposerProps } from '@postmill-ai/frontend/components/composer/composer.types';
 import {
+  getSettingsSourceIntegrationId,
   parsePostSettings,
   resolveTemplateContent,
   type TemplateValue,
@@ -293,6 +294,10 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
       !(props.integrations || []).some(
         (integration) => integration.id === existingData.integration
       );
+    const settingsSourceIntegrationId = getSettingsSourceIntegrationId({
+      integration: existingData.integration,
+      posts: existingData.posts,
+    });
     const loadedChannels = isDisconnectedRecovery
       ? []
       : groupPostsByChannel(existingData.posts || []).filter(
@@ -311,7 +316,12 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
         addOrRemoveSelectedIntegration(
           integration,
           preservedSettings.get(integrationId) ??
-            parsePostSettings(root.settings, existingData.settings)
+            parsePostSettings(
+              root.settings,
+              integrationId === settingsSourceIntegrationId
+                ? existingData.settings
+                : {}
+            )
         );
         if (
           !useLaunchStore

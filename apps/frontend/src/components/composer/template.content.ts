@@ -44,6 +44,14 @@ export const parsePostSettings = (value: unknown, fallback: any) => {
   return fallback;
 };
 
+export const getSettingsSourceIntegrationId = (existingData: {
+  integration?: string;
+  posts?: any[];
+}) =>
+  existingData.posts?.[0]?.integration?.id ||
+  existingData.posts?.[0]?.integrationId ||
+  existingData.integration;
+
 export const buildTemplateFallback = (
   existingData: {
     group?: string;
@@ -63,6 +71,8 @@ export const buildTemplateFallback = (
   const rootPosts = (existingData.posts || []).filter(
     (post) => !post.parentPostId,
   );
+  const settingsSourceIntegrationId =
+    getSettingsSourceIntegrationId(existingData);
   const hasUnavailableChannel = rootPosts.some((post) => {
     const integrationId = post.integration?.id || post.integrationId;
     return (
@@ -82,7 +92,12 @@ export const buildTemplateFallback = (
       {
         ...post,
         integration: { id: integrationId },
-        settings: parsePostSettings(post.settings, existingData.settings),
+        settings: parsePostSettings(
+          post.settings,
+          integrationId === settingsSourceIntegrationId
+            ? existingData.settings
+            : {},
+        ),
       },
     ];
   });
