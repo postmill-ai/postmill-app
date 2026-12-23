@@ -188,7 +188,7 @@ jobs:
 
       - name: Install E2E dependencies
         working-directory: e2e
-        run: pnpm install --ignore-workspace --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages
@@ -258,7 +258,7 @@ jobs:
 
       - name: Install E2E dependencies
         working-directory: e2e
-        run: pnpm install --ignore-workspace --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages

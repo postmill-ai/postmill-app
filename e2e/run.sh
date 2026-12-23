@@ -16,4 +16,4 @@ docker run --rm \
   -w /e2e \
   -e CI=1 \
   "${IMAGE}" \
-  bash -c "npm install --prefer-offline 2>/dev/null; npx playwright test $*"
+  bash -c "corepack enable && pnpm install --frozen-lockfile && pnpm exec playwright test $*"
