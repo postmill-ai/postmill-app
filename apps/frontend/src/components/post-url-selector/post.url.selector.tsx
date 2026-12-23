@@ -71,9 +71,10 @@ export const PostSelector: FC<{
 }> = (props) => {
   const { onClose, onSelect, only, date, noModal } = props;
   const fetch = useFetch();
+  const requestDate = date.utc().format('YYYY-MM-DDTHH:mm:00');
   const fetchOldPosts = useCallback(() => {
     return fetch(
-      '/posts/old?date=' + date.utc().format('YYYY-MM-DDTHH:mm:00'),
+      '/posts/old?date=' + requestDate,
       {
         method: 'GET',
         headers: {
@@ -81,7 +82,7 @@ export const PostSelector: FC<{
         },
       },
     ).then((res) => res.json());
-  }, [date, fetch]);
+  }, [requestDate, fetch]);
   const cancel = useCallback(() => {
     onSelect(null);
     onClose();
@@ -97,7 +98,7 @@ export const PostSelector: FC<{
     data: loadData,
     error,
     isLoading,
-  } = useSWR('old-posts', fetchOldPosts);
+  } = useSWR(['old-posts', requestDate], fetchOldPosts);
   const loadFailed =
     !!error || (loadData !== undefined && !Array.isArray(loadData));
   const data = useMemo(() => {
@@ -174,7 +175,7 @@ export const PostSelector: FC<{
                 {t('loading_ellipsis', 'Loading…')}
               </div>
             )}
-            {!noModal && loadFailed && (
+            {!noModal && loadFailed && !isLoading && (
               <div role="alert" className="mt-[20px] text-dangerText">
                 {t(
                   'could_not_load_earlier_posts',
