@@ -2,6 +2,10 @@
   "name": "postmill-e2e",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "pnpm@10.34.4",
+  "engines": {
+    "pnpm": ">=10.22.0"
+  },
   "scripts": {
     "test": "playwright test",
     "test:headed": "playwright test --headed",

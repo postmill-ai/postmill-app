@@ -16,5 +16,7 @@ updates:
   # silently rot (the repo drifted 2-4 majors behind before 2026-08).
   - package-ecosystem: "github-actions"
     directory: "/"
+    cooldown:
+      default-days: 1
     schedule:
       interval: "weekly"
