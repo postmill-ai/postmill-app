@@ -347,11 +347,11 @@ export const withProvider = function <T extends object>(params: {
           timeout,
         });
         pendingInteractionEvent.current = { id, target };
-        queueMicrotask(() => {
+        setTimeout(() => {
           if (pendingInteractionEvent.current?.id === id) {
             pendingInteractionEvent.current = null;
           }
-        });
+        }, 0);
       },
       [form]
     );
@@ -468,10 +468,13 @@ export const withProvider = function <T extends object>(params: {
             earlyEditedSettings.current.add(key);
             if (!isRegisteredInteraction(interactionName)) {
               clearTimeout(interaction.timeout);
-              // A single action may write several fields synchronously. Close its
-              // one-shot attribution after the current task, then let no other write
+              // A single action may write several fields before the next task. Close
+              // its one-shot attribution at that boundary, then let no other write
               // claim this interaction.
-              queueMicrotask(() => pendingUserInteractions.current.delete(id));
+              interaction.timeout = setTimeout(
+                () => pendingUserInteractions.current.delete(id),
+                0
+              );
               break;
             }
           }

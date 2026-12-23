@@ -806,7 +806,7 @@ describe('withProvider selection lifecycle', () => {
     fireEvent.click(await screen.findByTestId('unregistered-interaction'));
     await act(async () => {
       mocks.programmaticWrite();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     act(() => mocks.secondaryProgrammaticWrite());
 
@@ -835,7 +835,7 @@ describe('withProvider selection lifecycle', () => {
     fireEvent.click(await screen.findByTestId('nameless-interaction'));
     await act(async () => {
       mocks.programmaticWrite();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     act(() => mocks.secondaryProgrammaticWrite());
 
@@ -852,10 +852,13 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
     for (const interaction of interactions) {
       fireEvent.click(await screen.findByTestId(interaction));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
     }
     await act(async () => {
       mocks.programmaticWrite();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     act(() => mocks.secondaryProgrammaticWrite());
 
@@ -891,16 +894,18 @@ describe('withProvider selection lifecycle', () => {
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
   });
 
-  it('coalesces capture events from one action into one pending interaction', async () => {
+  it('coalesces capture events across browser microtask checkpoints', async () => {
     const ref = renderAttributionScopeProvider();
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
     const control = await screen.findByTestId('nameless-interaction');
     fireEvent.keyDown(control, { key: 'Enter' });
+    await Promise.resolve();
     fireEvent.click(control);
+    await Promise.resolve();
     fireEvent.input(control);
     await act(async () => {
       mocks.programmaticWrite();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     act(() => mocks.secondaryProgrammaticWrite());
 
