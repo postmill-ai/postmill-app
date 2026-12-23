@@ -422,7 +422,7 @@ describe('Composer existing-data initialization', () => {
     expect(mockManageModalUnmount).not.toHaveBeenCalled();
   });
 
-  it('keeps a channel-less template mounted instead of restoring the original post', async () => {
+  it('keeps the edit channel selected when applying a channel-less template', async () => {
     render(
       <ExistingDataContextProvider value={existingData}>
         <Composer allIntegrations={[channel]} integrations={[channel]} />
@@ -442,7 +442,14 @@ describe('Composer existing-data initialization', () => {
       applyTemplateContent(
         template,
         [channel],
-        useLaunchStore.getState()
+        useLaunchStore.getState(),
+        [
+          {
+            ...existingData.posts[0],
+            integration: { id: channel.id },
+            settings: existingData.settings,
+          },
+        ]
       );
       useLaunchStore.getState().setAllIntegrations([channel]);
     });
@@ -452,7 +459,11 @@ describe('Composer existing-data initialization', () => {
         '<p>Channel-less template</p>'
       )
     );
-    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map(
+        (selected) => selected.integration.id
+      )
+    ).toEqual([channel.id]);
     expect(mockManageModalUnmount).not.toHaveBeenCalled();
   });
 

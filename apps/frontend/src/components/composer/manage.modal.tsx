@@ -309,7 +309,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const group =
         existingData.group &&
         !isDisconnectedRecovery &&
-        !hasUnavailableGroupChannel
+        !hasUnavailableGroupChannel &&
+        !(type === 'draft' && selectedIntegrations.length === 0)
           ? existingData.group
           : (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {

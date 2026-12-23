@@ -314,6 +314,14 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     return null;
   }
 
+  if (
+    existingData.integration &&
+    selectedIntegrations.length === 0 &&
+    props.integrations.some((item) => item.id === existingData.integration)
+  ) {
+    return null;
+  }
+
   return <ComposerInnerInner {...props} />;
 };
 

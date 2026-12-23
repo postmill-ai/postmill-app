@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import useSWR from 'swr';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
@@ -93,6 +94,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 }) => {
   const t = useT();
   const fetch = useFetch();
+  const existingData = useExistingData();
   const [tab, setTab] = useState<Tab>('drafts');
   const [search, setSearch] = useState('');
 
@@ -240,6 +242,30 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       } catch {
         // applyTemplateContent handles malformed template content.
       }
+      const fallbackPosts =
+        existingData.group && existingData.integration
+          ? (existingData.posts || [])
+              .filter((post: any) => !post.parentPostId)
+              .map((post: any) => ({
+                ...post,
+                integration: {
+                  id: post.integration?.id || post.integrationId,
+                },
+                settings: (() => {
+                  if (post.settings && typeof post.settings === 'object') {
+                    return post.settings;
+                  }
+                  try {
+                    const parsed = JSON.parse(post.settings || '{}');
+                    return parsed && typeof parsed === 'object'
+                      ? parsed
+                      : existingData.settings;
+                  } catch {
+                    return existingData.settings;
+                  }
+                })(),
+              }))
+          : [];
       applyTemplateContent(template.content, integrations, {
         reset,
         addOrRemoveSelectedIntegration,
@@ -247,7 +273,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
         setGlobalValue,
         setInternalValue,
         setCurrent,
-      });
+      }, fallbackPosts);
       // applyTemplateContent resets the store first; restore the composer
       // session context afterwards. A template's own valid interval wins over
       // the interval that happened to be open in the composer.
@@ -262,6 +288,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     },
     [
       integrations,
+      existingData,
       brandId,
       campaignId,
       date,
