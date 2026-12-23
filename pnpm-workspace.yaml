@@ -3,6 +3,47 @@ packages:
   - libraries/*
   - libraries/providers/*
 
+# Wait 24 hours before resolving newly published versions. For an urgent security
+# bump, prefer a versioned minimumReleaseAgeExclude entry (axios@1.21.1), include
+# any new transitive versions it needs, and remove the entry once those releases
+# are older than 24 hours.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude: []
+# If a reviewed release legitimately loses earlier provenance, exempt only that
+# exact name@version in trustPolicyExclude in the same PR; keep no-downgrade enabled.
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  - chokidar@4.0.3
+  - eslint-import-resolver-typescript@3.10.1
+  - jose@4.15.9
+  - rollup@2.80.0
+  - undici-types@6.21.0
+  # Internal media-pipeline releases that predate their provenance setup.
+  - '@reaatech/media-pipeline-mcp-anthropic@0.4.0'
+  - '@reaatech/media-pipeline-mcp-audio-gen@0.4.0'
+  - '@reaatech/media-pipeline-mcp-comfyui@0.4.0'
+  - '@reaatech/media-pipeline-mcp-core@0.4.0'
+  - '@reaatech/media-pipeline-mcp-cost@0.4.0'
+  - '@reaatech/media-pipeline-mcp-deepgram@0.5.0'
+  - '@reaatech/media-pipeline-mcp-elevenlabs@0.4.0'
+  - '@reaatech/media-pipeline-mcp-fal@0.4.0'
+  - '@reaatech/media-pipeline-mcp-google@0.5.0'
+  - '@reaatech/media-pipeline-mcp-keyvault@0.4.0'
+  - '@reaatech/media-pipeline-mcp-luma@0.4.0'
+  - '@reaatech/media-pipeline-mcp-meshy@0.4.0'
+  - '@reaatech/media-pipeline-mcp-ollama@0.4.0'
+  - '@reaatech/media-pipeline-mcp-openai@0.4.0'
+  - '@reaatech/media-pipeline-mcp-persistence@0.4.0'
+  - '@reaatech/media-pipeline-mcp-pipeline@0.4.0'
+  - '@reaatech/media-pipeline-mcp-provenance@0.4.0'
+  - '@reaatech/media-pipeline-mcp-provider-core@0.4.0'
+  - '@reaatech/media-pipeline-mcp-replicate@0.5.0'
+  - '@reaatech/media-pipeline-mcp-security@0.4.0'
+  - '@reaatech/media-pipeline-mcp-server@0.4.0'
+  - '@reaatech/media-pipeline-mcp-stability@0.4.0'
+  - '@reaatech/media-pipeline-mcp-storage@0.4.0'
+  - '@reaatech/media-pipeline-mcp-video-gen@0.4.0'
+
 overrides:
   # nestjs-command allows yargs up to v18, whose ESM-only entry breaks its compiled
   # CJS (`require('yargs').default.scriptName` — the default export is the factory,
