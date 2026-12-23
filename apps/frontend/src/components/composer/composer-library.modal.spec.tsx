@@ -174,6 +174,63 @@ describe('ComposerLibraryModal templates', () => {
     ).toEqual([channel.id]);
   });
 
+  it('warns instead of applying a channel-less template to an unsafe mixed group', async () => {
+    const onTemplateFallbackUnavailable = vi.fn();
+    const onClose = vi.fn();
+    useLaunchStore.getState().setGlobalValue([
+      {
+        id: 'original',
+        key: 'original',
+        content: '<p>Original content</p>',
+        delay: 0,
+        media: [],
+      },
+    ]);
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => {
+        if (url === '/sets') {
+          return [
+            {
+              id: 'template-channel-less',
+              name: 'Channel-less template',
+              content: JSON.stringify([
+                {
+                  integration: { id: 'disconnected-channel' },
+                  value: [{ content: 'Template replacement' }],
+                },
+              ]),
+            },
+          ];
+        }
+        return [];
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ComposerLibraryModal
+          onLoadDraft={vi.fn()}
+          onClose={onClose}
+          onTemplateFallbackUnavailable={onTemplateFallbackUnavailable}
+        />
+      </SWRConfig>
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Post Templates' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+
+    expect(onTemplateFallbackUnavailable).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().global[0]?.content).toBe(
+      '<p>Original content</p>'
+    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map(
+        (selected) => selected.integration.id
+      )
+    ).toEqual([otherChannel.id]);
+  });
+
   // Regression (KAN-748 review): applyTemplate calls reset(), which now also
   // clears `repeater`. Applying a template must keep the repeat interval that
   // was already chosen in this composer, or saving an edited repeating post

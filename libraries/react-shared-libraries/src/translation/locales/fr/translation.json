@@ -973,6 +973,7 @@
   "failed_loading_integrations": "Échec du chargement des intégrations",
   "template_saved": "Modèle enregistré avec succès",
   "template_save_failed": "Échec de l'enregistrement du modèle",
+  "template_unavailable_mixed_group": "Ce modèle ne peut pas être appliqué à un groupe contenant un canal indisponible",
   "template_deleted": "Modèle supprimé avec succès",
   "label_template_name": "Nom du modèle",
   "save_as_template": "Enregistrer comme modèle",

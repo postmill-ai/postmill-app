@@ -976,6 +976,7 @@
   "failed_loading_integrations": "Не удалось загрузить интеграции",
   "template_saved": "Шаблон успешно сохранён",
   "template_save_failed": "Не удалось сохранить шаблон",
+  "template_unavailable_mixed_group": "Этот шаблон нельзя применить к группе с недоступным каналом",
   "template_deleted": "Шаблон успешно удалён",
   "label_template_name": "Название шаблона",
   "save_as_template": "Сохранить как шаблон",
