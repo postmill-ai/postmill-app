@@ -517,6 +517,21 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     }));
   });
 
+  it('records the normalized frontend origin as the submission media origin', async () => {
+    const f = fixture();
+    vi.stubEnv('FRONTEND_URL', 'https://app.example.com/designer');
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: imageDoc });
+    f.designerDocs.validate.mockReturnValue(imageDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, createBody, 'image', undefined, f.jobsReady);
+
+    const created = f.repository.createSubmission.mock.calls[0][0] as any;
+    expect(JSON.parse(created.metadataJson).mediaOrigin).toBe(
+      'https://app.example.com',
+    );
+  });
+
   it('refuses to upload retained artifacts when the seller account changed', async () => {
     const f = fixture();
     f.repository.findPairing.mockResolvedValue({
