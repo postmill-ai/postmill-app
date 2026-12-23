@@ -81,7 +81,14 @@ export const PostSelector: FC<{
           'Content-Type': 'application/json',
         },
       },
-    ).then((res) => res.json());
+    )
+      .then((res) => res.json())
+      .then((body) => {
+        if (!Array.isArray(body)) {
+          throw new Error('Unexpected earlier-posts response');
+        }
+        return body;
+      });
   }, [requestDate, fetch]);
   const cancel = useCallback(() => {
     onSelect(null);
@@ -99,8 +106,7 @@ export const PostSelector: FC<{
     error,
     isLoading,
   } = useSWR(['old-posts', requestDate], fetchOldPosts);
-  const loadFailed =
-    !!error || (loadData !== undefined && !Array.isArray(loadData));
+  const loadFailed = !!error;
   const data = useMemo(() => {
     if (!Array.isArray(loadData)) {
       return undefined;

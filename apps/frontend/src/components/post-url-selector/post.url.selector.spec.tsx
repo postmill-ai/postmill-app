@@ -202,6 +202,31 @@ describe('Canonical post selector', () => {
     );
   });
 
+  it('shows only loading when reopened after a non-array response', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      json: vi.fn().mockResolvedValue({
+        statusCode: 500,
+        message: 'Internal server error',
+      }),
+    });
+    const { container } = render(<CanonicalHarness />);
+
+    await openPicker(container);
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't load earlier posts",
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    });
+    mocks.fetch.mockImplementation(() => new Promise(() => {}));
+
+    await openPicker(container);
+
+    expect(await screen.findByText('Loading…')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('keeps the saved canonical value and a clean form when cancelled', async () => {
     const { container } = render(<CanonicalHarness />);
     const input = screen.getByRole('textbox') as HTMLInputElement;
