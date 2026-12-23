@@ -10,21 +10,29 @@ const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
-    suffixPackages: [
-      '@langchain/classic',
-      'cheerio',
-      'cheerio-select',
-      'css-select',
-      'domutils',
-      'html-to-text',
-      'htmlparser2',
-    ],
-    routePrefixes: [
-      'postmill-backend>@copilotkit/runtime>@langchain/community',
-      'postmill-backend>@react-email/render>html-to-text',
-      'postmill-extension>@crxjs/vite-plugin>node-html-parser',
-      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
-    ],
+    routeSuffixes: {
+      'postmill-backend>@copilotkit/runtime>@langchain/community': [
+        '@langchain/classic',
+        'cheerio',
+        'cheerio-select',
+        'css-select',
+        'domutils',
+        'html-to-text',
+        'htmlparser2',
+      ],
+      'postmill-backend>@react-email/render>html-to-text': [
+        'domutils',
+        'htmlparser2',
+      ],
+      'postmill-extension>@crxjs/vite-plugin>node-html-parser': [
+        'css-select',
+        'domutils',
+      ],
+      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': [
+        'css-select',
+        'domutils',
+      ],
+    },
   },
 ];
 const advisory = {
@@ -128,6 +136,27 @@ describe('findUnreviewedAuditEntries', () => {
     assert.deepEqual(
       await findUnreviewedAuditEntries(audit(), allowlist, whyLoader),
       [],
+    );
+  });
+
+  it('rejects a LangChain suffix package under the svgo entry family', async () => {
+    const route =
+      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo>cheerio>cheerio-select>css-select>domutils';
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        audit(),
+        allowlist,
+        async () => whyForRoute(route, '3.2.2'),
+      ),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [route],
+        },
+      ],
     );
   });
 
@@ -255,6 +284,38 @@ describe('findUnreviewedAuditEntries', () => {
     );
   });
 
+  it('rejects a CopilotKit suffix package under the Neynar entry family', async () => {
+    const zodUrl = 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5';
+    const route =
+      'postmill-frontend>@neynar/react>@modelcontextprotocol/sdk>zod';
+    const input = {
+      advisories: {
+        '1': {
+          module_name: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          findings: [{ version: '3.25.76', paths: [route] }],
+        },
+      },
+    };
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        input,
+        AUDIT_ALLOWLIST,
+        async () => whyForRoute(route, '3.25.76'),
+      ),
+      [
+        {
+          module: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          paths: [route],
+        },
+      ],
+    );
+  });
+
   for (const route of [
     'postmill-command>@react-email/render>html-to-text>htmlparser2>domutils',
     'postmill-backend>new-scraper>@react-email/render>html-to-text>htmlparser2>domutils',
@@ -292,15 +353,21 @@ describe('findUnreviewedAuditEntries', () => {
     cycleEntry.dependents.push(cycleLink, reviewedParent);
     cycleLink.dependents.push(cycleEntry);
     laterPath.dependents.push(cycleLink);
-    const directRoute =
-      'postmill-backend>cheerio>cycle-entry>domutils';
+    const reviewedPrefix = 'postmill-backend>cheerio';
     const cyclicRoute =
       'postmill-backend>cheerio>cycle-entry>cycle-link>later-path>domutils';
 
     assert.deepEqual(
       await findUnreviewedAuditEntries(
         audit(),
-        [{ url, routePrefixes: [directRoute] }],
+        [
+          {
+            url,
+            routeSuffixes: {
+              [reviewedPrefix]: ['cycle-entry', 'cycle-link', 'domutils'],
+            },
+          },
+        ],
         async () => [root],
       ),
       [

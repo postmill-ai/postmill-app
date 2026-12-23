@@ -18,6 +18,8 @@ const NESTJS_LIBRARY_ROUTES = [
 ];
 const throughNestjsLibraries = (suffix) =>
   NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
+const withSuffixPackages = (prefixes, suffixPackages) =>
+  Object.fromEntries(prefixes.map((prefix) => [prefix, suffixPackages]));
 const COPILOTKIT_TEAMS_ROUTE =
   '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
 const ZOD_SUFFIX_PACKAGES = [
@@ -74,6 +76,14 @@ const ZOD_SUFFIX_PACKAGES = [
   'zod-from-json-schema',
   'zod-to-json-schema',
 ];
+const NEYNAR_ZOD_SUFFIX_PACKAGES = [
+  '@farcaster/miniapp-core',
+  '@farcaster/miniapp-sdk',
+  '@farcaster/quick-auth',
+  'abitype',
+  'ox',
+  'zod',
+];
 const DOMUTILS_SUFFIX_PACKAGES = [
   '@langchain/classic',
   'cheerio',
@@ -83,68 +93,101 @@ const DOMUTILS_SUFFIX_PACKAGES = [
   'html-to-text',
   'htmlparser2',
 ];
-const DOMUTILS_ROUTE_PREFIXES = [
+const LANGCHAIN_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries(
     '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
   ),
   ...throughNestjsLibraries('@langchain/community'),
+  'postmill-backend>@copilotkit/runtime>@langchain/community',
+];
+const RAG_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries('@reaatech/hybrid-rag-ingestion'),
   ...throughNestjsLibraries(
     '@reaatech/hybrid-rag-retrieval>@reaatech/hybrid-rag-ingestion',
   ),
+];
+const EMAIL_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries('resend>@react-email/render>html-to-text'),
-  'postmill-backend>@copilotkit/runtime>@langchain/community',
   '@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
   'postmill-backend>@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
-  'postmill-extension>@crxjs/vite-plugin>node-html-parser',
-  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
 ];
+const DOMUTILS_ROUTE_SUFFIXES = {
+  ...withSuffixPackages(
+    LANGCHAIN_DOMUTILS_PREFIXES,
+    DOMUTILS_SUFFIX_PACKAGES,
+  ),
+  ...withSuffixPackages(RAG_DOMUTILS_PREFIXES, [
+    'cheerio',
+    'cheerio-select',
+    'css-select',
+    'domutils',
+    'htmlparser2',
+  ]),
+  ...withSuffixPackages(EMAIL_DOMUTILS_PREFIXES, [
+    'domutils',
+    'htmlparser2',
+  ]),
+  'postmill-extension>@crxjs/vite-plugin>node-html-parser': [
+    'css-select',
+    'domutils',
+  ],
+  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': [
+    'css-select',
+    'domutils',
+  ],
+};
 
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    suffixPackages: ZOD_SUFFIX_PACKAGES,
-    routePrefixes: [
-      ...throughNestjsLibraries('@ag-ui/mastra'),
-      ...throughNestjsLibraries('@atproto/api'),
-      ...throughNestjsLibraries('@langchain/community>puppeteer'),
-      ...throughNestjsLibraries('puppeteer'),
-      'postmill-backend>@copilotkit/runtime',
-      'postmill-frontend>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
-      'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
-      'postmill-frontend>@neynar/react',
-    ],
+    routeSuffixes: {
+      ...withSuffixPackages(
+        [
+          ...throughNestjsLibraries('@ag-ui/mastra'),
+          ...throughNestjsLibraries('@atproto/api'),
+          ...throughNestjsLibraries('@langchain/community>puppeteer'),
+          ...throughNestjsLibraries('puppeteer'),
+          'postmill-backend>@copilotkit/runtime',
+          'postmill-frontend>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
+          'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
+        ],
+        ZOD_SUFFIX_PACKAGES,
+      ),
+      'postmill-frontend>@neynar/react': NEYNAR_ZOD_SUFFIX_PACKAGES,
+    },
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    suffixPackages: ['@azure/msal-node'],
-    routePrefixes: [
-      ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
-      `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
-    ],
+    routeSuffixes: withSuffixPackages(
+      [
+        ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
+        `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
+      ],
+      ['@azure/msal-node'],
+    ),
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    suffixPackages: ['graphql-scalars', 'type-graphql'],
-    routePrefixes: [
-      ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
-      'postmill-backend>@copilotkit/runtime',
-    ],
+    routeSuffixes: withSuffixPackages(
+      [
+        ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
+        'postmill-backend>@copilotkit/runtime',
+      ],
+      ['graphql-scalars', 'type-graphql'],
+    ),
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    suffixPackages: DOMUTILS_SUFFIX_PACKAGES,
-    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
+    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    suffixPackages: DOMUTILS_SUFFIX_PACKAGES,
-    routePrefixes: DOMUTILS_ROUTE_PREFIXES,
+    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
   },
 ];
 
@@ -237,14 +280,15 @@ const failure = (advisory, paths) => ({
 });
 
 const isReviewedRoute = (route, reviewed) => {
-  const prefix = reviewed.routePrefixes.find(
+  const prefix = [...reviewed.keys()].find(
     (candidate) => route === candidate || route.startsWith(`${candidate}>`),
   );
   if (!prefix || route === prefix) return false;
+  const suffixPackages = reviewed.get(prefix);
   return route
     .slice(prefix.length + 1)
     .split('>')
-    .every((part) => reviewed.suffixPackages.has(part));
+    .every((part) => suffixPackages.has(part));
 };
 
 export const findUnreviewedAuditEntries = async (
@@ -255,10 +299,12 @@ export const findUnreviewedAuditEntries = async (
   const reviewedPaths = new Map(
     allowlist.map((entry) => [
       entry.url,
-      {
-        routePrefixes: entry.routePrefixes,
-        suffixPackages: new Set(entry.suffixPackages),
-      },
+      new Map(
+        Object.entries(entry.routeSuffixes).map(([prefix, packages]) => [
+          prefix,
+          new Set(packages),
+        ]),
+      ),
     ]),
   );
   const whyCache = new Map();

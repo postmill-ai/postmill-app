@@ -48,8 +48,9 @@ jobs:
         #                                     @atproto/api, puppeteer/chromium-bidi, and @neynar/react/Farcaster, plus `ai` peer
         #                                     requirements. No patched 3.x release exists (latest 3.25.76 is still flagged). Only routes
         #                                     whose complete workspace-to-reviewed-entry prefix is listed in AUDIT_ALLOWLIST are
-        #                                     eligible. Every package below that entry through the vulnerable module must also be in
-        #                                     its reviewed suffixPackages set, so inserting a new package anywhere on the route fails.
+        #                                     eligible. Every package below that exact prefix through the vulnerable module must be in
+        #                                     that prefix's routeSuffixes set; names cannot be borrowed across entry families. Matching
+        #                                     is name-only: versions cited below document the reviewed tree but are not version constraints.
         #   GHSA-xcx6-jx8p-x3h5  @azure/msal-node — transitive: @copilotkit/runtime → channels-intelligence →
         #                                     channels-teams → @microsoft/agents-hosting, which pins msal-node 5.x
         #                                     EXACTLY in every release incl. latest stable 1.9.1 (5.6.0) and the
@@ -89,7 +90,7 @@ jobs:
         #                                     Build-time only; svgo passes its own adapter and removeSubsets
         #                                     (lib/svgo/css-select-adapter.js). Each entry family is anchored to
         #                                     its complete reviewed workspace-to-entry route prefix in AUDIT_ALLOWLIST, and
-        #                                     suffixPackages lists every reviewed package below the entry through domutils.
+        #                                     routeSuffixes scopes the reviewed downstream names to that entry family only.
         #                                     Only 4.1.0 is patched; cheerio, htmlparser2 and css-select pin ^3,
         #                                     and cheerio 1.2.0 does not work with domutils 4. Revisit when cheerio,
         #                                     htmlparser2 and css-select accept domutils 4.1+, or when any listed
