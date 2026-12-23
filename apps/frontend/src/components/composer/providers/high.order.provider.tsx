@@ -227,7 +227,9 @@ export const withProvider = function <T extends object>(params: {
       `internal-${selectedIntegration.integration.identifier}`,
       getInternalPlugs,
       {
-        revalidateOnReconnect: true,
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
       }
     );
     const [internalPlugsReady, setInternalPlugsReady] = useState(false);

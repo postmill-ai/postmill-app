@@ -35,4 +35,16 @@ describe('useDesignExportedFormats', () => {
 
     expect(swrMock.mock.calls.at(-1)?.[0]).toBeNull();
   });
+
+  it('does not retry or revalidate a failed catalog request into a late composer edit', () => {
+    swrMock.mockReturnValue({ error: new Error('request failed') });
+
+    useDesignExportedFormats(['file-ig']);
+
+    expect(swrMock.mock.calls.at(-1)?.[2]).toMatchObject({
+      shouldRetryOnError: false,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+    });
+  });
 });
