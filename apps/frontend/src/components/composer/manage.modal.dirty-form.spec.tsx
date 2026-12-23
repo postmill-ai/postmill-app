@@ -1422,9 +1422,6 @@ describe('ManageModal provider-form dirty baseline', () => {
     fireEvent.change(delay, { target: { value: '3600000' } });
 
     h.internalPlugs = [{ identifier: 'remaining' }];
-    act(() => {
-      h.form.unregister('plug--edit-remove--delay');
-    });
     view.rerender(composer());
     await waitFor(() =>
       expect(
@@ -1435,6 +1432,10 @@ describe('ManageModal provider-form dirty baseline', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--edit-remove--delay']
+    ).toBeUndefined();
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(true);
   });

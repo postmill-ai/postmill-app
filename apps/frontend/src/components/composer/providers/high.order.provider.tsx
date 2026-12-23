@@ -311,6 +311,21 @@ export const withProvider = function <T extends object>(params: {
     const previousSettingsReady = useRef<boolean | null>(null);
     const previousRecoveryData = useRef(data);
     useLayoutEffect(() => {
+      if (data) {
+        const identifiers = (data.internalPlugs || []).map(
+          (plug: { identifier: string }) => plug.identifier
+        );
+        for (const key of Object.keys(form.getValues())) {
+          if (
+            key.startsWith('plug--') &&
+            !identifiers.some((identifier: string) =>
+              key.startsWith(`plug--${identifier}--`)
+            )
+          ) {
+            form.unregister(key);
+          }
+        }
+      }
       const readinessDropped =
         previousSettingsReady.current === true && !settingsReady;
       const recoveryDataChanged =
@@ -361,6 +376,9 @@ export const withProvider = function <T extends object>(params: {
       earlyEditedSettings.current.clear();
       editedBaselineValues.current = {};
       capturedBaselineSettings.current = null;
+      preRecoverySettings.current = null;
+      previousRecoveryData.current = undefined;
+      previousSettingsReady.current = null;
       previousFormValues.current = structuredClone(form.getValues());
       baselineCaptured.current = false;
       clearPendingUserInteractions();
@@ -559,6 +577,12 @@ export const withProvider = function <T extends object>(params: {
           return settings;
         },
         getRecoverySettings: (modalBaseline?: Record<string, any>) => {
+          const liveSettings = structuredClone(
+            sanitizeProviderSettings(
+              selectedIntegration.integration.identifier,
+              form.getValues()
+            )
+          );
           const current = readBaselineSettings();
           const baseline =
             modalBaseline ||
@@ -579,7 +603,7 @@ export const withProvider = function <T extends object>(params: {
           );
           const merged = { ...baseline, ...recoveredPlugs };
           for (const key of Object.keys(baseline)) {
-            if (key.startsWith('plug--') && !hasOwn(current, key)) {
+            if (key.startsWith('plug--') && !hasOwn(liveSettings, key)) {
               delete merged[key];
             }
           }
