@@ -798,6 +798,7 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         ? {
             integrations: state.integrations,
             date: state.date,
+            dateUserPicked: state.dateUserPicked,
             brandId: state.brandId,
             campaignId: state.campaignId,
             dummy: state.dummy,

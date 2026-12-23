@@ -115,6 +115,7 @@ const toInternalValue = (post: any) => ({
 // campaign planning, the calendar edit modal, standalone modal, and the media-tool
 // "send to composer" handoffs.
 export const Composer: FC<ComposerProps> = (props) => {
+  const existingData = useExistingData();
   const { setAllIntegrations, setDate, setIsCreateSet, setDummy } =
     useLaunchStore(
       useShallow((state) => ({
@@ -125,9 +126,21 @@ export const Composer: FC<ComposerProps> = (props) => {
       }))
     );
 
+  const dateContext = useRef<{
+    group?: string;
+    dateValue?: number;
+  } | null>(null);
+
   useEffect(() => {
+    const dateValue = props.date?.valueOf();
+    const previousDateContext = dateContext.current;
+    const dateContextChanged =
+      !previousDateContext ||
+      previousDateContext.group !== existingData.group ||
+      previousDateContext.dateValue !== dateValue;
+    dateContext.current = { group: existingData.group, dateValue };
     setDummy(!!props.dummy);
-    if (props.date || !useLaunchStore.getState().dateUserPicked) {
+    if (!useLaunchStore.getState().dateUserPicked || dateContextChanged) {
       setDate(props.date || newDayjs(undefined, props.timezone));
     }
     setAllIntegrations(props.allIntegrations || []);
@@ -144,6 +157,7 @@ export const Composer: FC<ComposerProps> = (props) => {
     props.dummy,
     props.date,
     props.timezone,
+    existingData.group,
     props.brandId,
     props.allIntegrations,
     props.addEditSets,
@@ -204,7 +218,14 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       return;
     }
     previousIntegration.current = existingData.integration;
+    const preservedSettings = new Map<string, any>();
     if (sameGroup && integrationChanged) {
+      for (const selected of selectedIntegrations) {
+        preservedSettings.set(
+          selected.integration.id,
+          selected.ref?.current?.getValues?.().settings ?? selected.settings
+        );
+      }
       useLaunchStore.getState().setSelectedIntegrations([]);
     }
 
@@ -215,7 +236,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
             (i) => i.id === post.integration.id
           );
           if (integration) {
-            addOrRemoveSelectedIntegration(integration, post.settings);
+            addOrRemoveSelectedIntegration(
+              integration,
+              preservedSettings.get(integration.id) ?? post.settings
+            );
           }
         }
       }
@@ -261,7 +285,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
         }
         addOrRemoveSelectedIntegration(
           integration,
-          parsePostSettings(root.settings, existingData.settings)
+          preservedSettings.get(integrationId) ??
+            parsePostSettings(root.settings, existingData.settings)
         );
         if (
           !useLaunchStore
@@ -286,7 +311,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
         (i) => i.id === existingData.integration
       );
       if (integration) {
-        addOrRemoveSelectedIntegration(integration, existingData.settings);
+        addOrRemoveSelectedIntegration(
+          integration,
+          preservedSettings.get(existingData.integration) ?? existingData.settings
+        );
         if (
           !useLaunchStore
             .getState()
@@ -308,7 +336,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       for (const channel of props.selectedChannels) {
         const integration = integrations.find((i) => i.id === channel);
         if (integration) {
-          addOrRemoveSelectedIntegration(integration, {});
+          addOrRemoveSelectedIntegration(
+            integration,
+            preservedSettings.get(integration.id) ?? {}
+          );
         }
       }
     }
@@ -316,6 +347,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     setSeededGroup(existingData.group);
   }, [
     integrations,
+    selectedIntegrations,
     seededGroup,
     setSeededGroup,
     props.allIntegrations,
@@ -398,6 +430,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     !!existingData.integration &&
     !props.integrations.some((item) => item.id === existingData.integration);
   const previousGroup = useRef(existingData.group);
+  const previousIntegration = useRef(existingData.integration);
+  const previousOnlyValues = useRef(props.onlyValues);
+  const previousSet = useRef(props.set);
   const initialized = useRef(false);
 
   useEffect(() => () => reset({ preserveContext: true }), [reset]);
@@ -442,11 +477,19 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
 
   useEffect(() => {
     const preserveContent =
-      initialized.current && previousGroup.current === existingData.group;
-    if (initialized.current) {
-      reset({ preserveContext: true, preserveContent, preserveInitialization: true });
+      initialized.current &&
+      !!existingData.group &&
+      previousGroup.current === existingData.group &&
+      previousIntegration.current === existingData.integration &&
+      previousOnlyValues.current === props.onlyValues &&
+      previousSet.current === props.set;
+    if (initialized.current && !preserveContent) {
+      reset({ preserveContext: true, preserveInitialization: true });
     }
     previousGroup.current = existingData.group;
+    previousIntegration.current = existingData.integration;
+    previousOnlyValues.current = props.onlyValues;
+    previousSet.current = props.set;
     if (!preserveContent) {
       if (existingData.integration || existingData.group) {
         const intervalInDays = existingData?.posts?.[0]?.intervalInDays;
