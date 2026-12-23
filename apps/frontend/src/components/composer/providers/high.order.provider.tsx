@@ -48,6 +48,22 @@ export const sameNormalizedValue = (left: any, right: any) =>
   JSON.stringify(normalizeForComparison({ value: left })) ===
   JSON.stringify(normalizeForComparison({ value: right }));
 
+const findInteractionName = (
+  target: HTMLElement | null,
+  section: Element
+): string | null => {
+  let current = target;
+  while (current && current !== section) {
+    if (!section.contains(current) && current.parentElement === document.body) {
+      break;
+    }
+    const name = current.getAttribute('name');
+    if (name) return name;
+    current = current.parentElement;
+  }
+  return null;
+};
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -302,6 +318,8 @@ export const withProvider = function <T extends object>(params: {
         number,
         {
           name: string | null;
+          registered: boolean;
+          deferred: boolean;
           timeout: ReturnType<typeof setTimeout>;
         }
       >()
@@ -405,23 +423,18 @@ export const withProvider = function <T extends object>(params: {
         if (pendingInteractionEvent.current?.target === target) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
-        const namedTarget = target?.closest('[name]');
-        const namedName = namedTarget?.getAttribute('name');
-        const wrapsSection = namedTarget?.contains(event.currentTarget) ?? false;
-        const name =
-          namedName &&
-          get(form.control._fields, namedName) &&
-          !wrapsSection
-            ? namedName
-            : namedTarget && event.currentTarget.contains(namedTarget)
-              ? namedName
-              : null;
-        // Slow network writes beyond this bound are treated as initialization.
+        const name = findInteractionName(target, event.currentTarget);
+        const registered = !!name && !!get(form.control._fields, name);
+        const deferred = !!target?.closest('[data-deferred-write]');
+        // Explicitly marked asynchronous controls may write after a network or
+        // debounce delay; all other no-op interactions end with their own task.
         const timeout = setTimeout(() => {
           pendingUserInteractions.current.delete(id);
-        }, USER_INTERACTION_WINDOW_MS);
+        }, deferred ? USER_INTERACTION_WINDOW_MS : 0);
         pendingUserInteractions.current.set(id, {
           name,
+          registered,
+          deferred,
           timeout,
         });
         pendingInteractionEvent.current = { id, target };
@@ -512,28 +525,24 @@ export const withProvider = function <T extends object>(params: {
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
         if (name && (!baselineCaptured.current || !settingsReady)) {
-          const isRegisteredInteraction = (interactionName: string | null) =>
-            !!interactionName && !!get(form.control._fields, interactionName);
-          const matchesInteraction = (interactionName: string | null) => {
-            const registeredInteraction = isRegisteredInteraction(interactionName);
-            return (
-              !interactionName ||
-              !registeredInteraction ||
-              interactionName.split('.')[0] === name.split('.')[0]
-            );
-          };
+          const matchesInteraction = (interaction: {
+            name: string | null;
+            registered: boolean;
+          }) =>
+            !interaction.name ||
+            !interaction.registered ||
+            interaction.name.split('.')[0] === name.split('.')[0];
           const hasNamedInteraction = [
             ...pendingUserInteractions.current.values(),
           ].some(
             (interaction) =>
-              isRegisteredInteraction(interaction.name) &&
-              matchesInteraction(interaction.name)
+              interaction.registered && matchesInteraction(interaction)
           );
           for (const [id, interaction] of pendingUserInteractions.current) {
             const interactionName = interaction.name;
             if (
-              (!isRegisteredInteraction(interactionName) && hasNamedInteraction) ||
-              !matchesInteraction(interactionName)
+              (!interaction.registered && hasNamedInteraction) ||
+              !matchesInteraction(interaction)
             ) {
               continue;
             }
@@ -547,15 +556,20 @@ export const withProvider = function <T extends object>(params: {
               );
             }
             earlyEditedSettings.current.add(key);
-            if (!isRegisteredInteraction(interactionName)) {
+            if (!interaction.registered) {
               clearTimeout(interaction.timeout);
-              // A single action may write several fields before the next task. Close
-              // its one-shot attribution at that boundary, then let no other write
-              // claim this interaction.
-              interaction.timeout = setTimeout(
-                () => pendingUserInteractions.current.delete(id),
-                0
-              );
+              if (pendingInteractionEvent.current?.id === id) {
+                pendingInteractionEvent.current = null;
+              }
+              if (interaction.deferred) {
+                interaction.timeout = setTimeout(
+                  () => pendingUserInteractions.current.delete(id),
+                  0
+                );
+              } else {
+                // A later passive effect is initialization, not this user's edit.
+                pendingUserInteractions.current.delete(id);
+              }
               break;
             }
           }

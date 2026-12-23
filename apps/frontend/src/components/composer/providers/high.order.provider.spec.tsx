@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
   programmaticWrite: vi.fn(),
   secondaryProgrammaticWrite: vi.fn(),
+  unregisterTitle: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -229,17 +230,37 @@ const ProgrammaticProvider = withProvider({
 });
 
 const AttributionScopeSettings = () => {
-  const { register, setValue } = useFormContext();
+  const { register, setValue, unregister } = useFormContext();
+  const [writeEffectDefault, setWriteEffectDefault] = React.useState(false);
   mocks.programmaticWrite.mockImplementation(() =>
     setValue('post_type', 'story', { shouldDirty: true })
   );
   mocks.secondaryProgrammaticWrite.mockImplementation(() =>
     setValue('title', 'Initialized title', { shouldDirty: true })
   );
+  mocks.unregisterTitle.mockImplementation(() => unregister('title'));
+  React.useEffect(() => {
+    if (writeEffectDefault) {
+      setValue('title', 'Effect default', { shouldDirty: true });
+    }
+  }, [setValue, writeEffectDefault]);
   return (
     <>
-      <button data-testid="unregistered-interaction" name="notRegistered" />
+      <button
+        data-testid="unregistered-interaction"
+        name="notRegistered"
+        data-deferred-write
+      />
       <button data-testid="nameless-interaction" />
+      <button data-testid="deferred-interaction" data-deferred-write />
+      <button
+        data-testid="effect-default-interaction"
+        onClick={() => {
+          setValue('post_type', 'story', { shouldDirty: true });
+          setWriteEffectDefault(true);
+        }}
+      />
+      <span data-testid="static-interaction">Static text</span>
       <input aria-label="Scope title" {...register('title')} />
     </>
   );
@@ -263,10 +284,13 @@ const PortalInteractionSettings = () => {
   );
   register('post_type');
   React.useEffect(() => {
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('name', 'post_type');
     const element = document.createElement('div');
-    document.body.appendChild(element);
+    wrapper.appendChild(element);
+    document.body.appendChild(wrapper);
     setHost(element);
-    return () => element.remove();
+    return () => wrapper.remove();
   }, []);
   return host
     ? createPortal(
@@ -275,6 +299,7 @@ const PortalInteractionSettings = () => {
           <div name="post_type">
             <span aria-label="Portal option">Story</span>
           </div>
+          <span aria-label="Portal nameless">Nameless</span>
         </>,
         host
       )
@@ -291,6 +316,9 @@ const PortalInteractionProvider = withProvider({
 const DeferredSettings = () => {
   const { register, setValue } = useFormContext();
   const [writeFromEffect, setWriteFromEffect] = React.useState(false);
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('title', 'Initialized title', { shouldDirty: true })
+  );
   const writeStory = () =>
     setValue('post_type', 'story', { shouldDirty: true });
   React.useEffect(() => {
@@ -307,6 +335,7 @@ const DeferredSettings = () => {
     <>
       <button
         data-testid="awaited-write"
+        data-deferred-write
         onClick={async () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
           writeStory();
@@ -319,6 +348,7 @@ const DeferredSettings = () => {
       <div
         {...labelInteraction}
         data-testid="label-write"
+        data-deferred-write
       />
       <div
         role="option"
@@ -853,8 +883,8 @@ describe('withProvider selection lifecycle', () => {
   });
 
   it.each([
-    ['an unregistered and a nameless interaction', ['unregistered-interaction', 'nameless-interaction']],
-    ['two nameless interactions', ['nameless-interaction', 'nameless-interaction']],
+    ['an unregistered and a nameless interaction', ['unregistered-interaction', 'deferred-interaction']],
+    ['two nameless interactions', ['deferred-interaction', 'deferred-interaction']],
   ])('preserves a later write after %s', async (_label, interactions) => {
     const ref = renderAttributionScopeProvider();
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
@@ -933,6 +963,81 @@ describe('withProvider selection lifecycle', () => {
     act(() => mocks.secondaryProgrammaticWrite());
 
     expect(ref?.current.getBaselineSettings().title).toBe('Initialized title');
+  });
+
+  it('expires no-op interactions at their task boundary', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.keyDown(await screen.findByTestId('nameless-interaction'), {
+      key: 'Tab',
+    });
+    fireEvent.click(await screen.findByTestId('static-interaction'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      mocks.programmaticWrite();
+      mocks.secondaryProgrammaticWrite();
+    });
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'story',
+      title: 'Initialized title',
+    });
+  });
+
+  it('does not attribute a passive effect default after a claimed write', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('effect-default-interaction'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.title).toBe('Effect default')
+    );
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: 'Effect default',
+    });
+  });
+
+  it('does not merge a rapid repeat into an interaction that already claimed a write', async () => {
+    const ref = renderDeferredProvider();
+    const control = await screen.findByTestId('awaited-write');
+    fireEvent.click(control);
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(control);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: '',
+    });
+  });
+
+  it('does not inherit a registered name from a portal host ancestor', async () => {
+    const ref = renderAttributionScopeProvider(false, true);
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByLabelText('Portal nameless'));
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    expect(ref?.current.getBaselineSettings().title).toBe('');
+  });
+
+  it('keeps registration status from interaction creation after unregister', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.keyDown(await screen.findByLabelText('Scope title'), {
+      key: 'ArrowDown',
+    });
+    act(() => {
+      mocks.unregisterTitle();
+      mocks.programmaticWrite();
+    });
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('story');
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {

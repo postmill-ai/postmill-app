@@ -257,6 +257,10 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- Settings controls that write React Hook Form values asynchronously must carry
+  `data-deferred-write`. Other interactions that claim no write expire at their task boundary;
+  the marker keeps debounce/network-driven writes attributable without letting static clicks
+  accumulate.
 - The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
   saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
   Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
