@@ -299,7 +299,7 @@ describe('Canonical post selector', () => {
       screen.getByRole('button', { name: 'Close' }),
     );
 
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -330,7 +330,7 @@ describe('Canonical post selector', () => {
         (document.activeElement as HTMLElement | null)?.blur();
         expect(document.activeElement).toBe(document.body);
       }
-      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
 
       await waitFor(() => {
         expect(
