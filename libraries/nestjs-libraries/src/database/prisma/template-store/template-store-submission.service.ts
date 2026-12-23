@@ -566,9 +566,11 @@ export class TemplateStoreSubmissionService {
       await ensureVideoAllowance(outputs.length);
     }
 
+    const mediaOrigin = instanceOrigin();
     const metadata = {
       sellerAgreementVersion: body.sellerAgreementVersion,
       name: body.name,
+      ...(mediaOrigin ? { mediaOrigin } : {}),
       ...(body.description === undefined ? {} : { description: body.description }),
       categories: body.categories,
       ...(body.tags === undefined ? {} : { tags: body.tags }),
