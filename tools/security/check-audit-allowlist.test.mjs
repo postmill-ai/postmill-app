@@ -1,49 +1,150 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  AUDIT_ALLOWLIST,
-  findUnreviewedAuditEntries,
-} from './check-audit-allowlist.mjs';
+import { findUnreviewedAuditEntries } from './check-audit-allowlist.mjs';
 
-const fixture = {
-  advisories: Object.fromEntries(
-    AUDIT_ALLOWLIST.map((entry, index) => [
-      String(index + 1),
-      {
-        module_name: entry.url.split('/').at(-1),
-        severity: 'high',
-        url: entry.url,
-        findings: entry.paths.map((path) => ({ paths: [path] })),
-      },
-    ]),
-  ),
+const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
+const allowlist = [
+  {
+    url,
+    paths: [
+      '@langchain/community',
+      '@langchain/classic',
+      '@reaatech/hybrid-rag-ingestion',
+      'html-to-text',
+      'node-html-parser',
+      'svgo',
+    ],
+  },
+];
+const advisory = {
+  module_name: 'domutils',
+  severity: 'high',
+  url,
+  findings: [
+    {
+      version: '3.2.2',
+      paths: ['apps__backend>@copilotkit/runtime>@langchain/community>cheerio>domutils'],
+    },
+  ],
 };
+const whyFixture = [
+  {
+    name: 'domutils',
+    version: '3.2.2',
+    dependents: [
+      {
+        name: 'cheerio',
+        version: '1.2.0',
+        dependents: [
+          {
+            name: '@langchain/community',
+            version: '1.1.29',
+            peersSuffixHash: 'peer-hash',
+            dependents: [
+              {
+                name: 'postmill-backend',
+                version: '1.0.0',
+                depField: 'dependencies',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'cheerio',
+        version: '1.2.0',
+        dependents: [
+          {
+            name: 'unreviewed-duplicate-fragment',
+            version: '1.0.0',
+            deduped: true,
+          },
+        ],
+      },
+      {
+        name: 'htmlparser2',
+        version: '8.0.2',
+        dependents: [
+          {
+            name: 'html-to-text',
+            version: '9.0.5',
+            dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+          },
+        ],
+      },
+      {
+        name: 'css-select',
+        version: '5.2.2',
+        dependents: [
+          {
+            name: 'node-html-parser',
+            version: '7.1.0',
+            dependents: [{ name: 'postmill-extension', version: '1.0.0' }],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'domutils',
+    version: '4.1.0',
+    dependents: [{ name: 'unreviewed-new-parent', version: '1.0.0' }],
+  },
+];
+const audit = () => ({ advisories: { '1': structuredClone(advisory) } });
+const whyLoader = async () => structuredClone(whyFixture);
 
 describe('findUnreviewedAuditEntries', () => {
-  it('accepts the currently reviewed dependency paths', () => {
-    assert.deepEqual(findUnreviewedAuditEntries(fixture), []);
-  });
-
-  it('reports a new dependency path for an allowlisted advisory', () => {
-    const newPath = 'apps__backend>new-consumer>cheerio>domutils';
-    const audit = structuredClone(fixture);
-    const advisory = Object.values(audit.advisories).find(
-      (entry) => entry.url === 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
+  it('accepts every current route through a reviewed entry package', async () => {
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(audit(), allowlist, whyLoader),
+      [],
     );
-    advisory.findings.push({ paths: [newPath] });
-
-    assert.deepEqual(findUnreviewedAuditEntries(audit), [
-      {
-        module: advisory.module_name,
-        severity: 'high',
-        url: advisory.url,
-        paths: [newPath],
-      },
-    ]);
   });
 
-  it('keeps every path for an advisory that is not allowlisted', () => {
-    const advisory = {
+  it('reports a new direct cheerio route in real pnpm why-shaped data', async () => {
+    const why = structuredClone(whyFixture);
+    why[0].dependents.push({
+      name: 'cheerio',
+      version: '1.2.0',
+      dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+    });
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(audit(), allowlist, async () => why),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: ['postmill-backend>cheerio>domutils'],
+        },
+      ],
+    );
+  });
+
+  it('fails closed when an allowlisted advisory has no findings', async () => {
+    const input = audit();
+    input.advisories['1'].findings = [];
+    const [result] = await findUnreviewedAuditEntries(
+      input,
+      allowlist,
+      whyLoader,
+    );
+    assert.match(result.paths[0], /^NO_AUDIT_FINDINGS:/);
+  });
+
+  it('fails closed when no vulnerable lockfile routes resolve', async () => {
+    const [result] = await findUnreviewedAuditEntries(
+      audit(),
+      allowlist,
+      async () => [],
+    );
+    assert.match(result.paths[0], /^NO_LOCKFILE_PATHS:/);
+  });
+
+  it('keeps every audit path for an advisory that is not allowlisted', async () => {
+    const other = {
       module_name: 'new-package',
       severity: 'critical',
       url: 'https://github.com/advisories/GHSA-new',
@@ -51,12 +152,12 @@ describe('findUnreviewedAuditEntries', () => {
     };
 
     assert.deepEqual(
-      findUnreviewedAuditEntries({ advisories: { '1': advisory } }),
+      await findUnreviewedAuditEntries({ advisories: { '1': other } }),
       [
         {
           module: 'new-package',
           severity: 'critical',
-          url: advisory.url,
+          url: other.url,
           paths: ['apps__backend>new-package'],
         },
       ],
