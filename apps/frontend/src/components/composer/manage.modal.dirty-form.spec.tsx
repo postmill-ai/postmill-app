@@ -1455,8 +1455,10 @@ describe('ManageModal provider-form dirty baseline', () => {
       document.querySelector('select[name="plug--stay--delay"]')!,
       { target: { value: '3600000' } }
     );
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      false
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
     );
 
     h.internalPlugs = [{ identifier: 'stay' }];
@@ -1464,14 +1466,12 @@ describe('ManageModal provider-form dirty baseline', () => {
     await waitFor(() =>
       expect(h.form.getValues()['plug--gone--delay']).toBeUndefined()
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    });
-
     const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
     expect(provider.getValues().settings['plug--stay--delay']).toBe('3600000');
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      false
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(false)
     );
   });
 
