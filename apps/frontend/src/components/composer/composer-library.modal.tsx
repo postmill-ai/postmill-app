@@ -20,7 +20,7 @@ import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboar
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
-import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import { applyTemplateContent, type TemplatePost } from '@postmill-ai/frontend/components/composer/template.content';
 import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
@@ -58,6 +58,7 @@ interface SignatureItem {
 interface ComposerLibraryModalProps {
   onLoadDraft: (group: string) => void;
   onClose: () => void;
+  templateFallbackPosts?: TemplatePost[];
 }
 
 const TAB_ORDER: Tab[] = ['drafts', 'templates', 'signatures'];
@@ -90,6 +91,7 @@ const stripHtml = (html: string) =>
 export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   onLoadDraft,
   onClose,
+  templateFallbackPosts = [],
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -240,14 +242,19 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       } catch {
         // applyTemplateContent handles malformed template content.
       }
-      applyTemplateContent(template.content, integrations, {
-        reset,
-        addOrRemoveSelectedIntegration,
-        addRemoveInternal,
-        setGlobalValue,
-        setInternalValue,
-        setCurrent,
-      });
+      applyTemplateContent(
+        template.content,
+        integrations,
+        {
+          reset,
+          addOrRemoveSelectedIntegration,
+          addRemoveInternal,
+          setGlobalValue,
+          setInternalValue,
+          setCurrent,
+        },
+        templateFallbackPosts
+      );
       // applyTemplateContent resets the store first; restore the composer
       // session context afterwards. A template's own valid interval wins over
       // the interval that happened to be open in the composer.
@@ -262,6 +269,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     },
     [
       integrations,
+      templateFallbackPosts,
       brandId,
       campaignId,
       date,
