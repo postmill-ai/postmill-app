@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - young-exempt@2.0.0
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  - trust-exempt@2.0.0

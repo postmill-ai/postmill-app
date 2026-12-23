@@ -7,9 +7,11 @@
 # Every one of them COMPILED fine — the existing Build workflow (plain `pnpm install`,
 # `pnpm run build`) passed and the image was tagged and deployed without ever booting.
 #
-# This guard adds the two checks that would have caught it:
+# This guard adds the checks that would have caught it:
 #   1. lockfile-drift  — `pnpm install --frozen-lockfile` fails on drift (the #1 root cause)
-#   2. backend-boot    — actually boots the backend against ephemeral Postgres+Redis and
+#   2. release-policy  — new or changed lockfile entries are checked against npm publish times
+#                        and historical trusted-publisher/provenance evidence
+#   3. backend-boot    — actually boots the backend against ephemeral Postgres+Redis and
 #                        asserts it binds and answers (401, not a 502/crash-loop)
 
 name: Boot Guard
@@ -58,10 +60,32 @@ jobs:
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages
 
+      - name: Install dependencies without lifecycle scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Test lockfile release policy checker
+        run: node --test tools/check-lockfile-policy.test.mjs
+
+      - name: Enforce release policy on changed lockfile entries
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ -n "$GITHUB_BASE_REF" ]; then
+            BASE_REF="origin/$GITHUB_BASE_REF"
+          elif [ "$GITHUB_EVENT_NAME" = 'merge_group' ] && [[ "$MERGE_GROUP_BASE" =~ [1-9a-f] ]]; then
+            BASE_REF="$MERGE_GROUP_BASE"
+          elif [ "$GITHUB_EVENT_NAME" = 'push' ] && [[ "$EVENT_BEFORE" =~ [1-9a-f] ]]; then
+            BASE_REF="$EVENT_BEFORE"
+          else
+            BASE_REF='HEAD^'
+          fi
+          node tools/check-lockfile-policy.mjs --base "$BASE_REF"
+
       - name: Assert lockfile matches package.json (frozen install)
         run: pnpm install --frozen-lockfile
 
-      - name: Assert no drift after re-resolution
+      - name: Assert no manifest drift after lockfile re-resolution
         run: |
           pnpm install --lockfile-only
           if ! git diff --exit-code pnpm-lock.yaml; then
@@ -70,6 +94,7 @@ jobs:
           fi
 
   backend-boot:
+    needs: lockfile-drift
     # Catches #1-#4: backend boot crashes (telegram ESM, ProviderHealthService DI,
     # IdempotencyFactory, path-to-regexp wildcards). Compiling is not booting.
     runs-on: ubuntu-latest

@@ -1,0 +1,40 @@
+lockfileVersion: '9.0'
+
+packages:
+  unchanged@1.0.0:
+    resolution: {integrity: sha512-unchanged}
+
+  peer-only@1.0.0:
+    resolution: {integrity: sha512-peer}
+
+  young@1.0.0:
+    resolution: {integrity: sha512-young-old}
+
+  young-exempt@1.0.0:
+    resolution: {integrity: sha512-young-exempt-old}
+
+  provenance-loss@1.0.0:
+    resolution: {integrity: sha512-provenance-old}
+
+  trusted-loss@1.0.0:
+    resolution: {integrity: sha512-trusted-old}
+
+  trust-exempt@1.0.0:
+    resolution: {integrity: sha512-trust-exempt-old}
+
+  prerelease-trust@1.0.0:
+    resolution: {integrity: sha512-prerelease-old}
+
+  old-package@1.0.0:
+    resolution: {integrity: sha512-old-package-old}
+
+  integrity-change@1.0.0:
+    resolution: {integrity: sha512-before}
+
+  metadata-only@1.0.0:
+    resolution: {integrity: sha512-metadata, lockfileVersion: 1}
+
+  'git-package@git+ssh://git@github.com/example/repo.git':
+    resolution: {integrity: sha512-git}
+
+snapshots: {}

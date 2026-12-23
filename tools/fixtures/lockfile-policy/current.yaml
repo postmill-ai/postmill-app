@@ -1,0 +1,61 @@
+lockfileVersion: '9.0'
+
+packages:
+  unchanged@1.0.0:
+    resolution: {integrity: sha512-unchanged}
+
+  'peer-only@1.0.0(react@19.2.7)':
+    resolution: {integrity: sha512-peer}
+
+  young@2.0.0:
+    resolution: {integrity: sha512-young-new}
+
+  young-exempt@2.0.0:
+    resolution: {integrity: sha512-young-exempt-new}
+
+  provenance-loss@2.0.0:
+    resolution: {integrity: sha512-provenance-new}
+
+  trusted-loss@2.0.0:
+    resolution: {integrity: sha512-trusted-new}
+
+  trust-exempt@2.0.0:
+    resolution: {integrity: sha512-trust-exempt-new}
+
+  prerelease-trust@2.0.0:
+    resolution: {integrity: sha512-prerelease-new}
+
+  old-package@2.0.0:
+    resolution: {integrity: sha512-old-package-new}
+
+  integrity-change@1.0.0:
+    resolution: {integrity: sha512-after}
+
+  '@scope/new@1.0.0':
+    resolution: {integrity: sha512-scoped}
+
+  remote-tarball@1.0.0:
+    resolution: {integrity: sha512-remote, tarball: https://evil.example/remote.tgz}
+
+  repo-package@1.0.0:
+    resolution: {integrity: sha512-repo, repo: https://github.com/example/repo.git}
+
+  workspace-directory@file:libraries/workspace-directory:
+    resolution: {directory: libraries/workspace-directory, type: directory}
+
+  workspace-link@link:libraries/workspace-link:
+    resolution: {directory: libraries/workspace-link, type: directory}
+
+  metadata-only@1.0.0:
+    resolution: {integrity: sha512-metadata, lockfileVersion: 2}
+
+  'git-package@git+ssh://git@github.com/example/repo.git':
+    resolution: {integrity: sha512-git}
+
+  'new-git@https://github.com/example/repo.git':
+    resolution: {integrity: sha512-new-git}
+
+  'file-tarball@file:vendor/foo.tgz':
+    resolution: {tarball: file:vendor/foo.tgz}
+
+snapshots: {}
