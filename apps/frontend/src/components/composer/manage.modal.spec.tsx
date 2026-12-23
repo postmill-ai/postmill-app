@@ -810,6 +810,27 @@ describe('ManageModal', () => {
     expect(postedBody.posts[0].group).not.toBe('group-1');
   });
 
+  it('reuses the group when re-saving an existing channel-less draft', async () => {
+    h.existing = {
+      group: 'draft-group',
+      integration: undefined,
+      posts: [{ id: 'post-1', state: 'DRAFT' }],
+    };
+    h.state.selectedIntegrations = [];
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].group).toBe('draft-group');
+  });
+
   it('saves a mixed group edit from the healthy channel under a fresh group', async () => {
     h.existing = {
       group: 'group-1',

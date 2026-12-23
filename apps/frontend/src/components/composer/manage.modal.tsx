@@ -252,6 +252,55 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         .sort(),
     [selectedIntegrations]
   );
+  const templateFallbackPosts = useMemo(() => {
+    const connected = props.integrations || [];
+    if (
+      !existingData.group ||
+      !existingData.integration ||
+      !connected.some((item) => item.id === existingData.integration)
+    ) {
+      return [];
+    }
+    const rootPosts = (existingData.posts || []).filter(
+      (post: any) => !post.parentPostId
+    );
+    const hasUnavailableChannel = rootPosts.some((post: any) => {
+      const integrationId = post.integration?.id || post.integrationId;
+      return (
+        !!integrationId &&
+        !connected.some((item) => item.id === integrationId)
+      );
+    });
+    if (hasUnavailableChannel) return [];
+    return rootPosts.flatMap((post: any) => {
+      const integrationId = post.integration?.id || post.integrationId;
+      if (
+        !integrationId ||
+        !connected.some((item) => item.id === integrationId)
+      ) {
+        return [];
+      }
+      let settings = post.settings;
+      if (!settings || typeof settings !== 'object') {
+        try {
+          settings = JSON.parse(post.settings || '{}');
+        } catch {
+          settings = existingData.settings;
+        }
+      }
+      return [
+        {
+          ...post,
+          integration: { id: integrationId },
+          settings:
+            settings && typeof settings === 'object'
+              ? settings
+              : existingData.settings,
+        },
+      ];
+    });
+  }, [existingData, props.integrations]);
+
   const { data: defaultPostDate } = useDefaultPostDate(
     !!props.autoDate,
     selectedIntegrationIds,
@@ -310,7 +359,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         existingData.group &&
         !isDisconnectedRecovery &&
         !hasUnavailableGroupChannel &&
-        !(type === 'draft' && selectedIntegrations.length === 0)
+        !(type === 'draft' &&
+          selectedIntegrations.length === 0 &&
+          existingData.integration &&
+          !isDisconnectedRecovery)
           ? existingData.group
           : (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {
@@ -1564,6 +1616,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                             // modal-mounted (no-op on the route composer).
                             children: (close) => (
                               <ComposerLibraryModal
+                                templateFallbackPosts={templateFallbackPosts}
                                 onLoadDraft={(group) => {
                                   if (props.onLoadDraft) {
                                     props.onLoadDraft(group);
