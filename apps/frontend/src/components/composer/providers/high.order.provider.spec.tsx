@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   openModal: vi.fn(),
   mutate: vi.fn(),
   programmaticWrite: vi.fn(),
+  secondaryProgrammaticWrite: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -223,6 +224,30 @@ const ProgrammaticProvider = withProvider({
   postComment: PostComment.ALL,
   minimumCharacters: [],
   SettingsComponent: ProgrammaticSettings,
+  maximumCharacters: 100,
+});
+
+const AttributionScopeSettings = () => {
+  const { register, setValue } = useFormContext();
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue('post_type', 'story', { shouldDirty: true })
+  );
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('title', 'Initialized title', { shouldDirty: true })
+  );
+  return (
+    <>
+      <button data-testid="unregistered-interaction" name="notRegistered" />
+      <button data-testid="nameless-interaction" />
+      <input aria-label="Scope title" {...register('title')} />
+    </>
+  );
+};
+
+const AttributionScopeProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: AttributionScopeSettings,
   maximumCharacters: 100,
 });
 
@@ -417,6 +442,39 @@ const renderDeferredProvider = () => {
   return ref;
 };
 
+const renderAttributionScopeProvider = (namedOuterWrapper = false) => {
+  const scopedChannel = {
+    ...channel,
+    id: 'attribution-scope-channel',
+    identifier: 'attribution-scope-test',
+  };
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([scopedChannel]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(scopedChannel, {
+    post_type: 'post',
+    title: '',
+  });
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  if (namedOuterWrapper) {
+    const outer = document.createElement('div');
+    outer.setAttribute('name', 'title');
+    outer.dataset.testid = 'named-outer';
+    outer.appendChild(settingsRoot);
+    document.body.appendChild(outer);
+  } else {
+    document.body.appendChild(settingsRoot);
+  }
+  mocks.swr.mockImplementation(() => ({
+    data: { internalPlugs: [] },
+    isLoading: false,
+  }));
+  render(<AttributionScopeProvider id={scopedChannel.id} ref={ref} />);
+  return ref;
+};
+
 const renderThreadsSettings = (savedPlugs: any[] = []) => {
   useLaunchStore.getState().reset();
   useLaunchStore.getState().setAllIntegrations([threadsChannel]);
@@ -468,6 +526,7 @@ describe('withProvider selection lifecycle', () => {
   afterEach(() => {
     cleanup();
     document.querySelector('#social-settings')?.remove();
+    document.querySelector('[data-testid="named-outer"]')?.remove();
     useLaunchStore.getState().reset();
   });
 
@@ -693,6 +752,34 @@ describe('withProvider selection lifecycle', () => {
       options: ['A'],
       duration: 24,
     });
+  });
+
+  it('claims at most one write for an unregistered interaction name', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('unregistered-interaction'));
+    act(() => {
+      mocks.programmaticWrite();
+      mocks.secondaryProgrammaticWrite();
+    });
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('Initialized title');
+  });
+
+  it('treats a nameless control inside a named outer wrapper as nameless', async () => {
+    const ref = renderAttributionScopeProvider(true);
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('nameless-interaction'));
+    act(() => {
+      mocks.programmaticWrite();
+      mocks.secondaryProgrammaticWrite();
+    });
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('Initialized title');
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {

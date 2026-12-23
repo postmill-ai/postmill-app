@@ -321,12 +321,17 @@ export const withProvider = function <T extends object>(params: {
         if (target === event.currentTarget) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
+        const namedTarget = target?.closest('[name]');
+        const name =
+          namedTarget && event.currentTarget.contains(namedTarget)
+            ? namedTarget.getAttribute('name')
+            : null;
         // Slow network writes beyond this bound are treated as initialization.
         const timeout = setTimeout(() => {
           pendingUserInteractions.current.delete(id);
         }, USER_INTERACTION_WINDOW_MS);
         pendingUserInteractions.current.set(id, {
-          name: target?.closest('[name]')?.getAttribute('name') || null,
+          name,
           timeout,
         });
       },
@@ -441,7 +446,10 @@ export const withProvider = function <T extends object>(params: {
               );
             }
             earlyEditedSettings.current.add(key);
-            if (!interactionName) {
+            if (
+              !interactionName ||
+              !get(form.control._fields, interactionName)
+            ) {
               clearTimeout(interaction.timeout);
               pendingUserInteractions.current.delete(id);
             }
