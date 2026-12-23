@@ -513,20 +513,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     loadedShortLink.current = shortLinkEnabled;
   }
 
-  const providerFormsReady = selectedIntegrations.every((selected) => {
-    if (
-      !Providers.some(
-        (provider) => provider.identifier === selected.integration.identifier
-      ) ||
-      !selected.ref
-    ) {
-      return true;
-    }
-    return (
-      !!selected.ref.current &&
-      selected.ref.current.isSettingsReady?.() !== false
-    );
-  });
+  const providerFormReadiness = useMemo(() => {
+    void settingsRevision;
+    return selectedIntegrations.map((selected) => ({
+      id: selected.integration.id,
+      ready:
+        !Providers.some(
+          (provider) => provider.identifier === selected.integration.identifier
+        ) ||
+        !selected.ref ||
+        (!!selected.ref.current &&
+          selected.ref.current.isSettingsReady?.() !== false),
+    }));
+  }, [selectedIntegrations, settingsRevision]);
+  const providerFormsReady = providerFormReadiness.every(
+    ({ ready }) => ready
+  );
+  const providerChannelSet = providerFormReadiness
+    .map(({ id }) => id)
+    .sort()
+    .join('\n');
   const designFormatsReady = global.every(
     (value) => !value.media.length || designFormatReadiness?.[value.id]
   );
@@ -590,8 +596,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
   const [dirtyBaselineRevision, setDirtyBaselineRevision] = useState(0);
   const previousDirtySnapshot = useRef(currentDirtySnapshot);
-  const previousProviderFormsReady = useRef(providerFormsReady);
-  const providerRecoveryStartedClean = useRef(false);
+  const previousProviderFormReadiness = useRef(providerFormReadiness);
+  const previousProviderChannelSet = useRef(providerChannelSet);
+  const providerRecoveryChannels = useRef(new Set<string>());
   const previousDesignAttachments = useRef(designAttachments);
   const createDirtyBaselineSnapshot = useCallback(
     (state: ComposerDirtyState) =>
@@ -628,38 +635,73 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   }, [providerFormsReady, designFormatsReady, createDirtyBaselineSnapshot]);
 
   useLayoutEffect(() => {
-    const providerDataStarted =
-      previousProviderFormsReady.current && !providerFormsReady;
-    const providerDataRecovered =
-      !previousProviderFormsReady.current && providerFormsReady;
+    const providerChannelsUnchanged =
+      previousProviderChannelSet.current === providerChannelSet;
+    const previousReadiness = new Map(
+      previousProviderFormReadiness.current.map(({ id, ready }) => [id, ready])
+    );
+    const recoveredChannels: string[] = [];
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
-    if (providerDataStarted) {
-      providerRecoveryStartedClean.current =
+    if (!providerChannelsUnchanged) {
+      providerRecoveryChannels.current.clear();
+    } else {
+      const baselineClean =
         dirtyBaselineCaptured.current &&
         !isComposerDirty(
           initialDirtySnapshot.current,
           previousDirtySnapshot.current
         );
+      for (const current of providerFormReadiness) {
+        const previous = previousReadiness.get(current.id);
+        if (previous === true && !current.ready) {
+          if (baselineClean) {
+            providerRecoveryChannels.current.add(current.id);
+          } else {
+            providerRecoveryChannels.current.delete(current.id);
+          }
+        }
+        if (
+          previous === false &&
+          current.ready &&
+          providerRecoveryChannels.current.delete(current.id)
+        ) {
+          recoveredChannels.push(current.id);
+        }
+      }
     }
-    const recoveryStartedClean = providerDataRecovered
-      ? providerRecoveryStartedClean.current
-      : !isComposerDirty(
-          initialDirtySnapshot.current,
-          previousDirtySnapshot.current
-        );
+    const foldDesignData =
+      designDataRecovered &&
+      !isComposerDirty(
+        initialDirtySnapshot.current,
+        previousDirtySnapshot.current
+      );
     if (
       dirtyBaselineCaptured.current &&
-      (providerDataRecovered || designDataRecovered) &&
-      recoveryStartedClean
+      (recoveredChannels.length > 0 || foldDesignData)
     ) {
       const baseline = dirtyBaselineState.current;
       const baselineState = {
         ...baseline,
-        channels: providerDataRecovered
-          ? latestDirtyState.current.channels
-          : baseline.channels,
-        designAttachments: designDataRecovered
+        channels: baseline.channels.map((channel) => {
+          if (!recoveredChannels.includes(channel.id)) return channel;
+          const currentSettings =
+            latestDirtyState.current.channels.find(
+              ({ id }) => id === channel.id
+            )?.settings ?? {};
+          return {
+            ...channel,
+            settings: Object.fromEntries([
+              ...Object.entries(channel.settings || {}).filter(
+                ([key]) => !key.startsWith('plug--')
+              ),
+              ...Object.entries(currentSettings).filter(([key]) =>
+                key.startsWith('plug--')
+              ),
+            ]),
+          };
+        }),
+        designAttachments: foldDesignData
           ? latestDirtyState.current.designAttachments
           : baseline.designAttachments,
       };
@@ -668,10 +710,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setDirtyBaselineRevision((revision) => revision + 1);
     }
     previousDirtySnapshot.current = currentDirtySnapshot;
-    previousProviderFormsReady.current = providerFormsReady;
+    previousProviderFormReadiness.current = providerFormReadiness;
+    previousProviderChannelSet.current = providerChannelSet;
     previousDesignAttachments.current = designAttachments;
   }, [
-    providerFormsReady,
+    providerFormReadiness,
+    providerChannelSet,
     designAttachments,
     currentDirtySnapshot,
     createDirtyBaselineSnapshot,
