@@ -18,138 +18,237 @@ const NESTJS_LIBRARY_ROUTES = [
 ];
 const throughNestjsLibraries = (suffix) =>
   NESTJS_LIBRARY_ROUTES.map((route) => `${route}>${suffix}`);
-const withSuffixPackages = (prefixes, suffixPackages) =>
-  Object.fromEntries(prefixes.map((prefix) => [prefix, suffixPackages]));
+const withRouteEdges = (prefixes, routeEdges) =>
+  Object.fromEntries(prefixes.map((prefix) => [prefix, routeEdges]));
 const COPILOTKIT_TEAMS_ROUTE =
   '@copilotkit/runtime>@copilotkit/channels-intelligence>@copilotkit/channels-teams>@microsoft/agents-hosting';
-const MASTRA_ZOD_SUFFIX_PACKAGES = [
-  '@ag-ui/a2ui-middleware',
-  '@ag-ui/client',
-  '@ag-ui/core',
-  '@ag-ui/encoder',
-  '@ag-ui/langgraph',
-  '@ag-ui/mcp-apps-middleware',
-  '@ag-ui/mcp-middleware',
-  '@ag-ui/proto',
-  '@ai-sdk/anthropic',
-  '@ai-sdk/gateway',
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-  '@ai-sdk/mcp',
-  '@ai-sdk/openai',
-  '@ai-sdk/openai-compatible',
-  '@ai-sdk/provider-utils',
-  '@ai-sdk/ui-utils',
-  '@copilotkit/channels-core',
-  '@copilotkit/channels-intelligence',
-  '@copilotkit/channels-slack',
-  '@copilotkit/channels-teams',
-  '@copilotkit/channels-ui',
-  '@copilotkit/core',
-  '@copilotkit/runtime',
-  '@copilotkit/shared',
-  '@langchain/community',
-  '@mastra/client-js',
-  '@mastra/core',
-  '@mastra/schema-compat',
-  '@microsoft/agents-activity',
-  '@microsoft/agents-hosting',
-  '@microsoft/agents-telemetry',
-  '@modelcontextprotocol/sdk',
-  'ai',
-  'chromium-bidi',
-  'puppeteer',
-  'puppeteer-core',
-  'zod',
-  'zod-from-json-schema',
-  'zod-to-json-schema',
-];
-const ATPROTO_ZOD_SUFFIX_PACKAGES = [
-  '@atproto/common-web',
-  '@atproto/lexicon',
-  '@atproto/xrpc',
-  'zod',
-];
-const PUPPETEER_ZOD_SUFFIX_PACKAGES = [
-  'chromium-bidi',
-  'puppeteer-core',
-  'zod',
-];
-const BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES = [
-  '@ag-ui/a2ui-middleware',
-  '@ag-ui/client',
-  '@ag-ui/core',
-  '@ag-ui/encoder',
-  '@ag-ui/langgraph',
-  '@ag-ui/mcp-apps-middleware',
-  '@ag-ui/mcp-middleware',
-  '@ag-ui/proto',
-  '@ai-sdk/anthropic',
-  '@ai-sdk/gateway',
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-  '@ai-sdk/mcp',
-  '@ai-sdk/openai',
-  '@ai-sdk/openai-compatible',
-  '@ai-sdk/provider-utils',
-  '@copilotkit/channels-core',
-  '@copilotkit/channels-intelligence',
-  '@copilotkit/channels-slack',
-  '@copilotkit/channels-teams',
-  '@copilotkit/channels-ui',
-  '@copilotkit/core',
-  '@copilotkit/shared',
-  '@langchain/community',
-  '@microsoft/agents-activity',
-  '@microsoft/agents-hosting',
-  '@microsoft/agents-telemetry',
-  '@modelcontextprotocol/sdk',
-  'ai',
-  'chromium-bidi',
-  'puppeteer',
-  'puppeteer-core',
-  'zod',
-  'zod-to-json-schema',
-];
-const FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES = [
-  '@a2ui/web_core',
-  '@ag-ui/client',
-  '@ag-ui/core',
-  '@ag-ui/encoder',
-  '@ag-ui/proto',
-  '@copilotkit/a2ui-renderer',
-  '@copilotkit/core',
-  '@copilotkit/runtime-client-gql',
-  '@copilotkit/shared',
-  '@copilotkit/web-inspector',
-  'zod',
-  'zod-to-json-schema',
-];
-const COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES = [
-  '@ag-ui/client',
-  '@ag-ui/core',
-  '@ag-ui/encoder',
-  '@ag-ui/proto',
-  'zod',
-  'zod-to-json-schema',
-];
-const NEYNAR_ZOD_SUFFIX_PACKAGES = [
-  '@farcaster/miniapp-core',
-  '@farcaster/miniapp-sdk',
-  '@farcaster/quick-auth',
-  'abitype',
-  'ox',
-  'zod',
-];
-const DOMUTILS_SUFFIX_PACKAGES = [
-  '@langchain/classic',
-  'cheerio',
-  'cheerio-select',
-  'css-select',
-  'domutils',
-  'html-to-text',
-  'htmlparser2',
-];
+const COPILOTKIT_ZOD_EDGES = {
+  '@ag-ui/a2ui-middleware': ['@ag-ui/client'],
+  '@ag-ui/client': ['@ag-ui/core', '@ag-ui/encoder', '@ag-ui/proto', 'zod'],
+  '@ag-ui/core': ['zod'],
+  '@ag-ui/encoder': ['@ag-ui/core', '@ag-ui/proto'],
+  '@ag-ui/langgraph': ['@ag-ui/client', '@ag-ui/core'],
+  '@ag-ui/mcp-apps-middleware': ['@ag-ui/client', '@modelcontextprotocol/sdk'],
+  '@ag-ui/mcp-middleware': ['@ag-ui/client', '@modelcontextprotocol/sdk'],
+  '@ag-ui/proto': ['@ag-ui/core'],
+  '@ai-sdk/anthropic': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/gateway': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/google': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/google-vertex': [
+    '@ai-sdk/anthropic',
+    '@ai-sdk/google',
+    '@ai-sdk/openai-compatible',
+    '@ai-sdk/provider-utils',
+    'zod',
+  ],
+  '@ai-sdk/mcp': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/openai': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/openai-compatible': ['@ai-sdk/provider-utils', 'zod'],
+  '@ai-sdk/provider-utils': ['zod'],
+  '@copilotkit/channels-core': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@copilotkit/channels-ui',
+    '@copilotkit/core',
+    '@copilotkit/shared',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/channels-intelligence': [
+    '@ag-ui/client',
+    '@copilotkit/channels-core',
+    '@copilotkit/channels-slack',
+    '@copilotkit/channels-teams',
+    '@copilotkit/channels-ui',
+  ],
+  '@copilotkit/channels-slack': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@copilotkit/channels-core',
+    '@copilotkit/channels-ui',
+    '@copilotkit/core',
+    '@copilotkit/shared',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/channels-teams': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@copilotkit/channels-core',
+    '@copilotkit/channels-ui',
+    '@copilotkit/core',
+    '@copilotkit/shared',
+    '@microsoft/agents-activity',
+    '@microsoft/agents-hosting',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/channels-ui': ['@copilotkit/shared'],
+  '@copilotkit/core': [
+    '@ag-ui/client',
+    '@copilotkit/shared',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/runtime': [
+    '@ag-ui/a2ui-middleware',
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@ag-ui/encoder',
+    '@ag-ui/langgraph',
+    '@ag-ui/mcp-apps-middleware',
+    '@ag-ui/mcp-middleware',
+    '@ai-sdk/anthropic',
+    '@ai-sdk/google',
+    '@ai-sdk/google-vertex',
+    '@ai-sdk/mcp',
+    '@ai-sdk/openai',
+    '@copilotkit/channels-core',
+    '@copilotkit/channels-intelligence',
+    '@copilotkit/shared',
+    '@langchain/community',
+    '@modelcontextprotocol/sdk',
+    'ai',
+    'zod',
+  ],
+  '@copilotkit/shared': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@langchain/community': ['puppeteer'],
+  '@microsoft/agents-activity': ['zod'],
+  '@microsoft/agents-hosting': [
+    '@microsoft/agents-activity',
+    '@microsoft/agents-telemetry',
+    'zod',
+  ],
+  '@microsoft/agents-telemetry': ['@microsoft/agents-activity'],
+  '@modelcontextprotocol/sdk': ['zod', 'zod-to-json-schema'],
+  ai: ['@ai-sdk/gateway', '@ai-sdk/provider-utils', 'zod'],
+  'chromium-bidi': ['zod'],
+  puppeteer: ['chromium-bidi', 'puppeteer-core'],
+  'puppeteer-core': ['chromium-bidi'],
+  'zod-to-json-schema': ['zod'],
+};
+const MASTRA_ZOD_EDGES = {
+  ...COPILOTKIT_ZOD_EDGES,
+  '@ag-ui/mastra': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@ai-sdk/ui-utils',
+    '@copilotkit/runtime',
+    '@mastra/client-js',
+    'zod',
+  ],
+  '@ai-sdk/ui-utils': [
+    '@ai-sdk/provider-utils',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@mastra/client-js': ['@mastra/core', '@mastra/schema-compat'],
+  '@mastra/core': ['@mastra/schema-compat'],
+  '@mastra/schema-compat': ['zod-from-json-schema'],
+  'zod-from-json-schema': ['zod'],
+};
+const ATPROTO_ZOD_EDGES = {
+  '@atproto/api': [
+    '@atproto/common-web',
+    '@atproto/lexicon',
+    '@atproto/xrpc',
+    'zod',
+  ],
+  '@atproto/common-web': ['zod'],
+  '@atproto/lexicon': ['@atproto/common-web', 'zod'],
+  '@atproto/xrpc': ['@atproto/lexicon', 'zod'],
+};
+const PUPPETEER_ZOD_EDGES = {
+  'chromium-bidi': ['zod'],
+  puppeteer: ['chromium-bidi', 'puppeteer-core'],
+  'puppeteer-core': ['chromium-bidi'],
+};
+const FRONTEND_COPILOTKIT_CORE_ZOD_EDGES = {
+  '@a2ui/web_core': ['zod', 'zod-to-json-schema'],
+  '@ag-ui/client': ['@ag-ui/core', '@ag-ui/encoder', '@ag-ui/proto', 'zod'],
+  '@ag-ui/core': ['zod'],
+  '@ag-ui/encoder': ['@ag-ui/core', '@ag-ui/proto'],
+  '@ag-ui/proto': ['@ag-ui/core'],
+  '@copilotkit/a2ui-renderer': [
+    '@a2ui/web_core',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/core': ['@ag-ui/client', '@copilotkit/shared'],
+  '@copilotkit/react-core': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    '@copilotkit/a2ui-renderer',
+    '@copilotkit/core',
+    '@copilotkit/runtime-client-gql',
+    '@copilotkit/shared',
+    '@copilotkit/web-inspector',
+  ],
+  '@copilotkit/runtime-client-gql': ['@copilotkit/shared'],
+  '@copilotkit/shared': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  '@copilotkit/web-inspector': [
+    '@ag-ui/client',
+    '@copilotkit/core',
+    '@copilotkit/shared',
+  ],
+  'zod-to-json-schema': ['zod'],
+};
+const COPILOTKIT_SHARED_ZOD_EDGES = {
+  '@ag-ui/client': ['@ag-ui/core', '@ag-ui/encoder', '@ag-ui/proto', 'zod'],
+  '@ag-ui/core': ['zod'],
+  '@ag-ui/encoder': ['@ag-ui/core', '@ag-ui/proto'],
+  '@ag-ui/proto': ['@ag-ui/core'],
+  '@copilotkit/shared': [
+    '@ag-ui/client',
+    '@ag-ui/core',
+    'zod',
+    'zod-to-json-schema',
+  ],
+  'zod-to-json-schema': ['zod'],
+};
+const NEYNAR_ZOD_EDGES = {
+  '@farcaster/miniapp-core': ['ox', 'zod'],
+  '@farcaster/miniapp-sdk': [
+    '@farcaster/miniapp-core',
+    '@farcaster/quick-auth',
+  ],
+  '@farcaster/quick-auth': ['zod'],
+  '@neynar/react': ['@farcaster/miniapp-sdk'],
+  abitype: ['zod'],
+  ox: ['abitype'],
+};
+const LANGCHAIN_DOMUTILS_EDGES = {
+  '@langchain/classic': ['cheerio'],
+  '@langchain/community': [
+    '@langchain/classic',
+    'cheerio',
+    'html-to-text',
+  ],
+  cheerio: ['cheerio-select', 'domutils', 'htmlparser2'],
+  'cheerio-select': ['css-select', 'domutils'],
+  'css-select': ['domutils'],
+  'html-to-text': ['htmlparser2'],
+  htmlparser2: ['domutils'],
+};
+const RAG_DOMUTILS_EDGES = {
+  '@reaatech/hybrid-rag-ingestion': ['cheerio'],
+  cheerio: ['cheerio-select', 'domutils', 'htmlparser2'],
+  'cheerio-select': ['css-select', 'domutils'],
+  'css-select': ['domutils'],
+  htmlparser2: ['domutils'],
+};
+const EMAIL_DOMUTILS_EDGES = {
+  'html-to-text': ['htmlparser2'],
+  htmlparser2: ['domutils'],
+};
 const LANGCHAIN_DOMUTILS_PREFIXES = [
   ...throughNestjsLibraries(
     '@ag-ui/mastra>@copilotkit/runtime>@langchain/community',
@@ -168,100 +267,91 @@ const EMAIL_DOMUTILS_PREFIXES = [
   '@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
   'postmill-backend>@postmill-ai/provider-resend>resend>@react-email/render>html-to-text',
 ];
-const DOMUTILS_ROUTE_SUFFIXES = {
-  ...withSuffixPackages(
-    LANGCHAIN_DOMUTILS_PREFIXES,
-    DOMUTILS_SUFFIX_PACKAGES,
-  ),
-  ...withSuffixPackages(RAG_DOMUTILS_PREFIXES, [
-    'cheerio',
-    'cheerio-select',
-    'css-select',
-    'domutils',
-    'htmlparser2',
-  ]),
-  ...withSuffixPackages(EMAIL_DOMUTILS_PREFIXES, [
-    'domutils',
-    'htmlparser2',
-  ]),
-  'postmill-extension>@crxjs/vite-plugin>node-html-parser': [
-    'css-select',
-    'domutils',
-  ],
-  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': [
-    'css-select',
-    'domutils',
-  ],
+const DOMUTILS_ROUTE_EDGES = {
+  ...withRouteEdges(LANGCHAIN_DOMUTILS_PREFIXES, LANGCHAIN_DOMUTILS_EDGES),
+  ...withRouteEdges(RAG_DOMUTILS_PREFIXES, RAG_DOMUTILS_EDGES),
+  ...withRouteEdges(EMAIL_DOMUTILS_PREFIXES, EMAIL_DOMUTILS_EDGES),
+  'postmill-extension>@crxjs/vite-plugin>node-html-parser': {
+    'css-select': ['domutils'],
+    'node-html-parser': ['css-select'],
+  },
+  'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo': {
+    'css-select': ['domutils'],
+    svgo: ['css-select'],
+  },
 };
 
 export const AUDIT_ALLOWLIST = [
   {
     url: 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5',
-    routeSuffixes: {
-      ...withSuffixPackages(
+    routeEdges: {
+      ...withRouteEdges(
         throughNestjsLibraries('@ag-ui/mastra'),
-        MASTRA_ZOD_SUFFIX_PACKAGES,
+        MASTRA_ZOD_EDGES,
       ),
-      ...withSuffixPackages(
+      ...withRouteEdges(
         throughNestjsLibraries('@atproto/api'),
-        ATPROTO_ZOD_SUFFIX_PACKAGES,
+        ATPROTO_ZOD_EDGES,
       ),
-      ...withSuffixPackages(
+      ...withRouteEdges(
         [
           ...throughNestjsLibraries('@langchain/community>puppeteer'),
           ...throughNestjsLibraries('puppeteer'),
         ],
-        PUPPETEER_ZOD_SUFFIX_PACKAGES,
+        PUPPETEER_ZOD_EDGES,
       ),
       'postmill-backend>@copilotkit/runtime':
-        BACKEND_COPILOTKIT_ZOD_SUFFIX_PACKAGES,
-      ...withSuffixPackages(
+        COPILOTKIT_ZOD_EDGES,
+      ...withRouteEdges(
         [
           'postmill-frontend>@copilotkit/react-core',
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/react-core',
           'postmill-frontend>@copilotkit/react-ui>@copilotkit/react-core',
         ],
-        FRONTEND_COPILOTKIT_CORE_ZOD_SUFFIX_PACKAGES,
+        FRONTEND_COPILOTKIT_CORE_ZOD_EDGES,
       ),
-      ...withSuffixPackages(
+      ...withRouteEdges(
         [
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/runtime-client-gql>@copilotkit/shared',
           'postmill-frontend>@copilotkit/react-textarea>@copilotkit/shared',
           'postmill-frontend>@copilotkit/react-ui>@copilotkit/runtime-client-gql>@copilotkit/shared',
           'postmill-frontend>@copilotkit/react-ui>@copilotkit/shared',
         ],
-        COPILOTKIT_SHARED_ZOD_SUFFIX_PACKAGES,
+        COPILOTKIT_SHARED_ZOD_EDGES,
       ),
-      'postmill-frontend>@neynar/react': NEYNAR_ZOD_SUFFIX_PACKAGES,
+      'postmill-frontend>@neynar/react': NEYNAR_ZOD_EDGES,
     },
   },
   {
     url: 'https://github.com/advisories/GHSA-xcx6-jx8p-x3h5',
-    routeSuffixes: withSuffixPackages(
+    routeEdges: withRouteEdges(
       [
         ...throughNestjsLibraries(`@ag-ui/mastra>${COPILOTKIT_TEAMS_ROUTE}`),
         `postmill-backend>${COPILOTKIT_TEAMS_ROUTE}`,
       ],
-      ['@azure/msal-node'],
+      { '@microsoft/agents-hosting': ['@azure/msal-node'] },
     ),
   },
   {
     url: 'https://github.com/advisories/GHSA-x8rm-f576-gq67',
-    routeSuffixes: withSuffixPackages(
+    routeEdges: withRouteEdges(
       [
         ...throughNestjsLibraries('@ag-ui/mastra>@copilotkit/runtime'),
         'postmill-backend>@copilotkit/runtime',
       ],
-      ['graphql-scalars', 'type-graphql'],
+      {
+        '@copilotkit/runtime': ['graphql-scalars', 'type-graphql'],
+        'type-graphql': ['graphql-scalars'],
+      },
     ),
   },
   {
     url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
-    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
+    routeEdges: DOMUTILS_ROUTE_EDGES,
   },
   {
     url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
-    routeSuffixes: DOMUTILS_ROUTE_SUFFIXES,
+    routeEdges: DOMUTILS_ROUTE_EDGES,
   },
 ];
 
@@ -361,11 +451,13 @@ const isReviewedRoute = (route, reviewed) => {
     )
     .sort((left, right) => right.length - left.length)[0];
   if (!prefix || route === prefix) return false;
-  const suffixPackages = reviewed.get(prefix);
-  return route
-    .slice(prefix.length + 1)
-    .split('>')
-    .every((part) => suffixPackages.has(part));
+  const edges = reviewed.get(prefix);
+  let parent = prefix.split('>').at(-1);
+  for (const child of route.slice(prefix.length + 1).split('>')) {
+    if (!edges.get(parent)?.has(child)) return false;
+    parent = child;
+  }
+  return true;
 };
 
 export const findUnreviewedAuditEntries = async (
@@ -377,9 +469,14 @@ export const findUnreviewedAuditEntries = async (
     allowlist.map((entry) => [
       entry.url,
       new Map(
-        Object.entries(entry.routeSuffixes).map(([prefix, packages]) => [
+        Object.entries(entry.routeEdges).map(([prefix, edges]) => [
           prefix,
-          new Set(packages),
+          new Map(
+            Object.entries(edges).map(([parent, children]) => [
+              parent,
+              new Set(children),
+            ]),
+          ),
         ]),
       ),
     ]),
