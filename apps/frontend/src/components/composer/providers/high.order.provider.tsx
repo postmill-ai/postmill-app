@@ -288,28 +288,12 @@ export const withProvider = function <T extends object>(params: {
     );
     const baselineCaptured = useRef(false);
     const userInteractionPending = useRef(false);
-    const userInteractionTimer = useRef<ReturnType<typeof setTimeout> | null>(
-      null
-    );
-    const markUserInteraction = useCallback(() => {
+    const userInteractionName = useRef<string | null>(null);
+    const markUserInteraction = useCallback((event: React.SyntheticEvent) => {
       userInteractionPending.current = true;
-      if (userInteractionTimer.current) {
-        clearTimeout(userInteractionTimer.current);
-      }
-      userInteractionTimer.current = setTimeout(() => {
-        userInteractionPending.current = false;
-        userInteractionTimer.current = null;
-      }, 0);
+      userInteractionName.current =
+        (event.target as HTMLInputElement | null)?.name || null;
     }, []);
-
-    useEffect(
-      () => () => {
-        if (userInteractionTimer.current) {
-          clearTimeout(userInteractionTimer.current);
-        }
-      },
-      []
-    );
 
     useEffect(() => {
       initialSettings.current = structuredClone(
@@ -379,8 +363,12 @@ export const withProvider = function <T extends object>(params: {
 
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
+        const interactionName = userInteractionName.current;
+        const matchesInteraction =
+          !interactionName || interactionName === name;
         if (
           name &&
+          matchesInteraction &&
           userInteractionPending.current &&
           (!baselineCaptured.current || !settingsReady)
         ) {
@@ -391,6 +379,8 @@ export const withProvider = function <T extends object>(params: {
             );
           }
           earlyEditedSettings.current.add(key);
+          userInteractionPending.current = false;
+          userInteractionName.current = null;
         }
         previousFormValues.current = structuredClone(values);
         bumpSettingsRevision();
@@ -416,6 +406,40 @@ export const withProvider = function <T extends object>(params: {
     const preview = useCallback(() => {
       setCurrent(props.id);
     }, [props.id, setCurrent]);
+
+    const readBaselineSettings = useCallback(() => {
+      const settings = structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          form.getValues()
+        )
+      );
+      for (const key of earlyEditedSettings.current) {
+        const captured = capturedBaselineSettings.current;
+        const hasCaptured =
+          !!captured && Object.prototype.hasOwnProperty.call(captured, key);
+        const hasEditedDefault = Object.prototype.hasOwnProperty.call(
+          editedBaselineValues.current,
+          key
+        );
+        const baselineValue = hasCaptured
+          ? captured[key]
+          : hasEditedDefault
+            ? editedBaselineValues.current[key]
+            : initialSettings.current[key];
+        if (baselineValue === undefined) {
+          delete settings[key];
+        } else {
+          settings[key] = structuredClone(baselineValue);
+        }
+      }
+      return structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          settings
+        )
+      );
+    }, [form, selectedIntegration.integration.identifier]);
 
     useImperativeHandle(
       ref,
@@ -446,33 +470,31 @@ export const withProvider = function <T extends object>(params: {
         },
         isSettingsReady: () => settingsReady,
         getBaselineSettings: () => {
+          const settings = readBaselineSettings();
+          capturedBaselineSettings.current = structuredClone(settings);
+          baselineCaptured.current = true;
+          earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          previousFormValues.current = structuredClone(form.getValues());
+          return settings;
+        },
+        getRecoverySettings: () => {
+          const current = readBaselineSettings();
+          const baseline =
+            capturedBaselineSettings.current || initialSettings.current;
           const settings = structuredClone(
             sanitizeProviderSettings(
               selectedIntegration.integration.identifier,
-              form.getValues()
+              Object.fromEntries([
+                ...Object.entries(baseline).filter(
+                  ([key]) => !key.startsWith('plug--')
+                ),
+                ...Object.entries(current).filter(([key]) =>
+                  key.startsWith('plug--')
+                ),
+              ])
             )
           );
-          for (const key of earlyEditedSettings.current) {
-            const captured = capturedBaselineSettings.current;
-            const hasCaptured =
-              captured && Object.prototype.hasOwnProperty.call(captured, key);
-            const hasEditedDefault = Object.prototype.hasOwnProperty.call(
-              editedBaselineValues.current,
-              key
-            );
-            const capturedValue = hasCaptured ? captured[key] : undefined;
-            const editedDefault = hasEditedDefault
-              ? editedBaselineValues.current[key]
-              : undefined;
-            const initialValue = initialSettings.current[key];
-            const baselineValue =
-              capturedValue ?? editedDefault ?? initialValue;
-            if (baselineValue === undefined) {
-              delete settings[key];
-            } else {
-              settings[key] = structuredClone(baselineValue);
-            }
-          }
           capturedBaselineSettings.current = structuredClone(settings);
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
@@ -484,6 +506,7 @@ export const withProvider = function <T extends object>(params: {
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
           userInteractionPending.current = false;
+          userInteractionName.current = null;
         },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
@@ -510,7 +533,16 @@ export const withProvider = function <T extends object>(params: {
           return form.trigger();
         },
       }),
-      [value, form, props.id, selectedIntegration, fix, preview, settingsReady]
+      [
+        value,
+        form,
+        props.id,
+        selectedIntegration,
+        fix,
+        preview,
+        settingsReady,
+        readBaselineSettings,
+      ]
     );
 
     return (
@@ -583,6 +615,7 @@ export const withProvider = function <T extends object>(params: {
                   data-id={props.id}
                   onInputCapture={markUserInteraction}
                   onChangeCapture={markUserInteraction}
+                  onKeyDownCapture={markUserInteraction}
                   onClickCapture={markUserInteraction}
                   hidden={!current}
                   aria-label={t('platform_details', '{{platform}} details', {

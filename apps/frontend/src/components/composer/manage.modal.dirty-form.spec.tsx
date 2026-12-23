@@ -606,6 +606,48 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(false);
   });
 
+  it('keeps outside-section settings edits out of the recovery baseline', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'outside-edit-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+    act(() => {
+      useLaunchStore
+        .getState()
+        .selectedIntegrations[0].ref?.current.setFirstComment(
+          'Edited outside the settings section'
+        );
+    });
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
   it('restores retry and folds fail-then-succeed internal plugs into an untouched baseline', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('request failed');

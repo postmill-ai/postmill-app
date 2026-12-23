@@ -229,12 +229,22 @@ const SyntheticSettings = () => {
   const { register } = useFormContext();
   const field = register('tags');
   return (
-    <button
-      data-testid="synthetic-write"
-      onClick={() =>
-        field.onChange({ target: { name: 'tags', value: ['new-tag'] } })
-      }
-    />
+    <>
+      <button
+        data-testid="synthetic-write"
+        onClick={() =>
+          field.onChange({ target: { name: 'tags', value: ['new-tag'] } })
+        }
+      />
+      <button
+        data-testid="synthetic-keydown"
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            field.onChange({ target: { name: 'tags', value: ['keyboard-tag'] } });
+          }
+        }}
+      />
+    </>
   );
 };
 
@@ -491,6 +501,35 @@ describe('withProvider selection lifecycle', () => {
     render(<SyntheticProvider id={syntheticChannel.id} ref={ref} />);
 
     fireEvent.click(await screen.findByTestId('synthetic-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
+  });
+
+  it('tracks a keyboard-committed synthetic widget before readiness', async () => {
+    const syntheticChannel = {
+      ...channel,
+      id: 'synthetic-channel',
+      identifier: 'synthetic-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([syntheticChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(syntheticChannel, { tags: ['saved-tag'] });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<SyntheticProvider id={syntheticChannel.id} ref={ref} />);
+
+    fireEvent.keyDown(await screen.findByTestId('synthetic-keydown'), {
+      key: 'Enter',
+    });
     fireEvent.click(await screen.findByTestId('internal-channels-ready'));
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
