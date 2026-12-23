@@ -716,6 +716,17 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           recoveredChannels.push(current.id);
         }
       }
+      const selected = selectedIntegrations.find(
+        ({ integration }) => integration.id === current.id
+      );
+      if (
+        current.ready &&
+        dirtyBaselineCaptured.current &&
+        selected?.ref?.current?.needsRecovery?.() &&
+        !recoveredChannels.includes(current.id)
+      ) {
+        recoveredChannels.push(current.id);
+      }
     }
     const foldDesignData =
       designDataRecovered &&

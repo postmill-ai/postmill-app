@@ -1440,6 +1440,111 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(true);
   });
 
+  it('keeps saved plug configuration that the first catalog response omits', async () => {
+    h.internalPlugs = [{ identifier: 'available' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--saved--delay']
+    ).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('refolds an untouched baseline when revalidation empties the plug list', async () => {
+    h.internalPlugs = [{ identifier: 'remove-clean' }];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings['plug--remove-clean--delay']
+      ).toBeUndefined()
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('drops a recovered early-edited plug when the next response removes it', async () => {
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.holdReady = true;
+    h.internalPlugs = [{ identifier: 'early-remove' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        document.querySelector('select[name="plug--early-remove--delay"]')
+      ).not.toBeNull()
+    );
+    fireEvent.change(
+      document.querySelector('select[name="plug--early-remove--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(h.form.getValues()['plug--early-remove--delay']).toBeUndefined()
+    );
+    h.holdReady = false;
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings['plug--early-remove--delay']).toBeUndefined();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
   it('uses dirty-check normalization when recovering an empty value', async () => {
     const view = render(composer());
     await waitFor(() =>

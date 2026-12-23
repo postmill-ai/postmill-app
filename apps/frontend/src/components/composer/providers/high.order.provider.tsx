@@ -310,29 +310,34 @@ export const withProvider = function <T extends object>(params: {
     }, []);
     const previousSettingsReady = useRef<boolean | null>(null);
     const previousRecoveryData = useRef(data);
+    const recoveryRequested = useRef(false);
     useLayoutEffect(() => {
-      if (data) {
-        const identifiers = (data.internalPlugs || []).map(
-          (plug: { identifier: string }) => plug.identifier
-        );
-        for (const key of Object.keys(form.getValues())) {
-          if (
-            key.startsWith('plug--') &&
-            !identifiers.some((identifier: string) =>
-              key.startsWith(`plug--${identifier}--`)
-            )
-          ) {
-            form.unregister(key);
-          }
-        }
-      }
       const readinessDropped =
         previousSettingsReady.current === true && !settingsReady;
+      const previousPlugs = previousRecoveryData.current?.internalPlugs;
+      const nextPlugs = data?.internalPlugs;
+      const removedIdentifiers =
+        Array.isArray(previousPlugs) && Array.isArray(nextPlugs)
+          ? previousPlugs
+              .map((plug: { identifier: string }) => plug.identifier)
+              .filter(
+                (identifier: string) =>
+                  !nextPlugs.some(
+                    (plug: { identifier: string }) =>
+                      plug.identifier === identifier
+                  )
+              )
+          : [];
+      const removedKeys = Object.keys(form.getValues()).filter((key) =>
+        removedIdentifiers.some((identifier: string) =>
+          key.startsWith(`plug--${identifier}--`)
+        )
+      );
       const recoveryDataChanged =
-        previousRecoveryData.current !== data && !!data?.internalPlugs?.length;
+        previousRecoveryData.current !== data && !!nextPlugs?.length;
       if (
         preRecoverySettings.current === null &&
-        (readinessDropped || recoveryDataChanged)
+        (readinessDropped || recoveryDataChanged || removedKeys.length > 0)
       ) {
         preRecoverySettings.current = structuredClone(
           sanitizeProviderSettings(
@@ -341,9 +346,22 @@ export const withProvider = function <T extends object>(params: {
           )
         );
       }
+      for (const key of removedKeys) {
+        form.unregister(key);
+      }
+      if (removedKeys.length > 0) {
+        recoveryRequested.current = true;
+        bumpSettingsRevision();
+      }
       previousSettingsReady.current = settingsReady;
       previousRecoveryData.current = data;
-    }, [data, form, selectedIntegration.integration.identifier, settingsReady]);
+    }, [
+      data,
+      form,
+      selectedIntegration.integration.identifier,
+      settingsReady,
+      bumpSettingsRevision,
+    ]);
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
@@ -566,10 +584,12 @@ export const withProvider = function <T extends object>(params: {
           };
         },
         isSettingsReady: () => settingsReady,
+        needsRecovery: () => recoveryRequested.current,
         getBaselineSettings: () => {
           const settings = readBaselineSettings();
           capturedBaselineSettings.current = structuredClone(settings);
           preRecoverySettings.current = null;
+          recoveryRequested.current = false;
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
@@ -602,7 +622,7 @@ export const withProvider = function <T extends object>(params: {
             })
           );
           const merged = { ...baseline, ...recoveredPlugs };
-          for (const key of Object.keys(baseline)) {
+          for (const key of Object.keys(merged)) {
             if (key.startsWith('plug--') && !hasOwn(liveSettings, key)) {
               delete merged[key];
             }
@@ -615,6 +635,7 @@ export const withProvider = function <T extends object>(params: {
           );
           capturedBaselineSettings.current = structuredClone(settings);
           preRecoverySettings.current = null;
+          recoveryRequested.current = false;
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
@@ -623,6 +644,7 @@ export const withProvider = function <T extends object>(params: {
         },
         finishRecovery: () => {
           preRecoverySettings.current = null;
+          recoveryRequested.current = false;
           earlyEditedSettings.current.clear();
           editedBaselineValues.current = {};
           clearPendingUserInteractions();
