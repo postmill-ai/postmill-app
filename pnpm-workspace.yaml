@@ -3,6 +3,12 @@ packages:
   - libraries/*
   - libraries/providers/*
 
+# Wait 24 hours before resolving newly published versions. For an urgent security
+# bump, add only that package name to minimumReleaseAgeExclude in the same PR.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude: []
+trustPolicy: no-downgrade
+
 overrides:
   # nestjs-command allows yargs up to v18, whose ESM-only entry breaks its compiled
   # CJS (`require('yargs').default.scriptName` — the default export is the factory,
