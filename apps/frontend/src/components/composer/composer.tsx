@@ -149,9 +149,17 @@ export const Composer: FC<ComposerProps> = (props) => {
     group?: string;
     dateValue?: number;
   } | null>(null);
+  const ownershipSuspended = useRef(false);
+  const hasOwnedStore = useRef(false);
 
   useEffect(() => {
-    if (activeComposerInstanceId !== composerInstanceId) return;
+    if (activeComposerInstanceId !== composerInstanceId) {
+      if (hasOwnedStore.current) ownershipSuspended.current = true;
+      return;
+    }
+    const restoredSession = hasOwnedStore.current && ownershipSuspended.current;
+    hasOwnedStore.current = true;
+    ownershipSuspended.current = false;
     const dateValue = props.date?.valueOf();
     const previousDateContext = dateContext.current;
     const dateContextChanged =
@@ -167,7 +175,9 @@ export const Composer: FC<ComposerProps> = (props) => {
     }
     setAllIntegrations(props.allIntegrations || []);
     setIsCreateSet(!!props.addEditSets);
-    useLaunchStore.getState().setBrandId(props.brandId ?? null);
+    if (!restoredSession) {
+      useLaunchStore.getState().setBrandId(props.brandId ?? null);
+    }
   }, [
     props.dummy,
     props.date,

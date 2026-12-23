@@ -641,7 +641,11 @@ describe('Composer existing-data initialization', () => {
     );
   });
 
-  it('activates the newest composer and resumes the original when it closes', async () => {
+  it('restores the original session without leaking stacked campaign or date context', async () => {
+    const firstDate = dayjs('2030-06-01T10:00:00Z');
+    const firstPickedDate = dayjs('2031-03-03T10:00:00Z');
+    const secondDate = dayjs('2032-04-04T10:00:00Z');
+    const secondPickedDate = dayjs('2032-05-05T10:00:00Z');
     const composerTree = (stacked: boolean) => (
       <ExistingDataContextProvider value={{} as any}>
         <Composer
@@ -649,6 +653,8 @@ describe('Composer existing-data initialization', () => {
           allIntegrations={[channel]}
           integrations={[channel]}
           onlyValues={[{ content: '<p>Original composer</p>', image: [] }]}
+          date={firstDate}
+          brandId="brand-A"
         />
         {stacked && (
           <Composer
@@ -656,12 +662,27 @@ describe('Composer existing-data initialization', () => {
             allIntegrations={[secondChannel]}
             integrations={[secondChannel]}
             onlyValues={[{ content: '<p>Topmost composer</p>', image: [] }]}
+            date={secondDate}
+            brandId="brand-B"
           />
         )}
       </ExistingDataContextProvider>
     );
     const view = render(composerTree(false));
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    act(() => {
+      const state = useLaunchStore.getState();
+      state.setGlobalValue([
+        { id: 'draft', key: 'draft', content: 'A EDIT', delay: 0, media: [] },
+      ]);
+      state.addOrRemoveSelectedIntegration(channel, { title: 'A settings' });
+      useLaunchStore.getState().selectedIntegrations[0]!.ref!.current = {
+        getValues: () => ({ settings: { title: 'A live settings' } }),
+      };
+      state.setDate(firstPickedDate);
+      state.setDateUserPicked(true);
+      state.setCampaignId('camp-A');
+    });
     mockManageModal.mockClear();
 
     view.rerender(composerTree(true));
@@ -674,19 +695,38 @@ describe('Composer existing-data initialization', () => {
       expect(state.activeComposerInstanceId).toBe(
         state.composerInstanceQueue[1]
       );
+      expect(state.global[0]?.content).toBe('<p>Topmost composer</p>');
+      expect(state.campaignId).toBeNull();
+      expect(state.brandId).toBe('brand-B');
+      expect(state.date.toISOString()).toBe(secondDate.toISOString());
+      expect(state.dateUserPicked).toBe(false);
+    });
+    act(() => {
+      const state = useLaunchStore.getState();
+      state.setCampaignId('camp-B');
+      state.setDate(secondPickedDate);
+      state.setDateUserPicked(true);
     });
     mockManageModal.mockClear();
 
     view.rerender(composerTree(false));
     await waitFor(() => {
-      expect(mockManageModal.mock.lastCall?.[0].onlyValues).toEqual([
-        { content: '<p>Original composer</p>', image: [] },
-      ]);
       const state = useLaunchStore.getState();
       expect(state.composerInstanceQueue).toHaveLength(1);
       expect(state.activeComposerInstanceId).toBe(
         state.composerInstanceQueue[0]
       );
+      expect(state.global[0]?.content).toBe('A EDIT');
+      expect(state.selectedIntegrations.map((item) => item.integration.id)).toEqual([
+        channel.id,
+      ]);
+      expect(state.selectedIntegrations[0]?.settings).toEqual({
+        title: 'A live settings',
+      });
+      expect(state.campaignId).toBe('camp-A');
+      expect(state.brandId).toBe('brand-A');
+      expect(state.date.toISOString()).toBe(firstPickedDate.toISOString());
+      expect(state.dateUserPicked).toBe(true);
     });
   });
 
