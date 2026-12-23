@@ -48,6 +48,8 @@ export const TEMPLATE_STORE_DESTINATION_MISMATCH_MESSAGE =
 // instead of an endless redispatch loop. Override with the env var if needed.
 export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
 
+const submissionExpiryMs = (mode: string) => (mode === 'video' ? 35 : 7) * 24 * 3600 * 1000;
+
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
 // A legacy unbound row in one of these states may already have a store listing
@@ -57,6 +59,18 @@ const LEGACY_DUPLICATE_RISK_STATUSES = [
   'live', 'pending_review', 'submitted', 'processing', 'moderated', 'uncertain', 'uploading',
 ];
 const LEGACY_UNKNOWN_UPLOAD_CODE = 'upload_outcome_unknown';
+
+const TERMINAL_STORE_REFUSAL_CODES = new Set([
+  'file_unreadable', 'file_wrong_type', 'file_unsupported_format',
+  'file_inconsistent', 'file_unexpected_entry', 'doc_unreadable',
+  'doc_mode_unknown', 'doc_no_variants', 'doc_too_many_variants',
+  'doc_instance_reference', 'asset_missing', 'asset_unreferenced',
+  'preview_missing', 'render_missing', 'render_unknown_variant',
+  'render_unexpected', 'unsupported_media_type', 'submission_too_large',
+  'category_unknown', 'category_not_assignable', 'category_limit',
+  'tag_invalid', 'tag_limit', 'invalid_terms', 'idempotency_mismatch',
+  'not_found', 'not_reviewable',
+]);
 
 // Store statuses worth telling the submitter about. The dialog polls only while
 // a submission is actionable, so a member who closes it learns these outcomes
@@ -78,6 +92,8 @@ const FAILURE_COPY: Record<string, string> = {
   artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
   submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
+  store_validation_unknown: 'The store could not validate this submission with the installed version. Your files are preserved for 7 days (35 days for video submissions); update or retry after the store and install are compatible.',
+  store_validation_expired: 'This submission was kept for 7 days (35 days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.',
 };
 
 // Legacy unbound rows cannot be resumed from Sell Design, so their failure
@@ -211,6 +227,11 @@ const errorBody = async (response: Awaited<ReturnType<TemplateStoreService['requ
           ? body.message
           : 'The store refused this submission',
   };
+};
+
+const unsupportedStoreFields = (message: string) => {
+  const details = message.split(';').map((detail) => detail.trim()).filter(Boolean);
+  return details.length > 0 && details.every((detail) => /^property\s+\S+\s+should not exist$/.test(detail));
 };
 
 @Injectable()
@@ -600,7 +621,7 @@ export class TemplateStoreSubmissionService {
         storeAccountId: pairing.storeAccountId,
         renders: renders as object[],
         reservedBytes,
-        expiresAt: new Date(Date.now() + (doc.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+        expiresAt: new Date(Date.now() + submissionExpiryMs(doc.mode)),
       });
     });
     if (doc.mode === 'video') await this.reserveRenders(submission, ensureVideoAllowance);
@@ -686,15 +707,25 @@ export class TemplateStoreSubmissionService {
       await this.cleanup(cleanup.organizationId, cleanup.id, cleanup.status);
     }
     for (const expired of await this._repository.expiredSubmissions()) {
+      const parked = expired.status === 'needs_reconciliation' && expired.errorCode === 'store_validation_unknown';
+      const status = parked ? 'failed' : 'needs_reconciliation';
+      const errorCode = parked ? 'store_validation_expired' : 'submission_expired';
       const transitioned = await this._repository.transitionSubmission(
         expired.organizationId,
         expired.id,
-        ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
-        { status: 'needs_reconciliation', errorCode: 'submission_expired', errorMessage: 'The submission expired before a safe outcome was established', nextAttemptAt: null }
+        parked
+          ? ['needs_reconciliation']
+          : ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
+        {
+          status,
+          errorCode,
+          errorMessage: parked ? FAILURE_COPY.store_validation_expired : 'The submission expired before a safe outcome was established',
+          nextAttemptAt: null,
+        }
       );
       if (transitioned.count) {
-        await this.notifyFailed(expired, 'submission_expired', undefined, 'needs_reconciliation');
-        await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
+        await this.notifyFailed(expired, errorCode, undefined, status);
+        await this.cleanup(expired.organizationId, expired.id, status);
       }
     }
     await this.failStalledSubmissions();
@@ -1009,6 +1040,24 @@ export class TemplateStoreSubmissionService {
     );
   }
 
+  private async reconcileUpload(submission: any, message: string) {
+    const parked = await this.park(submission, {
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      errorMessage: message.slice(0, 1000),
+      nextAttemptAt: null,
+      expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
+    });
+    if (parked.count) {
+      await this.notifyFailed(
+        submission,
+        'store_validation_unknown',
+        message,
+        'needs_reconciliation'
+      );
+    }
+  }
+
   private async deferUpload(submission: any, code: string, message: string) {
     if (submission.attempts >= TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS) {
       const ended = await this.park(submission, {
@@ -1121,7 +1170,19 @@ export class TemplateStoreSubmissionService {
         await this.deferUpload(current, 'upload_outcome_unknown', 'The store did not return a definitive submission decision.');
         return;
       }
-      await this.fail(submission, refusal.code, refusal.message);
+      if (TERMINAL_STORE_REFUSAL_CODES.has(refusal.code)) {
+        await this.fail(submission, refusal.code, refusal.message);
+        return;
+      }
+      if (refusal.code === 'unsupported_field') {
+        await this.reconcileUpload(current, refusal.message);
+        return;
+      }
+      if (response.status === 400 && !unsupportedStoreFields(refusal.message)) {
+        await this.fail(submission, 'store_validation_refused', refusal.message);
+        return;
+      }
+      await this.reconcileUpload(current, refusal.message);
     } catch (error) {
       if (pairingRepairRequired(error)) {
         await this.park(submission, {
@@ -1377,6 +1438,19 @@ export class TemplateStoreSubmissionService {
         status: 'ready', nextAttemptAt: null, errorCode: null, errorMessage: null,
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+    } else if (
+      submission.status === 'needs_reconciliation' &&
+      submission.errorCode === 'store_validation_unknown'
+    ) {
+      await this.assertDestination(submission);
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['needs_reconciliation'], {
+        status: 'ready',
+        nextAttemptAt: null,
+        errorCode: null,
+        errorMessage: null,
+        expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
+      });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'awaiting_credits') {
       await this.assertDestination(submission);
       const resumed = await this._repository.transitionSubmission(org.id, id, ['awaiting_credits'], {
@@ -1442,7 +1516,12 @@ export class TemplateStoreSubmissionService {
     }
     const cancellable = unbound
       ? ACTIVE_SUBMISSION_STATUSES
-      : ['queued', 'rendering', 'packaging', 'ready', 'awaiting_credits'];
+      : [
+        'queued', 'rendering', 'packaging', 'ready', 'awaiting_credits',
+        ...(submission.status === 'needs_reconciliation' && submission.errorCode === 'store_validation_unknown'
+          ? ['needs_reconciliation']
+          : []),
+      ];
     const legacyOutcomeUnknown = unbound && ['uploading', 'uncertain'].includes(submission.status);
     const cancelled = await this._repository.transitionSubmission(
       org.id,
