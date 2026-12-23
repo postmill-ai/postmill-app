@@ -204,7 +204,12 @@ overrides:
 
   # Migrated from the resurrected package.json pnpm.overrides block (it shadowed this
   # file's overrides). Keep pnpm-workspace.yaml as the single source of truth.
-  'axios': '^1.20.0'
+  # axios >=1.7.6 <1.21.0: high prototype-polluted signal cleanup DoS
+  # (GHSA-6746-99mh-37fc). Bump direct and transitive copies to patched 1.21.x.
+  'axios': '^1.21.0'
+  # es-toolkit >=1.26.0 <1.53.1: high code injection in compat template options
+  # (GHSA-mc5p-3gj7-h877), pulled by mermaid through streamdown. Same-major fix.
+  'es-toolkit': '^1.53.1'
   'follow-redirects': '^1.16.2'
   'node-forge': '^1.4.2'
   'fastify': '^5.12.5'
@@ -212,7 +217,6 @@ overrides:
   'probe-image-size': '^7.5.0'
   'basic-ftp': '^6.2.2'
   '@fastify/busboy': '^3.2.2'
-  'form-data': '^2.5.6'
   'happy-dom': '^21.0.4'
   'ip-address': '^10.3.1'
   'js-yaml': '^4.3.2'

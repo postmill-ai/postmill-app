@@ -66,7 +66,8 @@ overrides:
   css-what@>=2.0.0 <8.1.0: '>=8.1.0 <9'
   '@tootallnate/once@<2.0.1': '>=2.0.1 <3'
   ibm-cloud-sdk-core@<5.9.8: '>=5.9.8 <6'
-  axios: ^1.20.0
+  axios: ^1.21.0
+  es-toolkit: ^1.53.1
   follow-redirects: ^1.16.2
   node-forge: ^1.4.2
   fastify: ^5.12.5
@@ -74,7 +75,6 @@ overrides:
   probe-image-size: ^7.5.0
   basic-ftp: ^6.2.2
   '@fastify/busboy': ^3.2.2
-  form-data: ^2.5.6
   happy-dom: ^21.0.4
   ip-address: ^10.3.1
   js-yaml: ^4.3.2
@@ -107,8 +107,8 @@ importers:
   .:
     dependencies:
       axios:
-        specifier: ^1.20.0
-        version: 1.20.0
+        specifier: ^1.21.0
+        version: 1.23.0
       bufferutil:
         specifier: ^4.0.8
         version: 4.1.0
@@ -1663,8 +1663,8 @@ importers:
         specifier: ^2.1.2
         version: 2.1.3
       form-data:
-        specifier: ^2.5.6
-        version: 2.5.6
+        specifier: '>=4.0.6 <5'
+        version: 4.0.7
       google-auth-library:
         specifier: ^9.11.0
         version: 9.15.1
@@ -2426,8 +2426,8 @@ importers:
         specifier: workspace:*
         version: file:libraries/providers/kernel(@opentelemetry/api@1.10.0)(google-auth-library@9.15.1)(zod@4.6.7)
       form-data:
-        specifier: ^2.5.6
-        version: 2.5.6
+        specifier: '>=4.0.6 <5'
+        version: 4.0.7
       mailgun.js:
         specifier: 11.0.0
         version: 11.0.0
@@ -13279,8 +13279,8 @@ packages:
     resolution: {integrity: sha512-BASOg+YwO2C+346x3LZOeoovTIoTrRqEsqMa6fmfAV0P+U9mFr9NsyOEpiYvFjbc64NMrSswhV50WdXzdb/Z5A==}
     engines: {node: '>=4'}
 
-  axios@1.20.0:
-    resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
+  axios@1.23.0:
+    resolution: {integrity: sha512-S/cGPf+AbgUwF3JU0/oGMEcYCKIcO7srHhHN+Y72g1cP/3pk/S0a7jF8plEXjc+d4QxmTshmK3m7tvSYnEYuCQ==}
 
   axobject-query@3.2.4:
     resolution: {integrity: sha512-aPTElBrbifBU1krmZxGZOlBkslORe7Ll7+BDnI50Wy4LgOt69luMgevkDfTq1O/ZgprooPCtWpjCwKSZw/iZ4A==}
@@ -14984,8 +14984,8 @@ packages:
     resolution: {integrity: sha512-w+5mJ3GuFL+NjVtJlvydShqE1eN3h3PbI7/5LAsYJP/2qtuMXjfL2LpHSRqo4b4eSF5K/DH1JXKUAHSB2UW50g==}
     engines: {node: '>= 0.4'}
 
-  es-toolkit@1.47.0:
-    resolution: {integrity: sha512-n1GuoD0WEQZMBk5tttoZSqwgyLx01oqa5XsBmCHwPyNe1S9jPBEmtR2pSgp2kJuWE3ciFZ6yRHmY4pM4C3OOkw==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   es6-promise@4.2.8:
     resolution: {integrity: sha512-HJDGx5daxeIvxdBxvG2cb9g4tEvwIk3i8+nhX0yGrYmZUzbkdg8QbDevheDB8gd0//uPj4c1EQua8Q+MViT0/w==}
@@ -15639,6 +15639,14 @@ packages:
   form-data@2.5.6:
     resolution: {integrity: sha512-Ogz/E85h9tlfJzpI6TuFpGcHZFhLrb9Gw8wq9v40CxSCPnv7ahKr6Xgtkn0KYCDQJ8DNn5VoMO8EXr9V5PadyA==}
     engines: {node: '>= 0.12'}
+
+  form-data@3.0.6:
+    resolution: {integrity: sha512-YQnCyTB/cBPL5n6gEv4M2kcbjMNzRJKO+Ax3tMcFg9VivDd7cA5QV92cgDczeqBYBvsD2EMlFFXpCUGku1lE6g==}
+    engines: {node: '>= 6'}
+
+  form-data@4.0.7:
+    resolution: {integrity: sha512-ih1mhUKO67ZUiadFzRnVmvt++G5h/Cvz2+NBUrxB9ll8z89J3sTnvxRWFXPNttCUE0+XYUnWm8zrBx2xJ89J5g==}
+    engines: {node: '>= 6'}
 
   format@0.2.2:
     resolution: {integrity: sha512-wzsgA6WOq+09wrU1tsJ09udeR/YZRaeArL9e1wPbFg3GG2yDnC2ldKpxs4xunpFF9DgqCqOIra3bc1HWrJ37Ww==}
@@ -19134,10 +19142,6 @@ packages:
   proxy-from-env@1.1.0:
     resolution: {integrity: sha512-D+zkORCbA9f1tdWRK0RaCR3GPv50cMxcrz4X8k5LTSUD1Dkw47mKJEZQNunItRTkWwgtaUSo1RVFRIG9ZXiFYg==}
 
-  proxy-from-env@2.1.0:
-    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
-    engines: {node: '>=10'}
-
   psl@1.15.0:
     resolution: {integrity: sha512-JZd3gMVBAVQkSs6HdNZo9Sdo0LNcQeMNP3CozBJb3JYC/QUYZTnKxP+f8oWRX4rHP5EurWxqAHTSwUCjlNKa1w==}
 
@@ -19751,7 +19755,7 @@ packages:
     resolution: {integrity: sha512-pOLi+Gdll3JekwuFjXO3fTq+L9lzMQGcSq7M5gIjExcl3Gu1hd4XXuf5o3+LuSBsaULQH7DiNbsqPd1chVpQGQ==}
     engines: {node: '>=10.7.0'}
     peerDependencies:
-      axios: ^1.20.0
+      axios: ^1.21.0
 
   retry-request@7.0.2:
     resolution: {integrity: sha512-dUOvLMJ0/JJYEn8NrpOaGNE7X3vpI5XlZS/u0ANjqtcZVKnIxP7IgCFwrKTxENw29emmwug53awKtaMm4i9g5w==}
@@ -25010,7 +25014,7 @@ snapshots:
       combined-stream: 1.0.8
       extend: 3.0.2
       forever-agent: 0.6.1
-      form-data: 2.5.6
+      form-data: 4.0.7
       http-signature: 1.4.0
       is-typedarray: 1.0.0
       isstream: 0.1.2
@@ -25753,7 +25757,7 @@ snapshots:
     dependencies:
       '@types/node': 18.19.130
       extend: 3.0.2
-      form-data: 2.5.6
+      form-data: 4.0.7
       ibm-cloud-sdk-core: 5.9.8
     transitivePeerDependencies:
       - supports-color
@@ -28025,7 +28029,7 @@ snapshots:
 
   '@neynar/nodejs-sdk@3.176.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.7)':
     dependencies:
-      axios: 1.20.0
+      axios: 1.23.0
       semver: 7.8.5
       viem: 2.52.2(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.7)
     transitivePeerDependencies:
@@ -29783,7 +29787,7 @@ snapshots:
       file-type: 22.0.2
       firebase-admin: 13.10.0
       fluent-ffmpeg: 2.1.3
-      form-data: 2.5.6
+      form-data: 4.0.7
       google-auth-library: 9.15.1
       googleapis: 137.1.0
       image-to-pdf: 3.0.2
@@ -30148,7 +30152,7 @@ snapshots:
       file-type: 22.0.2
       firebase-admin: 13.10.0
       fluent-ffmpeg: 2.1.3
-      form-data: 2.5.6
+      form-data: 4.0.7
       google-auth-library: 9.15.1
       googleapis: 137.1.0
       image-to-pdf: 3.0.2
@@ -30513,7 +30517,7 @@ snapshots:
       file-type: 22.0.2
       firebase-admin: 13.10.0
       fluent-ffmpeg: 2.1.3
-      form-data: 2.5.6
+      form-data: 4.0.7
       google-auth-library: 9.15.1
       googleapis: 137.1.0
       image-to-pdf: 3.0.2
@@ -32666,7 +32670,7 @@ snapshots:
   '@postmill-ai/provider-mailgun@file:libraries/providers/mailgun(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
       '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      form-data: 2.5.6
+      form-data: 4.0.7
       mailgun.js: 11.0.0
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -35779,7 +35783,7 @@ snapshots:
   '@sendgrid/client@8.1.6':
     dependencies:
       '@sendgrid/helpers': 8.0.0
-      axios: 1.20.0
+      axios: 1.23.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -36108,7 +36112,7 @@ snapshots:
       '@slack/types': 2.22.0
       '@slack/web-api': 7.19.0
       '@types/express': 4.17.25
-      axios: 1.20.0
+      axios: 1.23.0
       express: 5.2.1
       path-to-regexp: 8.4.2
       raw-body: 3.0.2
@@ -36156,9 +36160,9 @@ snapshots:
       '@slack/types': 2.22.0
       '@types/node': 24.13.3
       '@types/retry': 0.12.0
-      axios: 1.20.0
+      axios: 1.23.0
       eventemitter3: 5.0.4
-      form-data: 2.5.6
+      form-data: 4.0.7
       is-electron: 2.2.2
       is-stream: 2.0.1
       p-queue: 6.6.2
@@ -37842,7 +37846,7 @@ snapshots:
   '@types/node-fetch@2.6.13':
     dependencies:
       '@types/node': 24.13.3
-      form-data: 2.5.6
+      form-data: 4.0.7
 
   '@types/node-telegram-bot-api@0.64.14':
     dependencies:
@@ -39351,22 +39355,20 @@ snapshots:
 
   axe-core@4.11.1: {}
 
-  axios@1.20.0:
+  axios@1.23.0:
     dependencies:
       follow-redirects: 1.16.2(debug@4.3.7)
-      form-data: 2.5.6
+      form-data: 4.0.7
       https-proxy-agent: 5.0.1
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
 
-  axios@1.20.0(debug@4.4.3):
+  axios@1.23.0(debug@4.4.3):
     dependencies:
       follow-redirects: 1.16.2(debug@4.4.3)
-      form-data: 2.5.6
+      form-data: 4.0.7
       https-proxy-agent: 5.0.1
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -41174,7 +41176,7 @@ snapshots:
       is-date-object: 1.1.0
       is-symbol: 1.1.1
 
-  es-toolkit@1.47.0: {}
+  es-toolkit@1.54.0: {}
 
   es6-promise@4.2.8: {}
 
@@ -41745,7 +41747,7 @@ snapshots:
 
   facebook-nodejs-business-sdk@21.0.5:
     dependencies:
-      axios: 1.20.0
+      axios: 1.23.0
       currency-codes: 1.5.1
       iso-3166-1: 2.1.1
       js-sha256: 0.9.0
@@ -42160,6 +42162,22 @@ snapshots:
       hasown: 2.0.4
       mime-types: 2.1.35
       safe-buffer: 5.2.1
+
+  form-data@3.0.6:
+    dependencies:
+      asynckit: 0.4.0
+      combined-stream: 1.0.8
+      es-set-tostringtag: 2.1.0
+      hasown: 2.0.4
+      mime-types: 2.1.35
+
+  form-data@4.0.7:
+    dependencies:
+      asynckit: 0.4.0
+      combined-stream: 1.0.8
+      es-set-tostringtag: 2.1.0
+      hasown: 2.0.4
+      mime-types: 2.1.35
 
   format@0.2.2: {}
 
@@ -43039,18 +43057,18 @@ snapshots:
     dependencies:
       '@types/debug': 4.1.13
       '@types/node': 18.19.130
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.23.0(debug@4.4.3)
       camelcase: 6.3.0
       debug: 4.4.3(supports-color@5.5.0)
       dotenv: 16.6.1
       extend: 3.0.2
       file-type: 21.3.4
-      form-data: 2.5.6
+      form-data: 4.0.7
       isstream: 0.1.2
       jsonwebtoken: 9.0.3
       load-esm: 1.0.3
       mime-types: 2.1.35
-      retry-axios: 2.6.0(axios@1.20.0)
+      retry-axios: 2.6.0(axios@1.23.0)
       tough-cookie: 6.1.0
     transitivePeerDependencies:
       - supports-color
@@ -43664,7 +43682,7 @@ snapshots:
       data-urls: 4.0.0
       decimal.js: 10.6.0
       domexception: 4.0.0
-      form-data: 2.5.6
+      form-data: 4.0.7
       html-encoding-sniffer: 3.0.0
       http-proxy-agent: 5.0.0
       https-proxy-agent: 5.0.1
@@ -44345,7 +44363,7 @@ snapshots:
 
   mailgun.js@11.0.0:
     dependencies:
-      axios: 1.20.0
+      axios: 1.23.0
       base-64: 1.0.0
       url-join: 4.0.1
     transitivePeerDependencies:
@@ -44676,7 +44694,7 @@ snapshots:
       dagre-d3-es: 7.0.14
       dayjs: 1.11.21
       dompurify: 3.5.1
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
       katex: 0.16.35
       khroma: 2.1.0
       marked: 16.4.2
@@ -46521,7 +46539,7 @@ snapshots:
 
   postmark@4.0.7:
     dependencies:
-      axios: 1.20.0
+      axios: 1.23.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -46741,8 +46759,6 @@ snapshots:
       - supports-color
 
   proxy-from-env@1.1.0: {}
-
-  proxy-from-env@2.1.0: {}
 
   psl@1.15.0:
     dependencies:
@@ -47525,9 +47541,9 @@ snapshots:
 
   ret@0.5.0: {}
 
-  retry-axios@2.6.0(axios@1.20.0):
+  retry-axios@2.6.0(axios@1.23.0):
     dependencies:
-      axios: 1.20.0
+      axios: 1.23.0
 
   retry-request@7.0.2:
     dependencies:
@@ -48814,7 +48830,7 @@ snapshots:
   transloadit@3.0.2:
     dependencies:
       debug: 4.4.3(supports-color@5.5.0)
-      form-data: 2.5.6
+      form-data: 3.0.6
       got: 11.8.6
       into-stream: 6.0.0
       is-stream: 2.0.1

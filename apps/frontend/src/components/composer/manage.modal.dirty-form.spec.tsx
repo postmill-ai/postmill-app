@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   internalPlugs: null as any[] | null,
   secondInternalPlugs: undefined as any[] | null | undefined,
   internalPlugsError: null as Error | null,
+  secondInternalPlugsError: null as Error | null,
   swrOptions: null as any,
 }));
 
@@ -49,7 +50,9 @@ vi.mock('swr', () => {
         secondChannel && h.secondInternalPlugs !== undefined
           ? h.secondInternalPlugs
           : h.internalPlugs;
-      const error = secondChannel ? null : h.internalPlugsError;
+      const error = secondChannel
+        ? h.secondInternalPlugsError
+        : h.internalPlugsError;
       let data;
       if (internalPlugs) {
         const cached = dataCache.get(_key);
@@ -342,6 +345,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     h.internalPlugs = [];
     h.secondInternalPlugs = undefined;
     h.internalPlugsError = null;
+    h.secondInternalPlugsError = null;
     h.swrOptions = null;
     useLaunchStore.getState().reset();
     useLaunchStore.getState().setAllIntegrations([channel, secondChannel, nestedChannel]);
@@ -602,6 +606,64 @@ describe('ManageModal provider-form dirty baseline', () => {
       const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
       expect(provider.getValues().settings['plug--retry-plug--delay']).toBe('0');
       expect(provider.isSettingsReady()).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('folds plug defaults for two channels with staggered recovery', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('first request failed');
+    h.secondInternalPlugs = null;
+    h.secondInternalPlugsError = new Error('second request failed');
+    act(() => {
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(secondChannel, { __type: 'facebook' });
+    });
+    const view = render(composer());
+    await waitFor(() => {
+      const selected = useLaunchStore.getState().selectedIntegrations;
+      expect(selected).toHaveLength(2);
+      expect(selected.every((item) => item.ref?.current.isSettingsReady())).toBe(
+        true
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'first-retry-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+    h.secondInternalPlugsError = null;
+    h.secondInternalPlugs = [{ identifier: 'second-retry-plug' }];
+    view.rerender(composer());
+
+    await waitFor(() => {
+      const selected = useLaunchStore.getState().selectedIntegrations;
+      expect(
+        selected[0].ref?.current.getValues().settings[
+          'plug--first-retry-plug--delay'
+        ]
+      ).toBe('0');
+      expect(
+        selected[1].ref?.current.getValues().settings[
+          'plug--second-retry-plug--delay'
+        ]
+      ).toBe('0');
+      expect(selected.every((item) => item.ref?.current.isSettingsReady())).toBe(
+        true
+      );
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));

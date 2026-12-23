@@ -596,10 +596,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const [dirtyBaselineReady, setDirtyBaselineReady] = useState(false);
   const [dirtyBaselineRevision, setDirtyBaselineRevision] = useState(0);
   const previousDirtySnapshot = useRef(currentDirtySnapshot);
-  const previousProviderFormsReady = useRef(providerFormsReady);
+  const previousProviderFormReadiness = useRef(providerFormReadiness);
   const previousProviderChannelSet = useRef(providerChannelSet);
-  const providerRecoveryChannels = useRef<string[]>([]);
-  const providerRecoveryStartedClean = useRef(false);
+  const providerRecoveryChannels = useRef(new Set<string>());
   const previousDesignAttachments = useRef(designAttachments);
   const createDirtyBaselineSnapshot = useCallback(
     (state: ComposerDirtyState) =>
@@ -650,64 +649,71 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   useLayoutEffect(() => {
     const providerChannelsUnchanged =
       previousProviderChannelSet.current === providerChannelSet;
-    const providerDataStarted =
-      providerChannelsUnchanged &&
-      previousProviderFormsReady.current &&
-      !providerFormsReady;
-    const providerDataRecovered =
-      providerChannelsUnchanged &&
-      !previousProviderFormsReady.current &&
-      providerFormsReady;
+    const previousReadiness = new Map(
+      previousProviderFormReadiness.current.map(({ id, ready }) => [id, ready])
+    );
+    const recoveredChannels: string[] = [];
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
     if (!providerChannelsUnchanged) {
-      providerRecoveryChannels.current = [];
-      providerRecoveryStartedClean.current = false;
-    }
-    if (providerDataStarted) {
-      providerRecoveryChannels.current = providerFormReadiness
-        .filter(({ ready }) => !ready)
-        .map(({ id }) => id);
-      providerRecoveryStartedClean.current =
+      providerRecoveryChannels.current.clear();
+    } else {
+      const baselineClean =
         dirtyBaselineCaptured.current &&
         !isComposerDirty(
           initialDirtySnapshot.current,
           previousDirtySnapshot.current
         );
+      for (const current of providerFormReadiness) {
+        const previous = previousReadiness.get(current.id);
+        if (previous === true && !current.ready) {
+          if (baselineClean) {
+            providerRecoveryChannels.current.add(current.id);
+          } else {
+            providerRecoveryChannels.current.delete(current.id);
+          }
+        }
+        if (
+          previous === false &&
+          current.ready &&
+          providerRecoveryChannels.current.delete(current.id)
+        ) {
+          recoveredChannels.push(current.id);
+        }
+      }
     }
-    const recoveryStartedClean = providerDataRecovered
-      ? providerRecoveryStartedClean.current
-      : !isComposerDirty(
-          initialDirtySnapshot.current,
-          previousDirtySnapshot.current
-        );
+    const foldDesignData =
+      designDataRecovered &&
+      !isComposerDirty(
+        initialDirtySnapshot.current,
+        previousDirtySnapshot.current
+      );
     if (
       dirtyBaselineCaptured.current &&
-      (providerDataRecovered || designDataRecovered) &&
-      recoveryStartedClean
+      (recoveredChannels.length > 0 || foldDesignData)
     ) {
       const baseline = dirtyBaselineState.current;
       const baselineState = {
         ...baseline,
-        channels: providerDataRecovered
-          ? baseline.channels.map((channel) => {
-              if (!providerRecoveryChannels.current.includes(channel.id)) {
-                return channel;
-              }
-              const selected = selectedIntegrations.find(
-                ({ integration }) => integration.id === channel.id
-              );
-              return {
-                ...channel,
-                settings:
-                  selected?.ref?.current?.getBaselineSettings?.() ??
-                  latestDirtyState.current.channels.find(
-                    ({ id }) => id === channel.id
-                  )?.settings ?? channel.settings,
-              };
-            })
-          : baseline.channels,
-        designAttachments: designDataRecovered
+        channels: baseline.channels.map((channel) => {
+          if (!recoveredChannels.includes(channel.id)) return channel;
+          const currentSettings =
+            latestDirtyState.current.channels.find(
+              ({ id }) => id === channel.id
+            )?.settings ?? {};
+          return {
+            ...channel,
+            settings: Object.fromEntries([
+              ...Object.entries(channel.settings || {}).filter(
+                ([key]) => !key.startsWith('plug--')
+              ),
+              ...Object.entries(currentSettings).filter(([key]) =>
+                key.startsWith('plug--')
+              ),
+            ]),
+          };
+        }),
+        designAttachments: foldDesignData
           ? latestDirtyState.current.designAttachments
           : baseline.designAttachments,
       };
@@ -716,14 +722,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setDirtyBaselineRevision((revision) => revision + 1);
     }
     previousDirtySnapshot.current = currentDirtySnapshot;
-    previousProviderFormsReady.current = providerFormsReady;
+    previousProviderFormReadiness.current = providerFormReadiness;
     previousProviderChannelSet.current = providerChannelSet;
     previousDesignAttachments.current = designAttachments;
   }, [
-    providerFormsReady,
     providerFormReadiness,
     providerChannelSet,
-    selectedIntegrations,
     designAttachments,
     currentDirtySnapshot,
     createDirtyBaselineSnapshot,

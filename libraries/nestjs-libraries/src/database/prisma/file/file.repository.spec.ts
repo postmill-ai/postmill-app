@@ -2014,7 +2014,7 @@ describe('FileRepository — storage identity metadata fail-closed (KAN-2486)', 
 
 
 describe('FileRepository — media queue lifecycle', () => {
-  it('counts only unexpired queue artifacts toward the operational cap', async () => {
+  it('counts expired queue artifacts toward the operational cap until they are deleted', async () => {
     const { repo, model } = makeRepo();
     model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 12 } });
 
@@ -2024,7 +2024,22 @@ describe('FileRepository — media queue lifecycle', () => {
       where: {
         organizationId: 'org-1',
         deletedAt: null,
-        queueArtifactExpiresAt: { gt: expect.any(Date) },
+        queueArtifactExpiresAt: { not: null },
+      },
+    });
+  });
+
+  it('counts all expired rows when reporting purge backlog', async () => {
+    const { repo, model } = makeRepo();
+    const now = new Date('2026-12-22T00:00:00Z');
+    model.file.count.mockResolvedValue(7);
+
+    await expect(repo.countExpiredMediaQueueArtifacts(now)).resolves.toBe(7);
+    expect(model.file.count).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        queueArtifactExpiresAt: { not: null, lte: now },
+        metadata: { path: ['internal'], equals: 'media-job-artifact' },
       },
     });
   });

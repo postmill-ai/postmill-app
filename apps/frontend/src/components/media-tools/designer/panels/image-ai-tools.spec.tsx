@@ -11,8 +11,7 @@ const mocks = vi.hoisted(() => ({
   aiInpaint: vi.fn(),
   aiDetectSubject: vi.fn(),
   aiRemoveBackground: vi.fn(),
-  applyAiRemoveBackground: vi.fn(),
-  discardBackgroundRemovalAsset: vi.fn(),
+  openBackgroundRemovalReview: vi.fn(),
   openModal: vi.fn(),
   aiActive: true,
   toasterShow: vi.fn(),
@@ -42,10 +41,9 @@ vi.mock('../ai-image-actions', () => ({
   aiInpaint: mocks.aiInpaint,
   aiDetectSubject: mocks.aiDetectSubject,
   aiRemoveBackground: mocks.aiRemoveBackground,
-  applyAiRemoveBackground: mocks.applyAiRemoveBackground,
 }));
-vi.mock('../background-removal-asset', () => ({
-  discardBackgroundRemovalAsset: mocks.discardBackgroundRemovalAsset,
+vi.mock('../background-removal-review', () => ({
+  openBackgroundRemovalReview: mocks.openBackgroundRemovalReview,
 }));
 vi.mock('../outpaint-dialog', () => ({ OutpaintDialog: () => null }));
 vi.mock('../outpaint', () => ({
@@ -55,7 +53,6 @@ vi.mock('../outpaint', () => ({
   prepareAiOutpaint: vi.fn(),
   prepareWholePageOutpaint: vi.fn(),
 }));
-vi.mock('../background-removal-dialog', () => ({ BackgroundRemovalDialog: () => null }));
 vi.mock('../magic-grab', () => ({ prepareStaticMagicGrab: vi.fn(), applyStaticMagicGrab: vi.fn() }));
 vi.mock('../magic-grab-modal', () => ({ openMagicGrabReview: vi.fn() }));
 
@@ -81,9 +78,7 @@ beforeEach(() => {
   mocks.aiInpaint.mockReset();
   mocks.aiDetectSubject.mockReset();
   mocks.aiRemoveBackground.mockReset();
-  mocks.applyAiRemoveBackground.mockReset();
-  mocks.discardBackgroundRemovalAsset.mockReset();
-  mocks.discardBackgroundRemovalAsset.mockResolvedValue(undefined);
+  mocks.openBackgroundRemovalReview.mockReset();
   mocks.openModal.mockReset();
   mocks.toasterShow.mockReset();
   mocks.aiActive = true;
@@ -260,74 +255,23 @@ describe('ImageAiTools', () => {
     );
   });
 
-  it('discards a background-removal cutout once when the review is dismissed', async () => {
-    mocks.aiRemoveBackground.mockResolvedValue({
+  it('opens the shared background-removal review with the generated candidate', async () => {
+    const candidate = {
       before: { src: '/uploads/source.png' },
       asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
-    });
+    };
+    mocks.aiRemoveBackground.mockResolvedValue(candidate);
     render(<ImageAiTools element={element()} store={store} />);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
 
-    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
-    const modal = mocks.openModal.mock.calls[0][0];
-    modal.onClose();
-    modal.onDismiss();
-
-    await waitFor(() => expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledTimes(1));
-    expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1');
-  });
-
-  it('does not discard the cutout while Apply is still running', async () => {
-    mocks.aiRemoveBackground.mockResolvedValue({
-      before: { src: '/uploads/source.png' },
-      asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
-    });
-    let finishApply!: (applied: boolean) => void;
-    mocks.applyAiRemoveBackground.mockImplementation(() => new Promise<boolean>((resolve) => {
-      finishApply = resolve;
-    }));
-    render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
-
-    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
-    const modal = mocks.openModal.mock.calls[0][0];
-    const close = vi.fn();
-    const dialog = modal.children(close).props.children;
-    const applying = dialog.props.onApply('cover', false);
-    modal.onClose();
-    expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
-
-    finishApply(true);
-    await applying;
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
-  });
-
-  it('discards the cutout when Apply fails after the review was dismissed', async () => {
-    mocks.aiRemoveBackground.mockResolvedValue({
-      before: { src: '/uploads/source.png' },
-      asset: { fileId: 'cutout-1', src: '/uploads/cutout.png' },
-    });
-    let failApply!: (error: Error) => void;
-    mocks.applyAiRemoveBackground.mockImplementation(() => new Promise<boolean>((_resolve, reject) => {
-      failApply = reject;
-    }));
-    render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
-
-    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
-    const modal = mocks.openModal.mock.calls[0][0];
-    const dialog = modal.children(vi.fn()).props.children;
-    const applying = dialog.props.onApply('cover', false);
-    modal.onDismiss();
-    expect(mocks.discardBackgroundRemovalAsset).not.toHaveBeenCalled();
-
-    failApply(new Error('upload failed'));
-    await expect(applying).rejects.toThrow('upload failed');
-    await waitFor(() => expect(mocks.discardBackgroundRemovalAsset).toHaveBeenCalledWith(mocks.fetch, 'cutout-1'));
+    await waitFor(() => expect(mocks.openBackgroundRemovalReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fetch: mocks.fetch,
+        store,
+        candidate,
+      })
+    ));
   });
 
   it('hides the Auto-detect Subject card when AI is inactive', () => {

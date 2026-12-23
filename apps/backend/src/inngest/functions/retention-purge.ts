@@ -16,13 +16,7 @@ export const createRetentionPurge = (
   inngest.createFunction(
     { id: 'retention-purge', triggers: [{ cron: 'TZ=UTC 30 3 * * *' }] },
     async ({ step }) =>
-      trackRun(step, runRepo, 'retention-purge', async () => {
-        const result = await step.run('run-retention', () =>
-          retentionActivity.runRetention()
-        );
-        const mediaQueueArtifacts = await step.run('purge-media-queue-artifacts', () =>
-          retentionActivity.purgeMediaQueueArtifacts()
-        );
-        return { ...result, mediaQueueArtifacts };
-      })
+      trackRun(step, runRepo, 'retention-purge', () =>
+        step.run('run-retention', () => retentionActivity.runRetention())
+      )
   );

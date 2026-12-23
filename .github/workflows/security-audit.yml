@@ -41,8 +41,8 @@ jobs:
         # — any real high/critical advisory still fails the job. Restore the
         # hard gate once pnpm supports the bulk advisory endpoint.
         #
-        # Advisory allowlist (reviewed 2026-11-17): advisories with NO patched version
-        # ("patched: <0.0.0"), each unreachable in practice:
+        # Advisory allowlist (reviewed 2026-12-22): advisories with no compatible patch
+        # in the current tree, each unreachable in practice:
         #   GHSA-mrhx-c7xc-m3w5  zod          — the repo's own zod is 4.6.7 (patched ≥4.6.6); the flagged instances are the
         #                                     zod 3.25.x line pinned by @copilotkit/* and `ai` peer requirements, and no
         #                                     patched 3.x release exists (latest 3.25.76 is still flagged)
@@ -66,7 +66,29 @@ jobs:
         #                                     (verified 2026-10-28 across dist/); GraphQLPhoneNumber is never
         #                                     registered in the /chat schema, so the exponential-backtracking
         #                                     regex never runs. The CopilotKit bump follow-up removes this too.
-        # Drop entries the moment a patched release exists. Any NON-allowlisted
+        #   GHSA-42h4-gpjh-8xhf / GHSA-67qx-9g9r-35qr  domutils 3.2.2 — these URL-wide
+        #                                     entries cover five lockfile paths; none reaches removeSubsets/getFeed
+        #                                     with untrusted input:
+        #                                     1. @langchain/community / @langchain/classic → cheerio 1.2.0 →
+        #                                     cheerio-select → css-select (default domutils adapter). The app imports
+        #                                     no LangChain document loader; CopilotKit uses only llms/ollama.
+        #                                     2. @reaatech/hybrid-rag-ingestion (a direct nestjs-libraries dependency)
+        #                                     → cheerio. The app imports only -retrieval and -qdrant; ingestion's
+        #                                     parseHtml selects only from the document root.
+        #                                     3. @react-email/render and @langchain/community → html-to-text 9.0.5 →
+        #                                     htmlparser2 8.0.2. html-to-text calls neither function, and nothing calls
+        #                                     htmlparser2.parseFeed (the only route to getFeed).
+        #                                     4. @crxjs/vite-plugin (extension build tooling) → node-html-parser 7.1.0
+        #                                     → css-select. Build-time only; node-html-parser passes its own adapter
+        #                                     and removeSubsets (dist/matcher.js).
+        #                                     5. @svgr/plugin-svgo (build tooling) → svgo 3.3.5 → css-select.
+        #                                     Build-time only; svgo passes its own adapter and removeSubsets
+        #                                     (lib/svgo/css-select-adapter.js).
+        #                                     Only 4.1.0 is patched; cheerio, htmlparser2 and css-select pin ^3,
+        #                                     and cheerio 1.2.0 does not work with domutils 4. Revisit when cheerio,
+        #                                     htmlparser2 and css-select accept domutils 4.1+, or when any listed
+        #                                     package is imported or wired into a path handling untrusted HTML or feeds.
+        # Drop entries the moment a compatible patched release exists. Any NON-allowlisted
         # high/critical advisory fails the job.
         run: |
           set +e
@@ -83,7 +105,9 @@ jobs:
           ALLOWED='[
             "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
             "https://github.com/advisories/GHSA-xcx6-jx8p-x3h5",
-            "https://github.com/advisories/GHSA-x8rm-f576-gq67"
+            "https://github.com/advisories/GHSA-x8rm-f576-gq67",
+            "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
+            "https://github.com/advisories/GHSA-67qx-9g9r-35qr"
           ]'
           REMAINING=$(echo "$OUT" | jq -c --argjson allowed "$ALLOWED" \
             '[.advisories[] | select(.url as $u | $allowed | index($u) | not) | {module: .module_name, severity, url}]')
@@ -92,7 +116,7 @@ jobs:
             echo "::error::high/critical advisories present (see above)"
             exit 1
           fi
-          echo "::warning::Only allowlisted unfixable advisories remain (zod, msal-node, graphql-scalars — see step comment). Revisit when patched releases ship."
+          echo "::warning::Only allowlisted unfixable advisories remain (zod, msal-node, graphql-scalars, domutils — see step comment). Revisit when compatible patched releases ship."
           exit 0
 
       # The adapters moved to libraries/providers/*/src; the old

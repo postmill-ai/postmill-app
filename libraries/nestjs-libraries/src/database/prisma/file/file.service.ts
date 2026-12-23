@@ -1007,12 +1007,20 @@ export class FileService {
       patch.error = 'Artifact expired';
     }
     if (job.extraArtifactsJson) {
-      const plan = JSON.parse(job.extraArtifactsJson) as {
+      let plan: {
         urls?: string[];
         expired?: number;
         [key: string]: unknown;
-      };
-      if (Array.isArray(plan.urls)) {
+      } | null = null;
+      try {
+        const parsed = JSON.parse(job.extraArtifactsJson) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          plan = parsed as typeof plan;
+        }
+      } catch {
+        plan = null;
+      }
+      if (plan && Array.isArray(plan.urls)) {
         const urls = plan.urls.filter((url) => url !== artifactPath);
         const expired = plan.urls.length - urls.length;
         if (expired > 0) {
@@ -1049,13 +1057,16 @@ export class FileService {
           if (!claimed) continue;
           const metadata = file.metadata as { jobId?: unknown } | null;
           if (typeof metadata?.jobId !== 'string') {
-            throw new Error('queue artifact has no owning media job');
+            this._logger.warn(
+              `Expired media queue artifact ${file.id} has no owning media job; deleting it without a job patch`
+            );
+          } else {
+            await this._expireMediaJobQueueArtifact(
+              file.organizationId,
+              metadata.jobId,
+              file.path
+            );
           }
-          await this._expireMediaJobQueueArtifact(
-            file.organizationId,
-            metadata.jobId,
-            file.path
-          );
           await this.deleteFile(file.organizationId, file.id);
           total++;
         } catch (err) {
@@ -1091,6 +1102,12 @@ export class FileService {
         if (Date.now() >= deadline) break;
       }
       if (rows.length < MEDIA_QUEUE_PURGE_BATCH) break;
+    }
+    const remaining = await this._fileRepository.countExpiredMediaQueueArtifacts(now);
+    if (remaining > 0) {
+      this._logger.warn(
+        `Media queue artifact purge removed ${total} row(s); ${remaining} expired row(s) remain`
+      );
     }
     return total;
   }
