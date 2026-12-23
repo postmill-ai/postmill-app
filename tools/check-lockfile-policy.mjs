@@ -9,8 +9,6 @@ const REQUIRED_TRUST_POLICY = 'no-downgrade';
 const REGISTRY_URL = 'https://registry.npmjs.org';
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-
 export function parsePackageKey(key) {
   const peerStart = key.indexOf('(');
   const dependencyPath = peerStart === -1 ? key : key.slice(0, peerStart);
@@ -81,7 +79,7 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
       changed.set(identity.id, {
         ...identity,
         resolution: entry?.resolution ?? {},
-        nonRegistry: !SEMVER.test(identity.version),
+        nonRegistry: !SEMVER_PATTERN.test(identity.version),
       });
     }
   }

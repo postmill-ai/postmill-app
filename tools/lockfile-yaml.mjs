@@ -89,7 +89,11 @@ const flowMap = (value) => {
     flowParts(trimmed.slice(1, -1)).filter((part) => part.trim()).map((part) => {
       const separator = part.indexOf(':');
       if (separator === -1) throw new Error(`Unsupported flow mapping entry: ${part}`);
-      return [part.slice(0, separator).trim(), scalar(part.slice(separator + 1))];
+      const key = scalar(part.slice(0, separator));
+      if (typeof key !== 'string' || !RESOLUTION_PROPERTIES.has(key)) {
+        throw new Error(`Unsupported resolution property in pnpm lockfile: ${part.trim()}`);
+      }
+      return [key, scalar(part.slice(separator + 1))];
     }),
   );
 };
@@ -111,6 +115,8 @@ const PACKAGE_PROPERTIES = new Set([
   'prepare',
   'deprecated',
   'bundledDependencies',
+  'name',
+  'version',
 ]);
 const RESOLUTION_PROPERTIES = new Set([
   'integrity',
@@ -120,6 +126,10 @@ const RESOLUTION_PROPERTIES = new Set([
   'repo',
   'commit',
   'path',
+  'lockfileVersion',
+  'os',
+  'cpu',
+  'libc',
 ]);
 
 export function parseLockfilePackages(lockfileText) {
@@ -181,7 +191,13 @@ export function parseLockfilePackages(lockfileText) {
       currentPackage.resolution[property] = scalar(trimmed.slice(separator + 1));
       continue;
     }
-    if (indent < 6 || (indent === 6 && blockResolution)) {
+    const separator = trimmed.indexOf(':');
+    const property = separator === -1 ? null : trimmed.slice(0, separator);
+    if (
+      blockResolution ||
+      indent < 6 ||
+      property === 'resolution'
+    ) {
       throw new Error(`Unsupported nesting in pnpm packages: ${trimmed}`);
     }
   }
