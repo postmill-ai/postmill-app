@@ -384,6 +384,74 @@ describe('Composer existing-data initialization', () => {
     });
   });
 
+  it('mounts only the replacement new-post session without a stale first render', async () => {
+    const firstDate = dayjs('2030-06-01T10:00:00Z');
+    const view = render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          key="first"
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          selectedChannels={[channel.id]}
+          onlyValues={[{ content: '<p>First session</p>', image: [] }]}
+          date={firstDate}
+          brandId="brand-1"
+        />
+      </ExistingDataContextProvider>
+    );
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+
+    const replacementDate = dayjs('2030-07-02T10:00:00Z');
+    let firstReplacementRender:
+      | {
+          content: string | undefined;
+          selected: string[];
+          integrations: string[];
+          date: string;
+          brandId: string | null;
+        }
+      | undefined;
+    mockManageModal.mockClear();
+    mockManageModal.mockImplementation(() => {
+      if (firstReplacementRender) return;
+      const state = useLaunchStore.getState();
+      firstReplacementRender = {
+        content: state.global[0]?.content,
+        selected: state.selectedIntegrations.map(
+          (item) => item.integration.id
+        ),
+        integrations: state.integrations.map((item) => item.id),
+        date: state.date.toISOString(),
+        brandId: state.brandId,
+      };
+    });
+    view.rerender(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          key="second"
+          allIntegrations={[secondChannel]}
+          integrations={[secondChannel]}
+          selectedChannels={[secondChannel.id]}
+          onlyValues={[{ content: '<p>Replacement session</p>', image: [] }]}
+          date={replacementDate}
+          brandId="brand-2"
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(firstReplacementRender).toEqual({
+      content: '<p>Replacement session</p>',
+      selected: [secondChannel.id],
+      integrations: [secondChannel.id],
+      date: replacementDate.toISOString(),
+      brandId: 'brand-2',
+    }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(mockManageModal).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps an applied template and the modal mounted after initialization', async () => {
     const integrations = [channel, secondChannel];
     render(
