@@ -140,6 +140,7 @@ export const CampaignTemplatesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
+              campaignId={campaignId}
               set={parsed}
               integrations={integrations || []}
               allIntegrations={integrations || []}

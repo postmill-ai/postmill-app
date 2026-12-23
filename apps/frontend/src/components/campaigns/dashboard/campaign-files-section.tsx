@@ -264,6 +264,7 @@ export const CampaignFilesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
+              campaignId={campaignId}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               onlyValues={[

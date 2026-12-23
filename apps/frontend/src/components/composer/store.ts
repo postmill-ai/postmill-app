@@ -218,6 +218,10 @@ const COMPOSER_SESSION_KEYS = [
   'tab',
   'current',
   'comments',
+  'locked',
+  'lockedBy',
+  'hide',
+  'submissionPending',
   'integrations',
   'selectedIntegrations',
   'seededGroup',
@@ -239,16 +243,18 @@ type ComposerSession = Pick<
   StoreState,
   (typeof COMPOSER_SESSION_KEYS)[number]
 >;
-const captureComposerSession = (state: StoreState): ComposerSession => ({
-  ...(Object.fromEntries(
-    COMPOSER_SESSION_KEYS.map((key) => [key, state[key]]),
-  ) as ComposerSession),
-  selectedIntegrations: state.selectedIntegrations.map((selected) => ({
-    ...selected,
-    settings:
-      selected.ref?.current?.getValues?.().settings ?? selected.settings,
-  })),
-});
+const captureComposerSession = (state: StoreState): ComposerSession => {
+  return {
+    ...(Object.fromEntries(
+      COMPOSER_SESSION_KEYS.map((key) => [key, state[key]]),
+    ) as ComposerSession),
+    selectedIntegrations: state.selectedIntegrations.map((selected) => ({
+      ...selected,
+      settings:
+        selected.ref?.current?.getValues?.().settings ?? selected.settings,
+    })),
+  };
+};
 
 const initialState = {
   editor: undefined as undefined,

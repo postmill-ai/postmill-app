@@ -100,13 +100,19 @@ const toInternalValue = (post: any) => ({
 // post mounts <Composer/> — /posts/post, agent chat, Settings → Content → Sets,
 // campaign planning, the calendar edit modal, standalone modal, and the media-tool
 // "send to composer" handoffs.
-type ComposerInstanceProps = ComposerProps & { composerInstanceId: string };
+type ComposerInstanceProps = ComposerProps & {
+  composerInstanceId: string;
+  instanceActive: boolean;
+};
 
 export const Composer: FC<ComposerProps> = (props) => {
   const existingData = useExistingData();
   const [composerInstanceId] = useState(() => makeId(10));
   const activeComposerInstanceId = useLaunchStore(
     (state) => state.activeComposerInstanceId
+  );
+  const hasSuspendedSession = useLaunchStore(
+    (state) => !!state.composerInstanceSessions[composerInstanceId]
   );
   useLayoutEffect(() => {
     const state = useLaunchStore.getState();
@@ -163,6 +169,7 @@ export const Composer: FC<ComposerProps> = (props) => {
     setIsCreateSet(!!props.addEditSets);
     if (!restoredSession) {
       useLaunchStore.getState().setBrandId(props.brandId ?? null);
+      useLaunchStore.getState().setCampaignId(props.campaignId ?? null);
     }
   }, [
     props.dummy,
@@ -170,6 +177,7 @@ export const Composer: FC<ComposerProps> = (props) => {
     props.timezone,
     existingData.group,
     props.brandId,
+    props.campaignId,
     props.allIntegrations,
     props.addEditSets,
     setDummy,
@@ -196,10 +204,19 @@ export const Composer: FC<ComposerProps> = (props) => {
     [composerInstanceId]
   );
 
-  if (activeComposerInstanceId !== composerInstanceId) {
+  const instanceActive = activeComposerInstanceId === composerInstanceId;
+  if (!instanceActive && !hasSuspendedSession) {
     return <LoadingComponent />;
   }
-  return <ComposerInner {...props} composerInstanceId={composerInstanceId} />;
+  return (
+    <div style={{ display: instanceActive ? 'contents' : 'none' }}>
+      <ComposerInner
+        {...props}
+        composerInstanceId={composerInstanceId}
+        instanceActive={instanceActive}
+      />
+    </div>
+  );
 };
 
 const ComposerInner: FC<ComposerInstanceProps> = (props) => {
@@ -240,6 +257,7 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
   // integration seed and finish selecting channels before mounting ManageModal.
   // Keying the seed to the group remounts the modal with the new post's state.
   useEffect(() => {
+    if (!props.instanceActive) return;
     const sameGroup =
       !!seededGroup &&
       seededGroup.group === existingData.group &&
@@ -392,6 +410,7 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
     selectedIntegrations,
     seededGroup,
     setSeededGroup,
+    props.instanceActive,
     props.composerInstanceId,
     props.allIntegrations,
     props.integrations,
@@ -410,14 +429,16 @@ const ComposerInner: FC<ComposerInstanceProps> = (props) => {
   ]);
 
   if (
-    !seededGroup ||
-    seededGroup.group !== existingData.group ||
-    seededGroup.instanceId !== props.composerInstanceId
+    props.instanceActive &&
+    (!seededGroup ||
+      seededGroup.group !== existingData.group ||
+      seededGroup.instanceId !== props.composerInstanceId)
   ) {
     return null;
   }
 
   if (
+    props.instanceActive &&
     existingData.integration &&
     selectedIntegrations.length === 0 &&
     props.integrations.some((item) => item.id === existingData.integration)
@@ -482,6 +503,7 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
   const previousSet = useRef(props.set);
   const previousFocusedChannel = useRef(props.focusedChannel);
   const initialized = useRef(false);
+  const ownershipSuspended = useRef(false);
 
   useEffect(
     () => () =>
@@ -493,7 +515,7 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
   );
 
   useEffect(() => {
-    if (!isNewPost) return;
+    if (!props.instanceActive || !isNewPost) return;
     // Wait for the fetch to settle (success → [...] or error → []).
     if (autoSignatures === undefined) return;
     // Seed only when the global value is empty — re-seeds correctly after the
@@ -528,16 +550,31 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
         () => undefined
       )
     );
-  }, [isNewPost, autoSignatures, props.selectedChannels, addGlobalValue, fetch]);
+  }, [isNewPost, autoSignatures, props.selectedChannels, props.instanceActive, addGlobalValue, fetch]);
 
   useEffect(() => {
-    const preserveContent =
-      initialized.current &&
-      !!existingData.group &&
+    if (!props.instanceActive) {
+      ownershipSuspended.current = true;
+      return;
+    }
+    const regainedOwnership = ownershipSuspended.current;
+    ownershipSuspended.current = false;
+    const sameSession =
       previousGroup.current === existingData.group &&
       previousIntegration.current === existingData.integration &&
       previousOnlyValues.current === props.onlyValues &&
       previousSet.current === props.set;
+    const sameRestoredSession =
+      previousGroup.current === existingData.group &&
+      previousIntegration.current === existingData.integration &&
+      (previousOnlyValues.current === props.onlyValues ||
+        JSON.stringify(previousOnlyValues.current) ===
+          JSON.stringify(props.onlyValues)) &&
+      (previousSet.current === props.set ||
+        JSON.stringify(previousSet.current) === JSON.stringify(props.set));
+    if (regainedOwnership && initialized.current && sameRestoredSession) return;
+    const preserveContent =
+      initialized.current && !!existingData.group && sameSession;
     if (initialized.current && !preserveContent) {
       reset({ preserveContext: true });
     }
@@ -659,12 +696,14 @@ const ComposerInnerInner: FC<ComposerInstanceProps> = (props) => {
     addGlobalValue,
     reset,
     setContentInitialized,
+    props.instanceActive,
     props.composerInstanceId,
   ]);
 
   if (
-    contentInitialized !== props.composerInstanceId ||
-    (!global.length && !internal.length)
+    props.instanceActive &&
+    (contentInitialized !== props.composerInstanceId ||
+      (!global.length && !internal.length))
   ) {
     // Seeding is still in flight (waiting on the auto-signature fetch and the init
     // effect) — show a loader rather than a blank frame.
