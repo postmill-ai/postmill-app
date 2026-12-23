@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "AI 에이전트용 Postmill 스킬 설치",
   "cli_step_set_env_var": "API 키를 환경 변수로 설정하세요",
   "select_post_before": "{{date}} 이전 게시물 선택",
+  "no_posts_before": "{{date}} 이전 게시물 없음",
   "add_signature_title": "서명 추가",
   "UGC": "UGC",
   "account_menu": "계정 메뉴",

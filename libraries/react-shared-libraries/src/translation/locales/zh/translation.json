@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "为您的 AI 代理安装 Postmill 技能",
   "cli_step_set_env_var": "将您的 API 密钥设置为环境变量",
   "select_post_before": "选择 {{date}} 之前的帖子",
+  "no_posts_before": "{{date}} 之前没有帖子",
   "add_signature_title": "添加签名",
   "UGC": "UGC",
   "account_menu": "账户菜单",

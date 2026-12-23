@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "AI ajanınız için Postmill becerisini yükleyin",
   "cli_step_set_env_var": "API anahtarınızı bir ortam değişkeni olarak ayarlayın",
   "select_post_before": "{{date}} Öncesinde Gönderi Seçin",
+  "no_posts_before": "{{date}} tarihinden önce gönderi yok",
   "add_signature_title": "İmza Ekle",
   "UGC": "Kullanıcı Türevi İçerik",
   "account_menu": "Hesap menüsü",

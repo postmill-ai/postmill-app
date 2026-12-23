@@ -1120,6 +1120,7 @@
   "cli_step_install_skill": "Установите навык Postmill для вашего AI-агента",
   "cli_step_set_env_var": "Задайте ваш API-ключ как переменную окружения",
   "select_post_before": "Выбрать публикацию до {{date}}",
+  "no_posts_before": "Нет публикаций до {{date}}",
   "add_signature_title": "Добавить подпись",
   "UGC": "UGC",
   "account_menu": "Меню аккаунта",

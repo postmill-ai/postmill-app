@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "Cài đặt skill Postmill cho AI agent của bạn",
   "cli_step_set_env_var": "Đặt khóa API của bạn làm biến môi trường",
   "select_post_before": "Chọn bài đăng trước {{date}}",
+  "no_posts_before": "Không có bài đăng trước {{date}}",
   "add_signature_title": "Thêm chữ ký",
   "UGC": "UGC",
   "account_menu": "Menu tài khoản",

@@ -32,7 +32,13 @@ vi.mock('next/image', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT:
+    () =>
+    (key: string, fallback: string, params?: Record<string, string | number>) =>
+      Object.entries(params || {}).reduce(
+        (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
+        fallback || key,
+      ),
 }));
 
 const savedCanonical = 'https://blog.example.com/saved-post';
@@ -41,7 +47,7 @@ const date = dayjs('2026-12-23T12:00:00Z');
 const CanonicalHarness = ({
   selector,
 }: {
-  selector?: (date: dayjs.Dayjs) => Promise<string | null | undefined>;
+  selector?: (date: dayjs.Dayjs) => Promise<string | null>;
 }) => {
   const form = useForm({ defaultValues: { canonical: savedCanonical } });
   const defaultSelector = useShowPostSelector(date);
@@ -80,6 +86,27 @@ describe('Canonical post selector', () => {
     vi.clearAllMocks();
   });
 
+  it('shows a loading state while earlier posts load', async () => {
+    mocks.fetch.mockImplementation(() => new Promise(() => {}));
+    const { container } = render(<CanonicalHarness />);
+
+    await openPicker(container);
+
+    expect(await screen.findByText('Loading…')).toBeTruthy();
+  });
+
+  it('shows an empty state when there are no earlier posts', async () => {
+    const { container } = render(<CanonicalHarness />);
+
+    await openPicker(container);
+
+    expect(
+      await screen.findByText(
+        `No posts before ${date.format('DD/MM/YYYY HH:mm:ss')}`,
+      ),
+    ).toBeTruthy();
+  });
+
   it('keeps the saved canonical value and a clean form when cancelled', async () => {
     const { container } = render(<CanonicalHarness />);
     const input = screen.getByRole('textbox') as HTMLInputElement;
@@ -97,7 +124,7 @@ describe('Canonical post selector', () => {
     expect(screen.getByTestId('dirty').textContent).toBe('false');
   });
 
-  it('writes a selected post and marks the form dirty', async () => {
+  it('writes a selected post and marks the field dirty', async () => {
     mocks.fetch.mockResolvedValue({
       json: vi.fn().mockResolvedValue([
         {

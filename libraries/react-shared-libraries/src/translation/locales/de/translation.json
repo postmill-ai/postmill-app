@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "Installieren Sie den Postmill-Skill für Ihren KI-Agenten",
   "cli_step_set_env_var": "Legen Sie Ihren API-Schlüssel als Umgebungsvariable fest",
   "select_post_before": "Beitrag vor {{date}} auswählen",
+  "no_posts_before": "Keine Beiträge vor {{date}}",
   "add_signature_title": "Signatur hinzufügen",
   "UGC": "UGC",
   "account_menu": "Kontomenü",

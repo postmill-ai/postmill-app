@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "Installeer de Postmill-skill voor je AI-agent",
   "cli_step_set_env_var": "Stel je API-sleutel in als omgevingsvariabele",
   "select_post_before": "Selecteer bericht vóór {{date}}",
+  "no_posts_before": "Geen berichten vóór {{date}}",
   "add_signature_title": "Handtekening toevoegen",
   "UGC": "UGC",
   "account_menu": "Accountmenu",

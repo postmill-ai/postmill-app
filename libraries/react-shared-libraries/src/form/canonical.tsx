@@ -20,9 +20,7 @@ export const Canonical: FC<
     name: string;
     translationKey?: string;
     translationParams?: Record<string, string | number>;
-    postSelector?: (
-      date: dayjs.Dayjs
-    ) => Promise<string | null | undefined>;
+    postSelector?: (date: dayjs.Dayjs) => Promise<string | null>;
   }
 > = (props) => {
   const {
@@ -93,7 +91,7 @@ export const Canonical: FC<
         {...(disableForm ? {} : form.register(props.name))}
         className={clsx(
           'bg-input h-[44px] px-[16px] outline-hidden border-fifth border rounded-[4px] text-inputText placeholder-inputText',
-          className
+          className,
         )}
         {...rest}
       />

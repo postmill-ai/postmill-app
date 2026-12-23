@@ -1114,6 +1114,7 @@
   "cli_step_install_skill": "AIエージェント用のPostmillスキルをインストールする",
   "cli_step_set_env_var": "APIキーを環境変数として設定する",
   "select_post_before": "{{date}}より前の投稿を選択",
+  "no_posts_before": "{{date}}より前の投稿はありません",
   "add_signature_title": "署名を追加",
   "UGC": "UGC",
   "account_menu": "アカウントメニュー",
