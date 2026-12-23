@@ -309,25 +309,34 @@ export const withProvider = function <T extends object>(params: {
         }
       >()
     );
+    const pendingInteractionEvent = useRef<{
+      id: number;
+      target: HTMLElement;
+    } | null>(null);
     const clearPendingUserInteractions = useCallback(() => {
       for (const interaction of pendingUserInteractions.current.values()) {
         clearTimeout(interaction.timeout);
       }
       pendingUserInteractions.current.clear();
+      pendingInteractionEvent.current = null;
     }, []);
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
         if (target === event.currentTarget) return;
+        if (pendingInteractionEvent.current?.target === target) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
-        const targetName = target?.getAttribute('name');
         const namedTarget = target?.closest('[name]');
+        const namedName = namedTarget?.getAttribute('name');
+        const wrapsSection = namedTarget?.contains(event.currentTarget) ?? false;
         const name =
-          targetName && get(form.control._fields, targetName)
-            ? targetName
+          namedName &&
+          get(form.control._fields, namedName) &&
+          !wrapsSection
+            ? namedName
             : namedTarget && event.currentTarget.contains(namedTarget)
-              ? namedTarget.getAttribute('name')
+              ? namedName
               : null;
         // Slow network writes beyond this bound are treated as initialization.
         const timeout = setTimeout(() => {
@@ -336,6 +345,12 @@ export const withProvider = function <T extends object>(params: {
         pendingUserInteractions.current.set(id, {
           name,
           timeout,
+        });
+        pendingInteractionEvent.current = { id, target };
+        queueMicrotask(() => {
+          if (pendingInteractionEvent.current?.id === id) {
+            pendingInteractionEvent.current = null;
+          }
         });
       },
       [form]

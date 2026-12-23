@@ -258,6 +258,10 @@ const PortalInteractionSettings = () => {
   mocks.programmaticWrite.mockImplementation(() =>
     setValue('post_type', 'story', { shouldDirty: true })
   );
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('title', 'Initialized title', { shouldDirty: true })
+  );
+  register('post_type');
   React.useEffect(() => {
     const element = document.createElement('div');
     document.body.appendChild(element);
@@ -266,7 +270,12 @@ const PortalInteractionSettings = () => {
   }, []);
   return host
     ? createPortal(
-        <input aria-label="Portal title" {...register('title')} />,
+        <>
+          <input aria-label="Portal title" {...register('title')} />
+          <div name="post_type">
+            <span aria-label="Portal option">Story</span>
+          </div>
+        </>,
         host
       )
     : null;
@@ -880,6 +889,37 @@ describe('withProvider selection lifecycle', () => {
     act(() => mocks.programmaticWrite());
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('story');
+  });
+
+  it('coalesces capture events from one action into one pending interaction', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    const control = await screen.findByTestId('nameless-interaction');
+    fireEvent.keyDown(control, { key: 'Enter' });
+    fireEvent.click(control);
+    fireEvent.input(control);
+    await act(async () => {
+      mocks.programmaticWrite();
+      await Promise.resolve();
+    });
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    const baseline = ref?.current.getBaselineSettings();
+    expect(baseline.post_type).toBe('post');
+    expect(baseline.title).toBe('Initialized title');
+  });
+
+  it('keeps a registered named ancestor inside a nested portal', async () => {
+    const ref = renderAttributionScopeProvider(false, true);
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    const option = await screen.findByLabelText('Portal option');
+    expect(
+      document.querySelector('section[data-id="attribution-scope-channel"]')?.contains(option)
+    ).toBe(false);
+    fireEvent.click(option);
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    expect(ref?.current.getBaselineSettings().title).toBe('Initialized title');
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {
