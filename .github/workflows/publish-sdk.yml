@@ -109,13 +109,28 @@ jobs:
       - name: Build
         run: pnpm --filter "${PKG}" build
 
+      - name: Verify bundled npm supports trusted publishing
+        run: |
+          # npm is pinned through node-version above. Bump Node to update npm after reviewing
+          # npm's release notes and trusted-publishing requirements.
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
+          const match = npmVersion.match(/^(\d+)\.(\d+)\.(\d+)$/);
+          if (!match) {
+            throw new Error(`npm version "${npmVersion}" is not an exact numeric major.minor.patch release.`);
+          }
+          const [major, minor, patch] = match.slice(1).map(Number);
+          if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+            throw new Error(`npm ${npmVersion} is too old; trusted publishing requires npm >= 11.5.1.`);
+          }
+          console.log(`Using npm ${npmVersion} bundled with Node ${process.version}.`);
+          NODE
+
       - name: Publish to npm (OIDC, with provenance)
         if: env.SKIP_NPM != '1'
         working-directory: apps/sdk
-        run: |
-          npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1
-          npm --version
-          npm publish --access public --provenance ${DRY_RUN}
+        run: npm publish --access public --provenance ${DRY_RUN}
 
       - name: Publish to GitHub Packages
         if: env.SKIP_GITHUB_PACKAGES != '1'
