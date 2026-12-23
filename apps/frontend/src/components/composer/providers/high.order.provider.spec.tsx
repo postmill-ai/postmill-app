@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   swr: vi.fn(),
   openModal: vi.fn(),
   mutate: vi.fn(),
+  programmaticWrite: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -202,16 +203,17 @@ const DefaultedProvider = withProvider({
 
 const ProgrammaticSettings = () => {
   const { setValue } = useFormContext();
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue(
+      'poll',
+      { options: ['A'], duration: 24 },
+      { shouldDirty: true }
+    )
+  );
   return (
     <button
-      data-testid="programmatic-write"
-      onClick={() =>
-        setValue(
-          'poll',
-          { options: ['A'], duration: 24 },
-          { shouldDirty: true }
-        )
-      }
+      data-testid="user-poll-write"
+      onClick={() => mocks.programmaticWrite()}
     />
   );
 };
@@ -220,6 +222,26 @@ const ProgrammaticProvider = withProvider({
   postComment: PostComment.ALL,
   minimumCharacters: [],
   SettingsComponent: ProgrammaticSettings,
+  maximumCharacters: 100,
+});
+
+const SyntheticSettings = () => {
+  const { register } = useFormContext();
+  const field = register('tags');
+  return (
+    <button
+      data-testid="synthetic-write"
+      onClick={() =>
+        field.onChange({ target: { name: 'tags', value: ['new-tag'] } })
+      }
+    />
+  );
+};
+
+const SyntheticProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: SyntheticSettings,
   maximumCharacters: 100,
 });
 
@@ -379,7 +401,8 @@ describe('withProvider selection lifecycle', () => {
     }));
     render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
 
-    fireEvent.click(await screen.findByTestId('programmatic-write'));
+    await screen.findByTestId('user-poll-write');
+    act(() => mocks.programmaticWrite());
     fireEvent.click(await screen.findByTestId('internal-channels-ready'));
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
@@ -387,6 +410,91 @@ describe('withProvider selection lifecycle', () => {
       options: ['A'],
       duration: 24,
     });
+  });
+
+  it('tracks a user poll setValue write before readiness', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('user-poll-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({ options: ['A'] });
+  });
+
+  it('clears pending edit keys when recovery settles without a fold', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('user-poll-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    ref?.current.finishRecovery();
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
+  });
+
+  it('tracks a synthetic onChange widget before readiness', async () => {
+    const syntheticChannel = {
+      ...channel,
+      id: 'synthetic-channel',
+      identifier: 'synthetic-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([syntheticChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(syntheticChannel, { tags: ['saved-tag'] });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<SyntheticProvider id={syntheticChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('synthetic-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
   });
 
   it('focuses the requested provider settings field', () => {

@@ -461,6 +461,31 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(false);
   });
 
+  it('stays clean when an early provider edit returns to its registered default', async () => {
+    h.internalPlugs = null;
+    const view = render(composer());
+    await screen.findByText('Post Type');
+    const postType = document.querySelector<HTMLSelectElement>(
+      'select[name="post_type"]'
+    )!;
+    fireEvent.change(postType, { target: { value: 'story' } });
+    fireEvent.change(postType, { target: { value: 'post' } });
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
   it('arms the guard for content replaced before internal plugs settle', async () => {
     h.internalPlugs = null;
     const addSpy = vi.spyOn(window, 'addEventListener');

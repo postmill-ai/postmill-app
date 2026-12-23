@@ -653,6 +653,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       previousProviderFormReadiness.current.map(({ id, ready }) => [id, ready])
     );
     const recoveredChannels: string[] = [];
+    const settledChannels: string[] = [];
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
     if (!providerChannelsUnchanged) {
@@ -676,9 +677,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (
           previous === false &&
           current.ready &&
-          providerRecoveryChannels.current.delete(current.id)
+          dirtyBaselineCaptured.current
         ) {
-          recoveredChannels.push(current.id);
+          settledChannels.push(current.id);
+          if (providerRecoveryChannels.current.delete(current.id)) {
+            recoveredChannels.push(current.id);
+          }
         }
       }
     }
@@ -697,20 +701,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         ...baseline,
         channels: baseline.channels.map((channel) => {
           if (!recoveredChannels.includes(channel.id)) return channel;
-          const currentSettings =
-            latestDirtyState.current.channels.find(
-              ({ id }) => id === channel.id
-            )?.settings ?? {};
+          const selected = selectedIntegrations.find(
+            ({ integration }) => integration.id === channel.id
+          );
           return {
             ...channel,
-            settings: Object.fromEntries([
-              ...Object.entries(channel.settings || {}).filter(
-                ([key]) => !key.startsWith('plug--')
-              ),
-              ...Object.entries(currentSettings).filter(([key]) =>
-                key.startsWith('plug--')
-              ),
-            ]),
+            settings:
+              selected?.ref?.current?.getBaselineSettings?.() ??
+              latestDirtyState.current.channels.find(
+                ({ id }) => id === channel.id
+              )?.settings ?? channel.settings,
           };
         }),
         designAttachments: foldDesignData
@@ -721,6 +721,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
       setDirtyBaselineRevision((revision) => revision + 1);
     }
+    for (const id of settledChannels) {
+      const selected = selectedIntegrations.find(
+        ({ integration }) => integration.id === id
+      );
+      selected?.ref?.current?.finishRecovery?.();
+    }
     previousDirtySnapshot.current = currentDirtySnapshot;
     previousProviderFormReadiness.current = providerFormReadiness;
     previousProviderChannelSet.current = providerChannelSet;
@@ -728,6 +734,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   }, [
     providerFormReadiness,
     providerChannelSet,
+    selectedIntegrations,
     designAttachments,
     currentDirtySnapshot,
     createDirtyBaselineSnapshot,

@@ -281,7 +281,35 @@ export const withProvider = function <T extends object>(params: {
       )
     );
     const earlyEditedSettings = useRef(new Set<string>());
+    const editedBaselineValues = useRef<Record<string, any>>({});
+    const capturedBaselineSettings = useRef<Record<string, any> | null>(null);
+    const previousFormValues = useRef<Record<string, any>>(
+      structuredClone(form.getValues())
+    );
     const baselineCaptured = useRef(false);
+    const userInteractionPending = useRef(false);
+    const userInteractionTimer = useRef<ReturnType<typeof setTimeout> | null>(
+      null
+    );
+    const markUserInteraction = useCallback(() => {
+      userInteractionPending.current = true;
+      if (userInteractionTimer.current) {
+        clearTimeout(userInteractionTimer.current);
+      }
+      userInteractionTimer.current = setTimeout(() => {
+        userInteractionPending.current = false;
+        userInteractionTimer.current = null;
+      }, 0);
+    }, []);
+
+    useEffect(
+      () => () => {
+        if (userInteractionTimer.current) {
+          clearTimeout(userInteractionTimer.current);
+        }
+      },
+      []
+    );
 
     useEffect(() => {
       initialSettings.current = structuredClone(
@@ -291,7 +319,15 @@ export const withProvider = function <T extends object>(params: {
         )
       );
       earlyEditedSettings.current.clear();
-    }, [selectedIntegration.integration.identifier, selectedIntegration.settings]);
+      editedBaselineValues.current = {};
+      capturedBaselineSettings.current = null;
+      previousFormValues.current = structuredClone(form.getValues());
+      baselineCaptured.current = false;
+    }, [
+      form,
+      selectedIntegration.integration.identifier,
+      selectedIntegration.settings,
+    ]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -342,18 +378,29 @@ export const withProvider = function <T extends object>(params: {
     ]);
 
     useEffect(() => {
-      const subscription = form.watch((_values, { name, type }) => {
+      const subscription = form.watch((values, { name }) => {
         if (
           name &&
-          type === 'change' &&
+          userInteractionPending.current &&
           (!baselineCaptured.current || !settingsReady)
         ) {
-          earlyEditedSettings.current.add(name.split('.')[0]);
+          const key = name.split('.')[0];
+          if (!earlyEditedSettings.current.has(key)) {
+            editedBaselineValues.current[key] = structuredClone(
+              previousFormValues.current[key]
+            );
+          }
+          earlyEditedSettings.current.add(key);
         }
+        previousFormValues.current = structuredClone(values);
         bumpSettingsRevision();
       });
       return () => subscription.unsubscribe();
     }, [form, bumpSettingsRevision, settingsReady]);
+
+    useEffect(() => {
+      previousFormValues.current = structuredClone(form.getValues());
+    });
 
     const fix = useCallback(
       (field?: string) => {
@@ -406,16 +453,37 @@ export const withProvider = function <T extends object>(params: {
             )
           );
           for (const key of earlyEditedSettings.current) {
+            const captured = capturedBaselineSettings.current;
+            const hasCaptured =
+              captured && Object.prototype.hasOwnProperty.call(captured, key);
+            const hasEditedDefault = Object.prototype.hasOwnProperty.call(
+              editedBaselineValues.current,
+              key
+            );
+            const capturedValue = hasCaptured ? captured[key] : undefined;
+            const editedDefault = hasEditedDefault
+              ? editedBaselineValues.current[key]
+              : undefined;
             const initialValue = initialSettings.current[key];
-            if (initialValue === undefined) {
+            const baselineValue =
+              capturedValue ?? editedDefault ?? initialValue;
+            if (baselineValue === undefined) {
               delete settings[key];
             } else {
-              settings[key] = structuredClone(initialValue);
+              settings[key] = structuredClone(baselineValue);
             }
           }
+          capturedBaselineSettings.current = structuredClone(settings);
           baselineCaptured.current = true;
           earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          previousFormValues.current = structuredClone(form.getValues());
           return settings;
+        },
+        finishRecovery: () => {
+          earlyEditedSettings.current.clear();
+          editedBaselineValues.current = {};
+          userInteractionPending.current = false;
         },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
@@ -513,6 +581,9 @@ export const withProvider = function <T extends object>(params: {
               createPortal(
                 <section
                   data-id={props.id}
+                  onInputCapture={markUserInteraction}
+                  onChangeCapture={markUserInteraction}
+                  onClickCapture={markUserInteraction}
                   hidden={!current}
                   aria-label={t('platform_details', '{{platform}} details', {
                     platform: getChannelPlatformName(
