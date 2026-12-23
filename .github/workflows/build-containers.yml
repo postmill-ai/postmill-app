@@ -54,6 +54,9 @@ jobs:
       # Build into the local Docker daemon under a throwaway tag — nothing is published
       # yet. The release/latest tags are pushed only after the smoke test below passes,
       # so a broken image can never overwrite the tags users already pull.
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
+
       - name: Build Image (amd64)
         env:
           CONTAINERVER: ${{ github.ref_name }}

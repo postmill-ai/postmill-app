@@ -33,8 +33,36 @@ const flowParts = (value) => {
   return parts;
 };
 
+const stripComment = (value) => {
+  let quote = null;
+  let escaped = false;
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === '\\' && quote === '"') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
+      return value.slice(0, index);
+    }
+  }
+  return value;
+};
+
 const scalar = (value) => {
-  const trimmed = value.trim();
+  const trimmed = stripComment(value).trim();
   if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
     return trimmed.slice(1, -1).replaceAll("''", "'");
   }
@@ -66,6 +94,34 @@ const flowMap = (value) => {
   );
 };
 
+const PACKAGE_PROPERTIES = new Set([
+  'resolution',
+  'peerDependencies',
+  'peerDependenciesMeta',
+  'dependencies',
+  'optionalDependencies',
+  'engines',
+  'os',
+  'cpu',
+  'libc',
+  'dev',
+  'optional',
+  'hasBin',
+  'requiresBuild',
+  'prepare',
+  'deprecated',
+  'bundledDependencies',
+]);
+const RESOLUTION_PROPERTIES = new Set([
+  'integrity',
+  'tarball',
+  'type',
+  'directory',
+  'repo',
+  'commit',
+  'path',
+]);
+
 export function parseLockfilePackages(lockfileText) {
   const packages = {};
   let inPackages = false;
@@ -73,35 +129,60 @@ export function parseLockfilePackages(lockfileText) {
   let blockResolution = false;
   for (const line of lockfileText.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (!trimmed) continue;
     const indent = line.match(/^ */)[0].length;
     if (indent === 0) {
+      if (inPackages && !/^snapshots:(?:\s+.*)?$/.test(trimmed)) {
+        throw new Error(`Unsupported top-level line in pnpm packages: ${trimmed}`);
+      }
       inPackages = trimmed === 'packages:';
       currentPackage = null;
       blockResolution = false;
       continue;
     }
     if (!inPackages) continue;
-    if (indent === 2 && trimmed.endsWith(':')) {
+    if (trimmed.startsWith('#') || stripComment(trimmed) !== trimmed || /^[?:&*!|>]/.test(trimmed)) {
+      throw new Error(`Unsupported line in pnpm packages: ${trimmed}`);
+    }
+    if (indent === 2) {
+      if (!trimmed.endsWith(':')) {
+        throw new Error(`Unsupported package entry in pnpm lockfile: ${trimmed}`);
+      }
       const key = scalar(trimmed.slice(0, -1));
       packages[key] = {};
       currentPackage = packages[key];
       blockResolution = false;
       continue;
     }
-    if (!currentPackage) continue;
-    if (indent === 4 && !trimmed.startsWith('resolution:')) blockResolution = false;
-    if (indent === 4 && trimmed.startsWith('resolution:')) {
-      const value = trimmed.slice('resolution:'.length).trim();
-      currentPackage.resolution = value ? flowMap(value) : {};
-      blockResolution = !value;
+    if (!currentPackage) {
+      throw new Error(`Package property before its entry: ${trimmed}`);
+    }
+    if (indent === 4) {
+      const separator = trimmed.indexOf(':');
+      const property = trimmed.slice(0, separator);
+      if (separator === -1 || !PACKAGE_PROPERTIES.has(property)) {
+        throw new Error(`Unsupported package property in pnpm lockfile: ${trimmed}`);
+      }
+      if (property === 'resolution') {
+        const value = trimmed.slice('resolution:'.length).trim();
+        currentPackage.resolution = value ? flowMap(value) : {};
+        blockResolution = !value;
+      } else {
+        blockResolution = false;
+      }
       continue;
     }
     if (indent === 6 && blockResolution) {
       const separator = trimmed.indexOf(':');
-      if (separator !== -1) {
-        currentPackage.resolution[trimmed.slice(0, separator)] = scalar(trimmed.slice(separator + 1));
+      const property = trimmed.slice(0, separator);
+      if (separator === -1 || !RESOLUTION_PROPERTIES.has(property)) {
+        throw new Error(`Unsupported resolution property in pnpm lockfile: ${trimmed}`);
       }
+      currentPackage.resolution[property] = scalar(trimmed.slice(separator + 1));
+      continue;
+    }
+    if (indent < 6 || (indent === 6 && blockResolution)) {
+      throw new Error(`Unsupported nesting in pnpm packages: ${trimmed}`);
     }
   }
   return packages;
@@ -113,6 +194,14 @@ export function parseWorkspacePolicy(workspaceText) {
   for (const line of workspaceText.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
+    if (listName && trimmed.startsWith('-')) {
+      if (!workspace[listName]) workspace[listName] = [];
+      if (!Array.isArray(workspace[listName])) {
+        throw new Error(`${listName} must be an array`);
+      }
+      workspace[listName].push(scalar(trimmed.slice(1)));
+      continue;
+    }
     const indent = line.match(/^ */)[0].length;
     if (indent === 0) {
       const separator = trimmed.indexOf(':');
@@ -126,14 +215,6 @@ export function parseWorkspacePolicy(workspaceText) {
         workspace[key] = value ? scalar(value) : undefined;
       }
       listName = value ? null : key;
-      continue;
-    }
-    if (indent === 2 && listName && trimmed.startsWith('-')) {
-      if (!workspace[listName]) workspace[listName] = [];
-      if (!Array.isArray(workspace[listName])) {
-        throw new Error(`${listName} must be an array`);
-      }
-      workspace[listName].push(scalar(trimmed.slice(1)));
     }
   }
   return workspace;

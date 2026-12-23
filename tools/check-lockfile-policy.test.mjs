@@ -219,11 +219,38 @@ test('vendored parser reads block resolutions and inline policy exclusions', () 
 
 test('legacy shasum metadata produces the pnpm sha1 integrity', () => {
   const policy = readPolicy('minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n');
-  const metadata = packument('1.0.0', { dist: { shasum: '0123456789abcdef' } });
+  const metadata = packument('1.0.0', { dist: { shasum: '0123456789abcdeffedcba9876543210' } });
   assert.deepEqual(checkPackagePolicy(
-    { name: 'legacy', version: '1.0.0', id: 'legacy@1.0.0', resolution: { integrity: 'sha1-0123456789abcdef' } },
+    { name: 'legacy', version: '1.0.0', id: 'legacy@1.0.0', resolution: { integrity: 'sha1-ASNFZ4mrze/+3LqYdlQyEA==' } },
     metadata,
     policy,
     NOW,
   ), []);
+});
+
+
+test('non-canonical package entries fail closed instead of being skipped', () => {
+  const forms = [
+    '? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil, tarball: https://evil.example/e.tgz}',
+    'evil-pkg@1.0.0: # x\n    resolution: {integrity: sha512-evil, tarball: https://evil.example/e.tgz}',
+    "evil@6.6.6: {resolution: {integrity: sha512-evil, tarball: 'https://evil.example/e.tgz'}}",
+  ];
+  for (const form of forms) {
+    assert.throws(() => parseLockfilePackages(`packages:\n${form}`), /Unsupported/);
+  }
+});
+
+test('git resolution commit, path, and type changes are detected', () => {
+  const base = `packages:\n  git-package@git+ssh://git@github.com/example/repo.git:\n    resolution: {commit: abc, repo: git+ssh://git@github.com/example/repo.git, type: git}\n`;
+  const current = base.replace('commit: abc', 'commit: evil');
+  assert.deepEqual(
+    changedPackageVersions(base, current).map(({ id }) => id),
+    ['git-package@git+ssh://git@github.com/example/repo.git'],
+  );
+});
+
+test('workspace comments and zero-indent exclusion items are honored', () => {
+  const policy = readPolicy(`minimumReleaseAge: 1440 # 24h\ntrustPolicy: no-downgrade\ntrustPolicyExclude:\n- chokidar@4.0.3\n`);
+  assert.equal(policy.minimumReleaseAge, 1440);
+  assert.ok(policy.trustPolicyExclude.has('chokidar@4.0.3'));
 });

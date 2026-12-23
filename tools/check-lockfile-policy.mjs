@@ -51,6 +51,9 @@ function resolutionSignature(entry) {
     integrity: entry?.resolution?.integrity ?? null,
     tarball: entry?.resolution?.tarball ?? null,
     repo: entry?.resolution?.repo ?? null,
+    commit: entry?.resolution?.commit ?? null,
+    path: entry?.resolution?.path ?? null,
+    type: entry?.resolution?.type ?? null,
   });
 }
 
