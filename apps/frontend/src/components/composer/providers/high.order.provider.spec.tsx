@@ -200,6 +200,29 @@ const DefaultedProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const ProgrammaticSettings = () => {
+  const { setValue } = useFormContext();
+  return (
+    <button
+      data-testid="programmatic-write"
+      onClick={() =>
+        setValue(
+          'poll',
+          { options: ['A'], duration: 24 },
+          { shouldDirty: true }
+        )
+      }
+    />
+  );
+};
+
+const ProgrammaticProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: ProgrammaticSettings,
+  maximumCharacters: 100,
+});
+
 const TestSettings = () => {
   const { register } = useFormContext();
   return <input aria-label="Title" {...register('title')} />;
@@ -331,6 +354,39 @@ describe('withProvider selection lifecycle', () => {
     });
 
     expect(ref?.current.isSettingsReady()).toBe(true);
+  });
+
+  it('does not treat programmatic shouldDirty initialization as a user edit', async () => {
+    const pollChannel = {
+      ...channel,
+      id: 'poll-channel',
+      identifier: 'poll-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([pollChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(pollChannel, { poll: { options: ['A'] } });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({
+      data: plugData,
+      isLoading: false,
+    }));
+    render(<ProgrammaticProvider id={pollChannel.id} ref={ref} />);
+
+    fireEvent.click(await screen.findByTestId('programmatic-write'));
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().poll).toEqual({
+      options: ['A'],
+      duration: 24,
+    });
   });
 
   it('focuses the requested provider settings field', () => {

@@ -694,9 +694,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               if (!providerRecoveryChannels.current.includes(channel.id)) {
                 return channel;
               }
+              const selected = selectedIntegrations.find(
+                ({ integration }) => integration.id === channel.id
+              );
               return {
                 ...channel,
                 settings:
+                  selected?.ref?.current?.getBaselineSettings?.() ??
                   latestDirtyState.current.channels.find(
                     ({ id }) => id === channel.id
                   )?.settings ?? channel.settings,
@@ -719,6 +723,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     providerFormsReady,
     providerFormReadiness,
     providerChannelSet,
+    selectedIntegrations,
     designAttachments,
     currentDirtySnapshot,
     createDirtyBaselineSnapshot,

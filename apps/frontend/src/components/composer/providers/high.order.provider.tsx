@@ -273,30 +273,25 @@ export const withProvider = function <T extends object>(params: {
     }, [data, error]);
     const settingsReady = !!settingsTarget && internalPlugsReady;
     const initialSettings = useRef(
-      sanitizeProviderSettings(
-        selectedIntegration.integration.identifier,
-        selectedIntegration.settings
+      structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          selectedIntegration.settings
+        )
       )
     );
     const earlyEditedSettings = useRef(new Set<string>());
-    const initializedSettings = useRef(initialSettings.current);
+    const baselineCaptured = useRef(false);
 
     useEffect(() => {
-      if (!settingsReady) return;
-      const settings = sanitizeProviderSettings(
-        selectedIntegration.integration.identifier,
-        form.getValues()
+      initialSettings.current = structuredClone(
+        sanitizeProviderSettings(
+          selectedIntegration.integration.identifier,
+          selectedIntegration.settings
+        )
       );
-      for (const key of earlyEditedSettings.current) {
-        const initialValue = initialSettings.current[key];
-        if (initialValue === undefined) {
-          delete settings[key];
-        } else {
-          settings[key] = initialValue;
-        }
-      }
-      initializedSettings.current = settings;
-    }, [form, selectedIntegration.integration.identifier, settingsReady]);
+      earlyEditedSettings.current.clear();
+    }, [selectedIntegration.integration.identifier, selectedIntegration.settings]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -347,8 +342,12 @@ export const withProvider = function <T extends object>(params: {
     ]);
 
     useEffect(() => {
-      const subscription = form.watch((_values, { name }) => {
-        if (!settingsReady && name && form.getFieldState(name).isDirty) {
+      const subscription = form.watch((_values, { name, type }) => {
+        if (
+          name &&
+          type === 'change' &&
+          (!baselineCaptured.current || !settingsReady)
+        ) {
           earlyEditedSettings.current.add(name.split('.')[0]);
         }
         bumpSettingsRevision();
@@ -399,7 +398,25 @@ export const withProvider = function <T extends object>(params: {
           };
         },
         isSettingsReady: () => settingsReady,
-        getBaselineSettings: () => initializedSettings.current,
+        getBaselineSettings: () => {
+          const settings = structuredClone(
+            sanitizeProviderSettings(
+              selectedIntegration.integration.identifier,
+              form.getValues()
+            )
+          );
+          for (const key of earlyEditedSettings.current) {
+            const initialValue = initialSettings.current[key];
+            if (initialValue === undefined) {
+              delete settings[key];
+            } else {
+              settings[key] = structuredClone(initialValue);
+            }
+          }
+          baselineCaptured.current = true;
+          earlyEditedSettings.current.clear();
+          return settings;
+        },
         getFirstComment: () => String(form.getValues('firstComment') || ''),
         setFirstComment: (firstComment: string) => {
           form.setValue('firstComment', firstComment, {
