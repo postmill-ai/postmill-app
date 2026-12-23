@@ -226,6 +226,37 @@ const ProgrammaticProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const DeferredSettings = () => {
+  const { setValue } = useFormContext();
+  const [writeFromEffect, setWriteFromEffect] = React.useState(false);
+  React.useEffect(() => {
+    if (!writeFromEffect) return;
+    setValue('post_type', 'story', { shouldDirty: true });
+  }, [setValue, writeFromEffect]);
+  return (
+    <>
+      <button
+        data-testid="awaited-write"
+        onClick={async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          setValue('post_type', 'story', { shouldDirty: true });
+        }}
+      />
+      <button
+        data-testid="effect-write"
+        onClick={() => setWriteFromEffect(true)}
+      />
+    </>
+  );
+};
+
+const DeferredProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: DeferredSettings,
+  maximumCharacters: 100,
+});
+
 const NestedInteractionSettings = () => {
   const { register, setValue } = useFormContext();
   mocks.programmaticWrite.mockImplementation(() =>
@@ -336,6 +367,31 @@ const ThreadsTestProvider = withProvider({
 
 const selectChannel = (integration = channel) => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderDeferredProvider = () => {
+  const deferredChannel = {
+    ...channel,
+    id: 'deferred-channel',
+    identifier: 'deferred-test',
+  };
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([deferredChannel]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(deferredChannel, {
+    post_type: 'post',
+  });
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+  mocks.swr.mockImplementation(() => ({
+    data: plugData,
+    isLoading: false,
+  }));
+  render(<DeferredProvider id={deferredChannel.id} ref={ref} />);
+  return ref;
 };
 
 const renderThreadsSettings = (savedPlugs: any[] = []) => {
@@ -507,6 +563,34 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().poll).toEqual({ options: ['A'] });
+  });
+
+  it('tracks an awaited user write before readiness', async () => {
+    const ref = renderDeferredProvider();
+    fireEvent.click(await screen.findByTestId('awaited-write'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a post-click effect write before readiness', async () => {
+    const ref = renderDeferredProvider();
+    const effectWrite = await screen.findByTestId('effect-write');
+    await act(async () => {
+      fireEvent.click(effectWrite);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.post_type).toBe('story')
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('post');
   });
 
   it('expires a click that writes nothing before a later programmatic update', async () => {

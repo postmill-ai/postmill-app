@@ -40,6 +40,10 @@ class Empty {
   empty: string;
 }
 
+const USER_INTERACTION_WINDOW_MS = 2000;
+const USER_INTERACTION_CONTROLS =
+  'input, select, textarea, button, [contenteditable="true"], [role="button"], [role="switch"], [role="checkbox"], [role="combobox"]';
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -290,20 +294,39 @@ export const withProvider = function <T extends object>(params: {
     const userInteractionPending = useRef(false);
     const userInteractionName = useRef<string | null>(null);
     const userInteractionVersion = useRef(0);
+    const userInteractionTimeout = useRef<ReturnType<typeof setTimeout> | null>(
+      null
+    );
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
+        const target = event.target as HTMLElement | null;
+        const control = target?.closest(USER_INTERACTION_CONTROLS) as
+          | HTMLInputElement
+          | null;
+        if (!control) return;
+        if (userInteractionTimeout.current) {
+          clearTimeout(userInteractionTimeout.current);
+        }
         const version = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
         userInteractionPending.current = true;
-        userInteractionName.current =
-          (event.target as HTMLInputElement | null)?.name || null;
-        queueMicrotask(() => {
+        userInteractionName.current = control.name || null;
+        userInteractionTimeout.current = setTimeout(() => {
           if (userInteractionVersion.current !== version) return;
           userInteractionPending.current = false;
           userInteractionName.current = null;
-        });
+          userInteractionTimeout.current = null;
+        }, USER_INTERACTION_WINDOW_MS);
       },
       [form]
+    );
+    useEffect(
+      () => () => {
+        if (userInteractionTimeout.current) {
+          clearTimeout(userInteractionTimeout.current);
+        }
+      },
+      []
     );
 
     useEffect(() => {
