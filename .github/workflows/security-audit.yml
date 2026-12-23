@@ -47,7 +47,9 @@ jobs:
         #                                     zod 3.25.x line pinned by @copilotkit/* (including @copilotkit/shared), @ag-ui/mastra,
         #                                     @atproto/api, puppeteer/chromium-bidi, and @neynar/react/Farcaster, plus `ai` peer
         #                                     requirements. No patched 3.x release exists (latest 3.25.76 is still flagged). Only routes
-        #                                     through the reviewed entry packages in AUDIT_ALLOWLIST are exempt; new direct or transitive routes fail.
+        #                                     whose complete workspace-to-reviewed-entry prefix is listed in AUDIT_ALLOWLIST are
+        #                                     exempt; routes entering through a new package fail. New transitive dependencies below
+        #                                     a reviewed entry remain covered by that entry's existing reachability review.
         #   GHSA-xcx6-jx8p-x3h5  @azure/msal-node — transitive: @copilotkit/runtime → channels-intelligence →
         #                                     channels-teams → @microsoft/agents-hosting, which pins msal-node 5.x
         #                                     EXACTLY in every release incl. latest stable 1.9.1 (5.6.0) and the
@@ -85,7 +87,9 @@ jobs:
         #                                     and removeSubsets (dist/matcher.js).
         #                                     5. @svgr/plugin-svgo (build tooling) → svgo 3.3.5 → css-select.
         #                                     Build-time only; svgo passes its own adapter and removeSubsets
-        #                                     (lib/svgo/css-select-adapter.js).
+        #                                     (lib/svgo/css-select-adapter.js). Each entry family is anchored to
+        #                                     its complete reviewed workspace-to-entry route prefix in AUDIT_ALLOWLIST;
+        #                                     new transitive dependencies below that entry remain covered by its review.
         #                                     Only 4.1.0 is patched; cheerio, htmlparser2 and css-select pin ^3,
         #                                     and cheerio 1.2.0 does not work with domutils 4. Revisit when cheerio,
         #                                     htmlparser2 and css-select accept domutils 4.1+, or when any listed

@@ -973,6 +973,7 @@
   "failed_loading_integrations": "Caricamento delle integrazioni non riuscito",
   "template_saved": "Modello salvato con successo",
   "template_save_failed": "Salvataggio del modello non riuscito",
+  "template_unavailable_mixed_group": "Questo modello non può essere applicato a un gruppo con un canale non disponibile",
   "template_deleted": "Modello eliminato con successo",
   "label_template_name": "Nome del modello",
   "save_as_template": "Salva come modello",

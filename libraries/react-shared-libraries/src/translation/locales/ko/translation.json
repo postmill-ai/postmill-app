@@ -970,6 +970,7 @@
   "failed_loading_integrations": "연동을 불러오지 못했습니다",
   "template_saved": "템플릿이 성공적으로 저장되었습니다",
   "template_save_failed": "템플릿 저장 실패",
+  "template_unavailable_mixed_group": "사용할 수 없는 채널이 있는 그룹에는 이 템플릿을 적용할 수 없습니다",
   "template_deleted": "템플릿이 성공적으로 삭제되었습니다",
   "label_template_name": "템플릿 이름",
   "save_as_template": "템플릿으로 저장",
