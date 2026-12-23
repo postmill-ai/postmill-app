@@ -682,6 +682,51 @@ describe('ManageModal provider-form dirty baseline', () => {
     expect(window.dispatchEvent(event)).toBe(true);
   });
 
+  it('uses the modal baseline after provider refs reset before plug recovery', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore.setState((state) => ({
+        selectedIntegrations: state.selectedIntegrations.map((selected, index) =>
+          index === 0
+            ? { ...selected, settings: { ...selected.settings } }
+            : selected
+        ),
+      }));
+    });
+    view.rerender(composer());
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-after-reset-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
   it('folds plug defaults for two channels with staggered recovery', async () => {
     h.internalPlugs = null;
     h.internalPlugsError = new Error('first request failed');

@@ -364,8 +364,12 @@ export const withProvider = function <T extends object>(params: {
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
         const interactionName = userInteractionName.current;
+        const registeredInteraction =
+          interactionName && form.control._fields[interactionName];
         const matchesInteraction =
-          !interactionName || interactionName === name;
+          !interactionName ||
+          !registeredInteraction ||
+          interactionName === name;
         if (
           name &&
           matchesInteraction &&
@@ -478,10 +482,12 @@ export const withProvider = function <T extends object>(params: {
           previousFormValues.current = structuredClone(form.getValues());
           return settings;
         },
-        getRecoverySettings: () => {
+        getRecoverySettings: (modalBaseline?: Record<string, any>) => {
           const current = readBaselineSettings();
           const baseline =
-            capturedBaselineSettings.current || initialSettings.current;
+            modalBaseline ||
+            capturedBaselineSettings.current ||
+            initialSettings.current;
           const settings = structuredClone(
             sanitizeProviderSettings(
               selectedIntegration.integration.identifier,

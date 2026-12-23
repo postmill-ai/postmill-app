@@ -707,7 +707,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           return {
             ...channel,
             settings:
-              selected?.ref?.current?.getRecoverySettings?.() ??
+              selected?.ref?.current?.getRecoverySettings?.(channel.settings) ??
               selected?.ref?.current?.getBaselineSettings?.() ??
               latestDirtyState.current.channels.find(
                 ({ id }) => id === channel.id

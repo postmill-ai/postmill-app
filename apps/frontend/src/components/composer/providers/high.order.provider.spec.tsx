@@ -16,6 +16,7 @@ import { PostComment } from '@postmill-ai/frontend/components/composer/providers
 import { useFormContext } from 'react-hook-form';
 import { withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
+import RedditProvider from './reddit/reddit.provider';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -534,6 +535,53 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
+  });
+
+  it('tracks the Reddit title input before readiness', async () => {
+    const redditChannel = {
+      ...channel,
+      id: 'reddit-channel',
+      identifier: 'reddit',
+    };
+    const savedSubreddit = {
+      subreddit: [
+        {
+          value: {
+            id: 'subreddit-1',
+            subreddit: 'selfhosted',
+            title: 'Saved title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+      ],
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([redditChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore
+      .getState()
+      .addOrRemoveSelectedIntegration(redditChannel, savedSubreddit);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<RedditProvider id={redditChannel.id} ref={ref} />);
+
+    fireEvent.change(await screen.findByDisplayValue('Saved title'), {
+      target: { value: 'Edited title' },
+    });
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit[0].value.title).toBe(
+      'Saved title'
+    );
   });
 
   it('focuses the requested provider settings field', () => {
