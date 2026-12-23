@@ -513,20 +513,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     loadedShortLink.current = shortLinkEnabled;
   }
 
-  const providerFormsReady = selectedIntegrations.every((selected) => {
-    if (
-      !Providers.some(
-        (provider) => provider.identifier === selected.integration.identifier
-      ) ||
-      !selected.ref
-    ) {
-      return true;
-    }
-    return (
-      !!selected.ref.current &&
-      selected.ref.current.isSettingsReady?.() !== false
-    );
-  });
+  const providerFormReadiness = useMemo(() => {
+    void settingsRevision;
+    return selectedIntegrations.map((selected) => ({
+      id: selected.integration.id,
+      ready:
+        !Providers.some(
+          (provider) => provider.identifier === selected.integration.identifier
+        ) ||
+        !selected.ref ||
+        (!!selected.ref.current &&
+          selected.ref.current.isSettingsReady?.() !== false),
+    }));
+  }, [selectedIntegrations, settingsRevision]);
+  const providerFormsReady = providerFormReadiness.every(
+    ({ ready }) => ready
+  );
+  const providerChannelSet = providerFormReadiness
+    .map(({ id }) => id)
+    .sort()
+    .join('\n');
   const designFormatsReady = global.every(
     (value) => !value.media.length || designFormatReadiness?.[value.id]
   );
@@ -591,6 +597,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const [dirtyBaselineRevision, setDirtyBaselineRevision] = useState(0);
   const previousDirtySnapshot = useRef(currentDirtySnapshot);
   const previousProviderFormsReady = useRef(providerFormsReady);
+  const previousProviderChannelSet = useRef(providerChannelSet);
+  const providerRecoveryChannels = useRef<string[]>([]);
   const providerRecoveryStartedClean = useRef(false);
   const previousDesignAttachments = useRef(designAttachments);
   const createDirtyBaselineSnapshot = useCallback(
@@ -640,13 +648,26 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   ]);
 
   useLayoutEffect(() => {
+    const providerChannelsUnchanged =
+      previousProviderChannelSet.current === providerChannelSet;
     const providerDataStarted =
-      previousProviderFormsReady.current && !providerFormsReady;
+      providerChannelsUnchanged &&
+      previousProviderFormsReady.current &&
+      !providerFormsReady;
     const providerDataRecovered =
-      !previousProviderFormsReady.current && providerFormsReady;
+      providerChannelsUnchanged &&
+      !previousProviderFormsReady.current &&
+      providerFormsReady;
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
+    if (!providerChannelsUnchanged) {
+      providerRecoveryChannels.current = [];
+      providerRecoveryStartedClean.current = false;
+    }
     if (providerDataStarted) {
+      providerRecoveryChannels.current = providerFormReadiness
+        .filter(({ ready }) => !ready)
+        .map(({ id }) => id);
       providerRecoveryStartedClean.current =
         dirtyBaselineCaptured.current &&
         !isComposerDirty(
@@ -669,7 +690,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const baselineState = {
         ...baseline,
         channels: providerDataRecovered
-          ? latestDirtyState.current.channels
+          ? baseline.channels.map((channel) => {
+              if (!providerRecoveryChannels.current.includes(channel.id)) {
+                return channel;
+              }
+              return {
+                ...channel,
+                settings:
+                  latestDirtyState.current.channels.find(
+                    ({ id }) => id === channel.id
+                  )?.settings ?? channel.settings,
+              };
+            })
           : baseline.channels,
         designAttachments: designDataRecovered
           ? latestDirtyState.current.designAttachments
@@ -681,9 +713,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     }
     previousDirtySnapshot.current = currentDirtySnapshot;
     previousProviderFormsReady.current = providerFormsReady;
+    previousProviderChannelSet.current = providerChannelSet;
     previousDesignAttachments.current = designAttachments;
   }, [
     providerFormsReady,
+    providerFormReadiness,
+    providerChannelSet,
     designAttachments,
     currentDirtySnapshot,
     createDirtyBaselineSnapshot,

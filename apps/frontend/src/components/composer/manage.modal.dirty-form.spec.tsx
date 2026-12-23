@@ -10,6 +10,7 @@ dayjs.extend(utc);
 const h = vi.hoisted(() => ({
   shortlink: 'NO',
   internalPlugs: null as any[] | null,
+  secondInternalPlugs: undefined as any[] | null | undefined,
   internalPlugsError: null as Error | null,
   swrOptions: null as any,
 }));
@@ -38,10 +39,16 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('swr', () => ({
   default: (_key: string, _fetcher: unknown, options: any) => {
     h.swrOptions = options;
+    const secondChannel = _key === 'internal-facebook-2';
+    const internalPlugs =
+      secondChannel && h.secondInternalPlugs !== undefined
+        ? h.secondInternalPlugs
+        : h.internalPlugs;
+    const error = secondChannel ? null : h.internalPlugsError;
     return {
-      data: h.internalPlugs ? { internalPlugs: h.internalPlugs } : undefined,
-      error: h.internalPlugsError,
-      isLoading: !h.internalPlugs && !h.internalPlugsError,
+      data: internalPlugs ? { internalPlugs } : undefined,
+      error,
+      isLoading: !internalPlugs && !error,
     };
   },
 }));
@@ -106,7 +113,10 @@ vi.mock(
     const { useLaunchStore } = await import('./store');
 
     return {
-      Providers: [{ identifier: 'facebook', component: FacebookProvider }],
+      Providers: [
+        { identifier: 'facebook', component: FacebookProvider },
+        { identifier: 'facebook-2', component: FacebookProvider },
+      ],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         const selectedIntegrations = useLaunchStore(
           (state) => state.selectedIntegrations
@@ -251,6 +261,13 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const secondChannel = {
+  ...channel,
+  id: 'channel-2',
+  identifier: 'facebook-2',
+  name: 'Second Facebook page',
+} as any;
+
 const existingData = {
   group: 'group-1',
   integration: channel.id,
@@ -264,7 +281,7 @@ const composer = () => (
       {...({
         mutate: vi.fn(),
         dummy: false,
-        integrations: [channel],
+        integrations: [channel, secondChannel],
       } as any)}
     />
   </ExistingDataContextProvider>
@@ -274,10 +291,11 @@ describe('ManageModal provider-form dirty baseline', () => {
   beforeEach(() => {
     h.shortlink = 'NO';
     h.internalPlugs = [];
+    h.secondInternalPlugs = undefined;
     h.internalPlugsError = null;
     h.swrOptions = null;
     useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([channel]);
+    useLaunchStore.getState().setAllIntegrations([channel, secondChannel]);
     useLaunchStore
       .getState()
       .addOrRemoveSelectedIntegration(channel, { __type: 'facebook' });
@@ -436,7 +454,9 @@ describe('ManageModal provider-form dirty baseline', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(h.swrOptions).toBeUndefined();
+    expect(h.swrOptions).toEqual({
+      shouldRetryOnError: expect.any(Function),
+    });
 
     h.internalPlugsError = null;
     h.internalPlugs = [{ identifier: 'retry-plug' }];
@@ -498,6 +518,84 @@ describe('ManageModal provider-form dirty baseline', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('keeps a newly added channel dirty after its provider form mounts', async () => {
+    render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(secondChannel, { __type: 'facebook' });
+    });
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[1]?.ref?.current?.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(false);
+  });
+
+  it('preserves edits to another channel while a new provider form recovers', async () => {
+    h.internalPlugs = [];
+    h.secondInternalPlugs = null;
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(secondChannel, { __type: 'facebook' });
+    });
+    const firstChannelUrl = document.querySelector(
+      'section[data-id="channel-1"] input[name="url"]'
+    )!;
+    fireEvent.change(firstChannelUrl, {
+      target: { value: 'https://example.com/edited-while-loading' },
+    });
+    await waitFor(() =>
+      expect(
+        addSpy.mock.calls.some((call) => call[0] === 'beforeunload')
+      ).toBe(true)
+    );
+    h.secondInternalPlugs = [];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[1]?.ref?.current?.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings.url
+    ).toBe('https://example.com/edited-while-loading');
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(false);
   });
