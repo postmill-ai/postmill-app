@@ -9,6 +9,7 @@ import {
   parsePackageKey,
   readPolicy,
 } from './check-lockfile-policy.mjs';
+import { parseLockfilePackages, parseWorkspacePolicy } from './lockfile-yaml.mjs';
 
 const NOW = Date.parse('2026-12-23T12:00:00.000Z');
 const OLD = '2026-12-20T12:00:00.000Z';
@@ -98,19 +99,20 @@ test('only new versions and changed resolutions are selected', async () => {
     'remote-tarball@1.0.0',
     'repo-package@1.0.0',
     'new-git@https://github.com/example/repo.git',
+    'git-package@git+ssh://git@github.com/example/repo.git',
     'file-tarball@file:vendor/foo.tgz',
   ]));
   assert.ok(!changed.includes('unchanged@1.0.0'));
   assert.ok(!changed.includes('peer-only@1.0.0'));
   assert.ok(!changed.includes('metadata-only@1.0.0'));
-  assert.ok(!changed.some((id) => id.startsWith('git-package@')));
+  assert.ok(!changed.includes('resolution-details@1.0.0'));
   assert.ok(!changed.some((id) => id.startsWith('workspace-')));
 });
 
 test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
   const { changed, failures } = await evaluate();
-  assert.equal(changed.length, 13);
-  assert.equal(failures.length, 8, failures.join('\n'));
+  assert.equal(changed.length, 14);
+  assert.equal(failures.length, 9, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
@@ -118,6 +120,7 @@ test('fixture lockfile rejects policy violations and unsafe resolutions', async 
   assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
   assert.ok(failures.some((failure) => failure.startsWith('repo-package@1.0.0 has a non-registry resolution')));
   assert.ok(failures.some((failure) => failure.startsWith('new-git@https://github.com/example/repo.git has a non-semver')));
+  assert.ok(failures.some((failure) => failure.startsWith('git-package@git+ssh://git@github.com/example/repo.git has a non-semver')));
   assert.ok(failures.some((failure) => failure.startsWith('file-tarball@file:vendor/foo.tgz has a non-semver')));
   assert.ok(!failures.some((failure) => failure.startsWith('prerelease-trust@2.0.0')));
 });
@@ -197,4 +200,30 @@ test('registry requests retry rate limits, server errors, and network failures',
   }, { backoffMs: 0 });
   assert.equal(request, 4);
   assert.deepEqual(result, { versions: {} });
+});
+
+
+test('vendored parser reads block resolutions and inline policy exclusions', () => {
+  const packages = parseLockfilePackages(`packages:\n  '@scope/pkg@1.0.0':\n    resolution:\n      integrity: sha512-test\n      tarball: https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz\n`);
+  assert.deepEqual(packages['@scope/pkg@1.0.0'].resolution, {
+    integrity: 'sha512-test',
+    tarball: 'https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz',
+  });
+  assert.deepEqual(parseWorkspacePolicy(`minimumReleaseAge: 1440\nminimumReleaseAgeExclude: [foo@1.0.0, '@scope/bar@2.0.0']\ntrustPolicy: no-downgrade\ntrustPolicyExclude: []\n`), {
+    minimumReleaseAge: 1440,
+    minimumReleaseAgeExclude: ['foo@1.0.0', '@scope/bar@2.0.0'],
+    trustPolicy: 'no-downgrade',
+    trustPolicyExclude: [],
+  });
+});
+
+test('legacy shasum metadata produces the pnpm sha1 integrity', () => {
+  const policy = readPolicy('minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n');
+  const metadata = packument('1.0.0', { dist: { shasum: '0123456789abcdef' } });
+  assert.deepEqual(checkPackagePolicy(
+    { name: 'legacy', version: '1.0.0', id: 'legacy@1.0.0', resolution: { integrity: 'sha1-0123456789abcdef' } },
+    metadata,
+    policy,
+    NOW,
+  ), []);
 });

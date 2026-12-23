@@ -1,0 +1,21 @@
+name: Check lockfile release policy
+description: Validate changed npm entries before dependency lifecycle scripts run
+runs:
+  using: composite
+  steps:
+    - name: Enforce release policy on changed lockfile entries
+      shell: bash
+      env:
+        EVENT_BEFORE: ${{ github.event.before }}
+        MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+      run: |
+        if [ -n "$GITHUB_BASE_REF" ]; then
+          BASE_REF="origin/$GITHUB_BASE_REF"
+        elif [ "$GITHUB_EVENT_NAME" = 'merge_group' ] && [ -n "$MERGE_GROUP_BASE" ]; then
+          BASE_REF="$MERGE_GROUP_BASE"
+        elif [ "$GITHUB_EVENT_NAME" = 'push' ] && [[ "$EVENT_BEFORE" =~ [1-9a-f] ]]; then
+          BASE_REF="$EVENT_BEFORE"
+        else
+          BASE_REF='HEAD^'
+        fi
+        node tools/check-lockfile-policy.mjs --base "$BASE_REF"
