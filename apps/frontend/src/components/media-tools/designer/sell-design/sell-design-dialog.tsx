@@ -93,7 +93,8 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
   handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
   destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
-  store_validation_unknown: t('sell_error_store_validation_unknown', 'The store and this install could not agree on the submission format. Your files are preserved. Update the store or install, then resume this submission, or cancel it to release the files.'),
+  store_validation_unknown: t('sell_error_store_validation_unknown', 'The store and this install could not agree on the submission format. Your files are preserved for 7 days (35 days for video submissions). Update the store or install, then resume this submission, or cancel it to release the files.'),
+  store_validation_expired: t('sell_error_store_validation_expired', 'This submission was kept for 7 days (35 days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.'),
 } as Record<string, string>)[errorCode || ''];
 
 const legacyDuplicateRisk = (submission?: SellDesignSubmission | null) =>

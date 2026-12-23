@@ -236,12 +236,26 @@ describe('SellDesignDialog review states', () => {
     renderDialog();
 
     expect(await screen.findByText('Store and install versions are incompatible')).toBeTruthy();
-    expect(screen.getByText(/Your files are preserved/)).toBeTruthy();
+    expect(screen.getByText(/Your files are preserved for 7 days \(35 days for video submissions\)/)).toBeTruthy();
     expect(screen.queryByText(/duplicate listing/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Start a new submission/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel submission' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Resume submission' }));
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/retry', { method: 'POST' }));
+  });
+
+  it('explains an expired store-validation hold without duplicate-risk copy', async () => {
+    mocks.latest = makeSubmission('failed', {
+      errorCode: 'store_validation_expired',
+      processingError: 'The submission expired before a safe outcome was established',
+    });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/kept for 7 days \(35 days for video submissions\)/)).toBeTruthy();
+    expect(screen.getByText(/Its files have now been released/)).toBeTruthy();
+    expect(screen.queryByText(/safe outcome|Reconcile it|duplicate/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start a new submission' })).toBeTruthy();
   });
 
   it('uses a localized fallback label for unknown statuses instead of the raw status', async () => {

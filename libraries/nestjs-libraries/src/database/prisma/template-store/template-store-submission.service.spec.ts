@@ -856,8 +856,14 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     await f.service.processPending();
 
     expect(f.submission.status).toBe('failed');
-    expect(f.submission.errorCode).toBe('submission_expired');
+    expect(f.submission.errorCode).toBe('store_validation_expired');
+    expect(f.submission.errorMessage).toContain('Its files have now been released');
     expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    const message = f.notifications.notify.mock.calls[0][0].message;
+    expect(message).toContain('7 days (35 days for video submissions)');
+    expect(message).toContain('Start a new submission once they are compatible');
+    expect(message).not.toMatch(/duplicate|selling dashboard|safe outcome/i);
   });
 
   it('fails other generic validation 400s with the actionable store message', async () => {

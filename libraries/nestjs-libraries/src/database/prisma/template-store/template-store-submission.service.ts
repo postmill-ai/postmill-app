@@ -48,6 +48,8 @@ export const TEMPLATE_STORE_DESTINATION_MISMATCH_MESSAGE =
 // instead of an endless redispatch loop. Override with the env var if needed.
 export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
 
+const submissionExpiryMs = (mode: string) => (mode === 'video' ? 35 : 7) * 24 * 3600 * 1000;
+
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
 // A legacy unbound row in one of these states may already have a store listing
@@ -90,7 +92,8 @@ const FAILURE_COPY: Record<string, string> = {
   artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
   submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
-  store_validation_unknown: 'The store could not validate this submission with the installed version. Your files are preserved; update or retry after the store and install are compatible.',
+  store_validation_unknown: 'The store could not validate this submission with the installed version. Your files are preserved for 7 days (35 days for video submissions); update or retry after the store and install are compatible.',
+  store_validation_expired: 'This submission was kept for 7 days (35 days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.',
 };
 
 // Legacy unbound rows cannot be resumed from Sell Design, so their failure
@@ -616,7 +619,7 @@ export class TemplateStoreSubmissionService {
         storeAccountId: pairing.storeAccountId,
         renders: renders as object[],
         reservedBytes,
-        expiresAt: new Date(Date.now() + (doc.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+        expiresAt: new Date(Date.now() + submissionExpiryMs(doc.mode)),
       });
     });
     if (doc.mode === 'video') await this.reserveRenders(submission, ensureVideoAllowance);
@@ -704,16 +707,22 @@ export class TemplateStoreSubmissionService {
     for (const expired of await this._repository.expiredSubmissions()) {
       const parked = expired.status === 'needs_reconciliation' && expired.errorCode === 'store_validation_unknown';
       const status = parked ? 'failed' : 'needs_reconciliation';
+      const errorCode = parked ? 'store_validation_expired' : 'submission_expired';
       const transitioned = await this._repository.transitionSubmission(
         expired.organizationId,
         expired.id,
         parked
           ? ['needs_reconciliation']
           : ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
-        { status, errorCode: 'submission_expired', errorMessage: 'The submission expired before a safe outcome was established', nextAttemptAt: null }
+        {
+          status,
+          errorCode,
+          errorMessage: parked ? FAILURE_COPY.store_validation_expired : 'The submission expired before a safe outcome was established',
+          nextAttemptAt: null,
+        }
       );
       if (transitioned.count) {
-        await this.notifyFailed(expired, 'submission_expired', undefined, status);
+        await this.notifyFailed(expired, errorCode, undefined, status);
         await this.cleanup(expired.organizationId, expired.id, status);
       }
     }
@@ -1035,7 +1044,7 @@ export class TemplateStoreSubmissionService {
       errorCode: 'store_validation_unknown',
       errorMessage: message.slice(0, 1000),
       nextAttemptAt: null,
-      expiresAt: new Date(Date.now() + (submission.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+      expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
     });
     if (parked.count) {
       await this.notifyFailed(
@@ -1437,7 +1446,7 @@ export class TemplateStoreSubmissionService {
         nextAttemptAt: null,
         errorCode: null,
         errorMessage: null,
-        expiresAt: new Date(Date.now() + (submission.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+        expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'awaiting_credits') {
