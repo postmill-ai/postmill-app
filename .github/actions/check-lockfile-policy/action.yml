@@ -14,7 +14,7 @@ runs:
           BASE_REF="origin/$GITHUB_BASE_REF"
         elif [ "$GITHUB_EVENT_NAME" = 'merge_group' ] && [ -n "$MERGE_GROUP_BASE" ]; then
           BASE_REF="$MERGE_GROUP_BASE"
-        elif [ "$GITHUB_EVENT_NAME" = 'push' ] && [[ "$EVENT_BEFORE" =~ [1-9a-f] ]]; then
+        elif [ "$GITHUB_EVENT_NAME" = 'push' ] && [[ "$EVENT_BEFORE" =~ [1-9a-f] ]] && git cat-file -e "$EVENT_BEFORE^{commit}" 2>/dev/null; then
           BASE_REF="$EVENT_BEFORE"
         elif [ -n "$DEFAULT_BRANCH" ]; then
           BASE_REF="origin/$DEFAULT_BRANCH"

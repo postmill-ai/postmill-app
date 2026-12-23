@@ -280,4 +280,5 @@ test('manual and tag runs compare against the default branch', async () => {
   const action = await readFile(new URL('../.github/actions/check-lockfile-policy/action.yml', import.meta.url), 'utf8');
   assert.match(action, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(action, /elif \[ -n "\$DEFAULT_BRANCH" \]; then\n\s+BASE_REF="origin\/\$DEFAULT_BRANCH"/);
+  assert.match(action, /git cat-file -e "\$EVENT_BEFORE\^\{commit\}"/);
 });
