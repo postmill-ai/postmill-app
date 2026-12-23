@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
-import { findUnreviewedAuditEntries } from './check-audit-allowlist.mjs';
+import {
+  AUDIT_ALLOWLIST,
+  findUnreviewedAuditEntries,
+} from './check-audit-allowlist.mjs';
 
 const url = 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf';
 const allowlist = [
   {
     url,
-    paths: [
-      '@langchain/community',
-      '@langchain/classic',
-      '@reaatech/hybrid-rag-ingestion',
-      'html-to-text',
-      'node-html-parser',
-      'svgo',
+    routePrefixes: [
+      'postmill-backend>@copilotkit/runtime>@langchain/community',
+      'postmill-backend>@react-email/render>html-to-text',
+      'postmill-extension>@crxjs/vite-plugin>node-html-parser',
+      'postmill-frontend>@svgr/webpack>@svgr/plugin-svgo>svgo',
     ],
   },
 ];
@@ -43,9 +44,15 @@ const whyFixture = [
             peersSuffixHash: 'peer-hash',
             dependents: [
               {
-                name: 'postmill-backend',
-                version: '1.0.0',
-                depField: 'dependencies',
+                name: '@copilotkit/runtime',
+                version: '1.23.0',
+                dependents: [
+                  {
+                    name: 'postmill-backend',
+                    version: '1.0.0',
+                    depField: 'dependencies',
+                  },
+                ],
               },
             ],
           },
@@ -58,7 +65,13 @@ const whyFixture = [
           {
             name: 'html-to-text',
             version: '9.0.5',
-            dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+            dependents: [
+              {
+                name: '@react-email/render',
+                version: '2.0.0',
+                dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+              },
+            ],
           },
         ],
       },
@@ -69,7 +82,13 @@ const whyFixture = [
           {
             name: 'node-html-parser',
             version: '7.1.0',
-            dependents: [{ name: 'postmill-extension', version: '1.0.0' }],
+            dependents: [
+              {
+                name: '@crxjs/vite-plugin',
+                version: '2.0.0',
+                dependents: [{ name: 'postmill-extension', version: '1.0.0' }],
+              },
+            ],
           },
         ],
       },
@@ -83,12 +102,73 @@ const whyFixture = [
 ];
 const audit = () => ({ advisories: { '1': structuredClone(advisory) } });
 const whyLoader = async () => structuredClone(whyFixture);
+const whyForRoute = (route, version) => {
+  const parts = route.split('>');
+  const root = { name: parts.at(-1), version, dependents: [] };
+  let node = root;
+  for (const name of parts.slice(0, -1).reverse()) {
+    const dependent = { name, version: '1.0.0', dependents: [] };
+    node.dependents.push(dependent);
+    node = dependent;
+  }
+  return [root];
+};
 
 describe('findUnreviewedAuditEntries', () => {
   it('accepts every current route through a reviewed entry package', async () => {
     assert.deepEqual(
       await findUnreviewedAuditEntries(audit(), allowlist, whyLoader),
       [],
+    );
+  });
+
+  it('rejects a new importer before a reviewed LangChain parent chain', async () => {
+    const why = [
+      {
+        name: 'domutils',
+        version: '3.2.2',
+        dependents: [
+          {
+            name: 'cheerio',
+            version: '1.2.0',
+            dependents: [
+              {
+                name: '@langchain/classic',
+                version: '1.0.0',
+                dependents: [
+                  {
+                    name: '@langchain/community',
+                    version: '1.1.29',
+                    dependents: [
+                      {
+                        name: 'new-scraper',
+                        version: '1.0.0',
+                        dependents: [
+                          { name: 'postmill-backend', version: '1.0.0' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(audit(), allowlist, async () => why),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [
+            'postmill-backend>new-scraper>@langchain/community>@langchain/classic>cheerio>domutils',
+          ],
+        },
+      ],
     );
   });
 
@@ -108,6 +188,97 @@ describe('findUnreviewedAuditEntries', () => {
           severity: 'high',
           url,
           paths: ['postmill-backend>cheerio>domutils'],
+        },
+      ],
+    );
+  });
+
+  it('rejects a new package above a reviewed parent in the zod route', async () => {
+    const zodUrl = 'https://github.com/advisories/GHSA-mrhx-c7xc-m3w5';
+    const route =
+      'postmill-backend>new-scraper>@langchain/community>puppeteer>chromium-bidi>zod';
+    const input = {
+      advisories: {
+        '1': {
+          module_name: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          findings: [{ version: '3.25.76', paths: [route] }],
+        },
+      },
+    };
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        input,
+        AUDIT_ALLOWLIST,
+        async () => whyForRoute(route, '3.25.76'),
+      ),
+      [
+        {
+          module: 'zod',
+          severity: 'high',
+          url: zodUrl,
+          paths: [route],
+        },
+      ],
+    );
+  });
+
+  for (const route of [
+    'postmill-command>@react-email/render>html-to-text>htmlparser2>domutils',
+    'postmill-backend>new-scraper>@react-email/render>html-to-text>htmlparser2>domutils',
+  ]) {
+    it(`rejects a new package above the reviewed email parent: ${route}`, async () => {
+      assert.deepEqual(
+        await findUnreviewedAuditEntries(
+          audit(),
+          allowlist,
+          async () => whyForRoute(route, '3.2.2'),
+        ),
+        [
+          {
+            module: 'domutils',
+            severity: 'high',
+            url,
+            paths: [route],
+          },
+        ],
+      );
+    });
+  }
+
+  it('checks an unreviewed route that requires walking through a dependency cycle', async () => {
+    const root = { name: 'domutils', version: '3.2.2', dependents: [] };
+    const cycleEntry = { name: 'cycle-entry', version: '1.0.0', dependents: [] };
+    const cycleLink = { name: 'cycle-link', version: '1.0.0', dependents: [] };
+    const laterPath = { name: 'later-path', version: '1.0.0', dependents: [] };
+    const reviewedParent = {
+      name: 'cheerio',
+      version: '1.2.0',
+      dependents: [{ name: 'postmill-backend', version: '1.0.0' }],
+    };
+    root.dependents.push(cycleEntry, laterPath);
+    cycleEntry.dependents.push(cycleLink, reviewedParent);
+    cycleLink.dependents.push(cycleEntry);
+    laterPath.dependents.push(cycleLink);
+    const directRoute =
+      'postmill-backend>cheerio>cycle-entry>domutils';
+    const cyclicRoute =
+      'postmill-backend>cheerio>cycle-entry>cycle-link>later-path>domutils';
+
+    assert.deepEqual(
+      await findUnreviewedAuditEntries(
+        audit(),
+        [{ url, routePrefixes: [directRoute] }],
+        async () => [root],
+      ),
+      [
+        {
+          module: 'domutils',
+          severity: 'high',
+          url,
+          paths: [cyclicRoute],
         },
       ],
     );
