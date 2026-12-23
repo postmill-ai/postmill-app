@@ -92,7 +92,10 @@ describe('TemplateStoreRepository active submission dedupe', () => {
       where: {
         organizationId: 'org-1',
         storeTemplateId: null,
-        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
+        OR: [
+          { status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] } },
+          { status: 'needs_reconciliation', archivePath: { not: null } },
+        ],
       },
       select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
     });

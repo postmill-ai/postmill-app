@@ -227,6 +227,23 @@ describe('SellDesignDialog review states', () => {
     expect(statusCalls()).toHaveLength(0);
   });
 
+  it('offers resume and cancel for an unsupported store field without duplicate-risk copy', async () => {
+    mocks.latest = makeSubmission('needs_reconciliation', {
+      errorCode: 'store_validation_unknown',
+      processingError: 'property mediaOrigin should not exist',
+    });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText('Store and install versions are incompatible')).toBeTruthy();
+    expect(screen.getByText(/Your files are preserved/)).toBeTruthy();
+    expect(screen.queryByText(/duplicate listing/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Start a new submission/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel submission' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume submission' }));
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/retry', { method: 'POST' }));
+  });
+
   it('uses a localized fallback label for unknown statuses instead of the raw status', async () => {
     mocks.latest = makeSubmission('future_state');
     mocks.submission = mocks.latest;

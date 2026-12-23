@@ -226,6 +226,11 @@ const errorBody = async (response: Awaited<ReturnType<TemplateStoreService['requ
   };
 };
 
+const unsupportedStoreFields = (message: string) => {
+  const details = message.split(';').map((detail) => detail.trim()).filter(Boolean);
+  return details.length > 0 && details.every((detail) => /^property\s+\S+\s+should not exist$/.test(detail));
+};
+
 @Injectable()
 export class TemplateStoreSubmissionService {
   private readonly _logger = new Logger(TemplateStoreSubmissionService.name);
@@ -1149,11 +1154,15 @@ export class TemplateStoreSubmissionService {
         await this.deferUpload(current, 'upload_outcome_unknown', 'The store did not return a definitive submission decision.');
         return;
       }
-      if (!TERMINAL_STORE_REFUSAL_CODES.has(refusal.code)) {
-        await this.reconcileUpload(current, refusal.message);
+      if (TERMINAL_STORE_REFUSAL_CODES.has(refusal.code)) {
+        await this.fail(submission, refusal.code, refusal.message);
         return;
       }
-      await this.fail(submission, refusal.code, refusal.message);
+      if (response.status === 400 && !unsupportedStoreFields(refusal.message)) {
+        await this.fail(submission, 'store_validation_refused', refusal.message);
+        return;
+      }
+      await this.reconcileUpload(current, refusal.message);
     } catch (error) {
       if (pairingRepairRequired(error)) {
         await this.park(submission, {
@@ -1409,6 +1418,19 @@ export class TemplateStoreSubmissionService {
         status: 'ready', nextAttemptAt: null, errorCode: null, errorMessage: null,
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
+    } else if (
+      submission.status === 'needs_reconciliation' &&
+      submission.errorCode === 'store_validation_unknown'
+    ) {
+      await this.assertDestination(submission);
+      const resumed = await this._repository.transitionSubmission(org.id, id, ['needs_reconciliation'], {
+        status: 'ready',
+        nextAttemptAt: null,
+        errorCode: null,
+        errorMessage: null,
+        expiresAt: new Date(Date.now() + (submission.mode === 'video' ? 35 : 7) * 24 * 3600 * 1000),
+      });
+      if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'awaiting_credits') {
       await this.assertDestination(submission);
       const resumed = await this._repository.transitionSubmission(org.id, id, ['awaiting_credits'], {
@@ -1474,7 +1496,12 @@ export class TemplateStoreSubmissionService {
     }
     const cancellable = unbound
       ? ACTIVE_SUBMISSION_STATUSES
-      : ['queued', 'rendering', 'packaging', 'ready', 'awaiting_credits'];
+      : [
+        'queued', 'rendering', 'packaging', 'ready', 'awaiting_credits',
+        ...(submission.status === 'needs_reconciliation' && submission.errorCode === 'store_validation_unknown'
+          ? ['needs_reconciliation']
+          : []),
+      ];
     const legacyOutcomeUnknown = unbound && ['uploading', 'uncertain'].includes(submission.status);
     const cancelled = await this._repository.transitionSubmission(
       org.id,

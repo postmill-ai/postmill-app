@@ -799,6 +799,50 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
   });
 
+  it('resumes a parked unsupported-field submission with the same frozen files', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      errorMessage: 'property mediaOrigin should not exist',
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.submission.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('cancels a parked unsupported-field submission and releases its files', async () => {
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+    });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+  });
+
+  it('fails other generic validation 400s with the actionable store message', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'Bad Request',
+      message: 'description must be shorter than or equal to 2000 characters',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('store_validation_refused');
+    expect(f.submission.errorMessage).toContain('2000 characters');
+  });
+
   it('keeps a documented store refusal terminal', async () => {
     const f = fixture();
     f.store.request.mockResolvedValue(response(400, {
