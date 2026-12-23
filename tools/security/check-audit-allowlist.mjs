@@ -115,26 +115,39 @@ const routesForRoot = (root) => {
 
   const memo = new Map();
   const visit = (node, seen) => {
-    if (!node || typeof node.name !== 'string') return [];
+    if (!node || typeof node.name !== 'string') {
+      return { routes: [], cycleCut: false };
+    }
     const key = nodeKey(node);
-    if (seen.has(key)) return [];
+    if (seen.has(key)) return { routes: [], cycleCut: true };
     if (node.deduped) {
       const twin = expanded.get(key);
-      if (!twin || twin === node) return [[node.name, UNRESOLVED_DEDUPED]];
+      if (!twin || twin === node) {
+        return {
+          routes: [[node.name, UNRESOLVED_DEDUPED]],
+          cycleCut: false,
+        };
+      }
       return visit(twin, seen);
     }
-    if (memo.has(node)) return memo.get(node);
+    if (memo.has(node)) {
+      return { routes: memo.get(node), cycleCut: false };
+    }
     const nextSeen = new Set(seen).add(key);
     const dependents = Array.isArray(node.dependents) ? node.dependents : [];
+    let cycleCut = false;
     const routes = dependents.length
-      ? dependents.flatMap((dependent) =>
-          visit(dependent, nextSeen).map((route) => [node.name, ...route]),
-        )
+      ? dependents.flatMap((dependent) => {
+          const result = visit(dependent, nextSeen);
+          cycleCut ||= result.cycleCut;
+          return result.routes.map((route) => [node.name, ...route]);
+        })
       : [[node.name]];
-    memo.set(node, routes);
-    return routes;
+    // Cycle-cut results depend on the current ancestry, so cache only complete walks.
+    if (!cycleCut) memo.set(node, routes);
+    return { routes, cycleCut };
   };
-  return visit(root, new Set());
+  return visit(root, new Set()).routes;
 };
 
 export const dependencyRoutes = (why, module, versions) => {
