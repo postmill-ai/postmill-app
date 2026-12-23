@@ -984,4 +984,134 @@ describe('ManageModal provider-form dirty baseline', () => {
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(false);
   });
+
+  it('folds retried plug defaults after an unrelated edit is reverted', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Temporary edit</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-after-edit-plug' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      useLaunchStore.getState().setGlobalValue([
+        {
+          id: 'post-1',
+          key: 'post-1-key',
+          content: '<p>Loaded caption</p>',
+          delay: 0,
+          media: [],
+        },
+      ]);
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('stays clean when catalog revalidation removes an attachment and its selection', async () => {
+    act(() => {
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
+        design: { id: 'design-1' },
+      } as any);
+      useLaunchStore
+        .getState()
+        .setDesignManualSelection('post-1:file-1', channel.id, 'output-1');
+    });
+    render(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    act(() => {
+      useLaunchStore.getState().setDesignAttachment('post-1:file-1', null);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
+
+  it('keeps recovery tracking when a channel is added and later removed', async () => {
+    h.internalPlugs = null;
+    h.internalPlugsError = new Error('request failed');
+    h.secondInternalPlugs = [];
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    h.internalPlugsError = null;
+    h.internalPlugs = [{ identifier: 'retry-during-channel-add' }];
+    view.rerender(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(false)
+    );
+    act(() => {
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(secondChannel, { __type: 'facebook' });
+    });
+    await waitFor(() => {
+      const selected = useLaunchStore.getState().selectedIntegrations;
+      expect(selected).toHaveLength(2);
+      expect(selected[0].ref?.current.isSettingsReady()).toBe(true);
+      expect(selected[1].ref?.current.isSettingsReady()).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      useLaunchStore
+        .getState()
+        .addOrRemoveSelectedIntegration(secondChannel, { __type: 'facebook' });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const event = new Event('beforeunload', { cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  });
 });

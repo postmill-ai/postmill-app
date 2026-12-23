@@ -691,6 +691,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           };
         }),
         designAttachments: initializedState.designAttachments,
+        designManualSelections: initializedState.designManualSelections,
       };
       dirtyBaselineState.current = baselineState;
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
@@ -718,32 +719,28 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     const designDataRecovered =
       previousDesignAttachments.current !== designAttachments;
     if (!providerChannelsUnchanged) {
-      providerRecoveryChannels.current.clear();
-    } else {
-      const baselineClean =
-        dirtyBaselineCaptured.current &&
-        !isComposerDirty(
-          initialDirtySnapshot.current,
-          previousDirtySnapshot.current
-        );
-      for (const current of providerFormReadiness) {
-        const previous = previousReadiness.get(current.id);
-        if (previous === true && !current.ready) {
-          if (baselineClean) {
-            providerRecoveryChannels.current.add(current.id);
-          } else {
-            providerRecoveryChannels.current.delete(current.id);
-          }
+      const currentChannels = new Set(
+        providerFormReadiness.map(({ id }) => id)
+      );
+      for (const id of providerRecoveryChannels.current) {
+        if (!currentChannels.has(id)) {
+          providerRecoveryChannels.current.delete(id);
         }
-        if (
-          previous === false &&
-          current.ready &&
-          dirtyBaselineCaptured.current
-        ) {
-          settledChannels.push(current.id);
-          if (providerRecoveryChannels.current.delete(current.id)) {
-            recoveredChannels.push(current.id);
-          }
+      }
+    }
+    for (const current of providerFormReadiness) {
+      const previous = previousReadiness.get(current.id);
+      if (previous === true && !current.ready) {
+        providerRecoveryChannels.current.add(current.id);
+      }
+      if (
+        previous === false &&
+        current.ready &&
+        dirtyBaselineCaptured.current
+      ) {
+        settledChannels.push(current.id);
+        if (providerRecoveryChannels.current.delete(current.id)) {
+          recoveredChannels.push(current.id);
         }
       }
     }
@@ -778,6 +775,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         designAttachments: foldDesignData
           ? latestDirtyState.current.designAttachments
           : baseline.designAttachments,
+        designManualSelections: foldDesignData
+          ? latestDirtyState.current.designManualSelections
+          : baseline.designManualSelections,
       };
       dirtyBaselineState.current = baselineState;
       initialDirtySnapshot.current = createDirtyBaselineSnapshot(baselineState);
