@@ -10,7 +10,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useForm, FormProvider } from 'react-hook-form';
+import { useForm, FormProvider, get } from 'react-hook-form';
 import { IsOptional } from 'class-validator';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/sanitize.settings';
@@ -365,7 +365,7 @@ export const withProvider = function <T extends object>(params: {
       const subscription = form.watch((values, { name }) => {
         const interactionName = userInteractionName.current;
         const registeredInteraction =
-          interactionName && form.control._fields[interactionName];
+          interactionName && get(form.control._fields, interactionName);
         const matchesInteraction =
           !interactionName ||
           !registeredInteraction ||

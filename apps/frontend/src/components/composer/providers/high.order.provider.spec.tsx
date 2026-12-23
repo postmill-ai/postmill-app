@@ -226,6 +226,21 @@ const ProgrammaticProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const NestedInteractionSettings = () => {
+  const { register, setValue } = useFormContext();
+  mocks.programmaticWrite.mockImplementation(() =>
+    setValue('post_type', 'story', { shouldDirty: true })
+  );
+  return <input aria-label="Nested setting" {...register('subreddit.0.value')} />;
+};
+
+const NestedInteractionProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: NestedInteractionSettings,
+  maximumCharacters: 100,
+});
+
 const SyntheticSettings = () => {
   const { register } = useFormContext();
   const field = register('tags');
@@ -535,6 +550,37 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().tags).toEqual(['saved-tag']);
+  });
+
+  it('does not attribute an unrelated write to a registered nested input', async () => {
+    const nestedChannel = {
+      ...channel,
+      id: 'nested-interaction-channel',
+      identifier: 'nested-interaction-test',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([nestedChannel]);
+    useLaunchStore.getState().setDummy(false);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(nestedChannel, {
+      subreddit: [{ value: 'Saved value' }],
+      post_type: 'post',
+    });
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
+    render(<NestedInteractionProvider id={nestedChannel.id} ref={ref} />);
+
+    fireEvent.keyDown(await screen.findByLabelText('Nested setting'), {
+      key: 'ArrowDown',
+    });
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('story');
   });
 
   it('tracks the Reddit title input before readiness', async () => {
