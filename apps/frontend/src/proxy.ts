@@ -250,7 +250,7 @@ export async function proxy(request: NextRequest) {
   }
   if (nextUrl.pathname.startsWith('/auth') && !authCookie) {
     if (org) {
-      const redirect = NextResponse.redirect(new URL(`/`, nextUrl.href));
+      const redirect = NextResponse.redirect(new URL(`/auth`, nextUrl.href));
       redirect.cookies.set('org', org, {
         sameSite: 'lax',
         ...(!notSecuredDev

@@ -465,7 +465,7 @@ describe('proxy authenticated auth pages', () => {
 });
 
 describe('proxy invite join', () => {
-  it('logged-out /?org → /auth?org stores a 1-hour org cookie', async () => {
+  it('logged-out /?org keeps the invitee on Register and stores a 1-hour org cookie', async () => {
     const first = await proxy(
       new NextRequest('https://app.example.com/?org=invite-jwt')
     );
@@ -483,7 +483,7 @@ describe('proxy invite join', () => {
       .find((cookie) => cookie.startsWith('org='));
 
     expect(second.status).toBe(307);
-    expect(second.headers.get('location')).toBe('https://app.example.com/');
+    expect(second.headers.get('location')).toBe('https://app.example.com/auth');
     expect(second.cookies.get('org')?.value).toBe('invite-jwt');
     expect(setCookie).toBeDefined();
     const expires = /expires=([^;]+)/i.exec(setCookie!)?.[1];
@@ -491,6 +491,13 @@ describe('proxy invite join', () => {
     const lifetimeMinutes = (new Date(expires!).getTime() - Date.now()) / 60000;
     expect(lifetimeMinutes).toBeGreaterThan(59);
     expect(lifetimeMinutes).toBeLessThan(61);
+
+    const registerRequest = new NextRequest(second.headers.get('location')!);
+    registerRequest.cookies.set('org', second.cookies.get('org')!.value);
+    const third = await proxy(registerRequest);
+
+    expect(third.status).toBe(200);
+    expect(third.headers.get('location')).toBeNull();
   });
 
   it('logged-in /?org posts /user/join-org and sets showorg', async () => {
