@@ -1184,47 +1184,50 @@ describe('Composer existing-data initialization', () => {
     expect(useLaunchStore.getState().current).toBe(secondChannel.id);
   });
 
-  it('does not copy the opened channel settings to a null-settings sibling', async () => {
-    const groupData = {
-      group: 'group-1',
-      integration: channel.id,
-      settings: { post_type: 'story' },
-      posts: [
-        {
-          ...existingData.posts[0],
-          integration: { id: channel.id },
-          settings: JSON.stringify({ post_type: 'story' }),
-        },
-        {
-          ...existingData.posts[0],
-          id: 'post-2',
-          integration: { id: secondChannel.id },
-          settings: null,
-        },
-      ],
-    };
-    render(
-      <ExistingDataContextProvider value={groupData}>
-        <Composer
-          allIntegrations={[channel, secondChannel]}
-          integrations={[channel, secondChannel]}
-        />
-      </ExistingDataContextProvider>
-    );
+  it.each([channel.id, secondChannel.id])(
+    'keeps null sibling settings empty when opening %s',
+    async (openedChannelId) => {
+      const groupData = {
+        group: 'group-1',
+        integration: openedChannelId,
+        settings: { post_type: 'story' },
+        posts: [
+          {
+            ...existingData.posts[0],
+            integration: { id: channel.id },
+            settings: JSON.stringify({ post_type: 'story' }),
+          },
+          {
+            ...existingData.posts[0],
+            id: 'post-2',
+            integration: { id: secondChannel.id },
+            settings: null,
+          },
+        ],
+      };
+      render(
+        <ExistingDataContextProvider value={groupData}>
+          <Composer
+            allIntegrations={[channel, secondChannel]}
+            integrations={[channel, secondChannel]}
+          />
+        </ExistingDataContextProvider>
+      );
 
-    await waitFor(() =>
-      expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(2)
-    );
-    expect(
-      useLaunchStore.getState().selectedIntegrations.map((selected) => ({
-        id: selected.integration.id,
-        settings: selected.settings,
-      }))
-    ).toEqual([
-      { id: channel.id, settings: { post_type: 'story' } },
-      { id: secondChannel.id, settings: {} },
-    ]);
-  });
+      await waitFor(() =>
+        expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(2)
+      );
+      expect(
+        useLaunchStore.getState().selectedIntegrations.map((selected) => ({
+          id: selected.integration.id,
+          settings: selected.settings,
+        }))
+      ).toEqual([
+        { id: channel.id, settings: { post_type: 'story' } },
+        { id: secondChannel.id, settings: {} },
+      ]);
+    }
+  );
 
   it('seeds a flat thread for one channel without clearing the channel', async () => {
     const flatThread = {
