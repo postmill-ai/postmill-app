@@ -35,6 +35,7 @@ import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 import { normalizeForComparison } from '@postmill-ai/frontend/components/composer/composer-dirty';
+import { UserEditContext } from '@postmill-ai/react/form/user-edit-context';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 class Empty {
@@ -481,6 +482,18 @@ export const withProvider = function <T extends object>(params: {
       },
       [form]
     );
+    const markUserEdit = useCallback((name: string) => {
+      const id = ++userInteractionVersion.current;
+      previousFormValues.current = structuredClone(form.getValues());
+      pendingUserInteractions.current.set(id, {
+        name,
+        registered: !!get(form.control._fields, name),
+        claimed: false,
+        timeout: setTimeout(() => {
+          pendingUserInteractions.current.delete(id);
+        }, USER_INTERACTION_WINDOW_MS),
+      });
+    }, [form]);
     useEffect(
       () => () => clearPendingUserInteractions(),
       [clearPendingUserInteractions]
@@ -811,7 +824,8 @@ export const withProvider = function <T extends object>(params: {
           })),
         }}
       >
-        <FormProvider {...form}>
+        <UserEditContext.Provider value={markUserEdit}>
+          <FormProvider {...form}>
           <div
             className={clsx(
               'border border-borderPreview rounded-[12px] shadow-previewShadow',
@@ -914,7 +928,8 @@ export const withProvider = function <T extends object>(params: {
                 settingsTarget
               )}
           </div>
-        </FormProvider>
+          </FormProvider>
+        </UserEditContext.Provider>
       </IntegrationContext.Provider>
     );
   });

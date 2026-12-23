@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { useForm, useFormContext } from 'react-hook-form';
+import { useForm, useFormContext, type UseFormReturn } from 'react-hook-form';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { IsOptional } from 'class-validator';
+import { useMarkUserEdit } from '@postmill-ai/react/form/user-edit-context';
 
 class Empty {
   @IsOptional()
@@ -85,7 +86,11 @@ export const useValues = (
   }, []);
   return form;
 };
-export const useSettings = () => useFormContext();
+export const useSettings = () => {
+  const form = useFormContext() as UseFormReturn;
+  const markUserEdit = useMarkUserEdit();
+  return { ...form, markUserEdit };
+};
 export const getValues = () => finalInformation;
 export const resetValues = () => {
   Object.keys(finalInformation).forEach((key) => {
