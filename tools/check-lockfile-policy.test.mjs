@@ -65,6 +65,7 @@ async function fixtures() {
 async function evaluate(overrides = {}) {
   return evaluateLockfilePolicy({
     ...await fixtures(),
+    ...overrides,
     now: NOW,
     fetchPackument: async (name) => {
       assert.ok(packuments[name], `Unexpected registry request for ${name}`);
@@ -114,11 +115,15 @@ test('only new versions and changed resolutions are selected', async () => {
 });
 
 test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
-  const { changed, failures } = await evaluate();
+  const { changed, failures } = await evaluate({
+    workspacePath: 'e2e/pnpm-workspace.yaml',
+  });
   assert.equal(changed.length, 14);
   assert.equal(failures.length, 9, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
+  assert.ok(failures.some((failure) => failure.includes('minimumReleaseAgeExclude entry in e2e/pnpm-workspace.yaml')));
+  assert.ok(failures.some((failure) => failure.includes('trustPolicyExclude entry in e2e/pnpm-workspace.yaml')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
   assert.ok(failures.some((failure) => failure.startsWith('integrity-change@1.0.0 lockfile integrity does not match')));
   assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
@@ -147,6 +152,7 @@ test('policy requires the minimum age, no-downgrade, and exact exclusions', asyn
   assert.throws(() => readPolicy(workspaceText.replace('trustPolicy: no-downgrade', 'trustPolicy: off')), /must be no-downgrade/);
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0')), /minimumReleaseAgeExclude.*exact name@version/);
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', "'@scope/'")), /minimumReleaseAgeExclude.*exact name@version/);
+  assert.throws(() => readPolicy('', 'e2e/pnpm-workspace.yaml'), /e2e\/pnpm-workspace\.yaml is empty/);
 });
 
 test('missing current registry metadata fails closed', () => {
@@ -230,6 +236,21 @@ test('non-canonical package entries fail closed instead of being skipped', () =>
   for (const form of forms) {
     assert.throws(() => parseLockfilePackages(`packages:\n${form}`), /Unsupported/);
   }
+});
+
+test('lockfile reader errors name the selected lockfile', () => {
+  assert.throws(
+    () => changedPackageVersions(
+      'packages:\n? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil}\n',
+      'packages:\n? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil}\n',
+      'e2e/pnpm-lock.yaml',
+    ),
+    /e2e\/pnpm-lock\.yaml: Unsupported/,
+  );
+  assert.throws(
+    () => changedPackageVersions('', '', 'e2e/pnpm-lock.yaml'),
+    /e2e\/pnpm-lock\.yaml has no packages object/,
+  );
 });
 
 test('git resolution commit, path, and type changes are detected', () => {
@@ -330,6 +351,7 @@ test('CLI rejects a changed non-registry entry in a non-root lockfile', async ()
     );
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /evil@git\+https:\/\/evil\.example\/e\.git#abc.*non-semver, non-registry resolution/);
+    assert.match(result.stderr, /release policy in e2e\/pnpm-lock\.yaml/);
   } finally {
     await rm(repository, { recursive: true, force: true });
   }
