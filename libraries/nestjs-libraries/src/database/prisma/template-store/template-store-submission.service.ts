@@ -35,6 +35,10 @@ import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/p
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import {
+  TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS,
+  templateStoreSubmissionExpiryMs,
+} from '@postmill-ai/helpers/utils/template.store.submission.retention';
 
 export const TEMPLATE_STORE_SUBMIT_EVENT = 'template-store/submit';
 export const TEMPLATE_STORE_MAX_PART_BYTES = 200 * 1024 * 1024;
@@ -47,8 +51,6 @@ export const TEMPLATE_STORE_DESTINATION_MISMATCH_MESSAGE =
 // progress bar forever. Bounding the wait turns that into an actionable failure
 // instead of an endless redispatch loop. Override with the env var if needed.
 export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
-
-const submissionExpiryMs = (mode: string) => (mode === 'video' ? 35 : 7) * 24 * 3600 * 1000;
 
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
@@ -92,8 +94,8 @@ const FAILURE_COPY: Record<string, string> = {
   artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
   submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
-  store_validation_unknown: 'The store could not validate this submission with the installed version. Your files are preserved for 7 days (35 days for video submissions); update or retry after the store and install are compatible.',
-  store_validation_expired: 'This submission was kept for 7 days (35 days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.',
+  store_validation_unknown: `The store could not validate this submission with the installed version. Your files are preserved for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days (${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions); update or retry after the store and install are compatible.`,
+  store_validation_expired: `This submission was kept for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days (${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.`,
 };
 
 // Legacy unbound rows cannot be resumed from Sell Design, so their failure
@@ -631,7 +633,7 @@ export class TemplateStoreSubmissionService {
         storeAccountId: pairing.storeAccountId,
         renders: renders as object[],
         reservedBytes,
-        expiresAt: new Date(Date.now() + submissionExpiryMs(doc.mode)),
+        expiresAt: new Date(Date.now() + templateStoreSubmissionExpiryMs(doc.mode)),
       });
     });
     if (doc.mode === 'video') await this.reserveRenders(submission, ensureVideoAllowance);
@@ -1056,7 +1058,7 @@ export class TemplateStoreSubmissionService {
       errorCode: 'store_validation_unknown',
       errorMessage: message.slice(0, 1000),
       nextAttemptAt: null,
-      expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
+      expiresAt: new Date(Date.now() + templateStoreSubmissionExpiryMs(submission.mode)),
     });
     if (parked.count) {
       await this.notifyFailed(
@@ -1458,7 +1460,7 @@ export class TemplateStoreSubmissionService {
         nextAttemptAt: null,
         errorCode: null,
         errorMessage: null,
-        expiresAt: new Date(Date.now() + submissionExpiryMs(submission.mode)),
+        expiresAt: new Date(Date.now() + templateStoreSubmissionExpiryMs(submission.mode)),
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
     } else if (submission.status === 'awaiting_credits') {

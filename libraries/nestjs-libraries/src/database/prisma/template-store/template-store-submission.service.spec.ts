@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { FormData } from 'undici';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { TemplateStoreSubmissionService, TEMPLATE_STORE_QUEUED_TIMEOUT_MS } from './template-store-submission.service';
+import { TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS } from '@postmill-ai/helpers/utils/template.store.submission.retention';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
@@ -901,7 +902,7 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
     expect(f.notifications.notify).toHaveBeenCalledOnce();
     const message = f.notifications.notify.mock.calls[0][0].message;
-    expect(message).toContain('7 days (35 days for video submissions)');
+    expect(message).toContain(`${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days (${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions)`);
     expect(message).toContain('Start a new submission once they are compatible');
     expect(message).not.toMatch(/duplicate|selling dashboard|safe outcome/i);
   });

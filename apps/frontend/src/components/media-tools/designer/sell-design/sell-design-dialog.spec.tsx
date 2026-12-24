@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { SellDesignDialog } from './sell-design-dialog';
+import { TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS } from '@postmill-ai/helpers/utils/template.store.submission.retention';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -236,7 +237,7 @@ describe('SellDesignDialog review states', () => {
     renderDialog();
 
     expect(await screen.findByText('Store and install versions are incompatible')).toBeTruthy();
-    expect(screen.getByText(/Your files are preserved for 7 days \(35 days for video submissions\)/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Your files are preserved for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days \\(${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions\\)`))).toBeTruthy();
     expect(screen.queryByText(/duplicate listing/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Start a new submission/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel submission' })).toBeTruthy();
@@ -252,7 +253,7 @@ describe('SellDesignDialog review states', () => {
     mocks.submission = mocks.latest;
     renderDialog();
 
-    expect(await screen.findByText(/kept for 7 days \(35 days for video submissions\)/)).toBeTruthy();
+    expect(await screen.findByText(new RegExp(`kept for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days \\(${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions\\)`))).toBeTruthy();
     expect(screen.getByText(/Its files have now been released/)).toBeTruthy();
     expect(screen.queryByText(/safe outcome|Reconcile it|duplicate/i)).toBeNull();
     expect(screen.getByRole('button', { name: 'Start a new submission' })).toBeTruthy();
