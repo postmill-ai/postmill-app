@@ -400,8 +400,8 @@ explicit authorization and no automatic retries.
   `test` is the required check and passes only when `unit` and `db` both succeed). Test, Build
   and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only.
   The Docs workflow runs the lockfile policy check, frozen docs install, and VitePress build for
-  docs-affecting pull requests and landing-branch pushes, and on merge groups. A newer commit on
-  a PR cancels its in-flight runs. A new Vitest root needs a `unit` matrix
+  docs-affecting pull requests and landing-branch pushes. A newer commit on a PR cancels its
+  in-flight runs. A new Vitest root needs a `unit` matrix
   entry in `test.yml` as well as the root `test` script. `.github/workflows/eslint.yml`
   (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
   code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results

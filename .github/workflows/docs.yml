@@ -9,7 +9,6 @@ on:
       - '.github/actions/check-lockfile-policy/**'
       - 'tools/check-lockfile-policy.mjs'
       - 'tools/lockfile-yaml.mjs'
-  merge_group:
   push:
     branches:
       - main
@@ -20,6 +19,10 @@ on:
       - '.github/actions/check-lockfile-policy/**'
       - 'tools/check-lockfile-policy.mjs'
       - 'tools/lockfile-yaml.mjs'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

@@ -330,6 +330,17 @@ test('docs workflow checks policy before installing and builds the site', async 
   const install = workflow.indexOf('run: pnpm install --frozen-lockfile');
   const build = workflow.indexOf('run: pnpm build');
   assert.match(workflow, /pull_request:\n    paths:\n      - 'docs\/\*\*'/);
+  assert.ok(
+    workflow.includes(
+      'concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
+    ),
+  );
+  assert.ok(
+    workflow.includes(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+    ),
+  );
+  assert.doesNotMatch(workflow, /^  merge_group:/m);
   assert.ok(policy >= 0 && install > policy && build > install);
 });
 
