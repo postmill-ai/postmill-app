@@ -8,7 +8,7 @@ vi.mock('next/headers', () => ({
   cookies: async () => ({ get: cookieGet }),
 }));
 
-vi.mock('next/script', () => ({ default: () => null }));
+vi.mock('next/script', () => ({ default: (): null => null }));
 
 vi.mock('next-plausible', () => ({
   default: ({ children }: { children?: ReactNode }) => children,
@@ -43,34 +43,34 @@ vi.mock('@postmill-ai/react/helpers/posthog', () => ({
   PHProvider: ({ children }: { children?: ReactNode }) => children,
 }));
 
-vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ default: () => null }));
+vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ default: (): null => null }));
 
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({
-  DubAnalytics: () => null,
+  DubAnalytics: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/facebook.component', () => ({
-  FacebookComponent: () => null,
+  FacebookComponent: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/gtm.component', () => ({
-  GoogleTagManagerComponent: () => null,
+  GoogleTagManagerComponent: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/html.component', () => ({
-  HtmlComponent: () => null,
+  HtmlComponent: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/new-layout/change.dir.client', () => ({
-  ChangeDirClient: () => null,
+  ChangeDirClient: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/chunk-error-recovery', () => ({
-  ChunkErrorRecovery: () => null,
+  ChunkErrorRecovery: (): null => null,
 }));
 
 import { cookieName } from '@postmill-ai/react/translation/i18n.config';

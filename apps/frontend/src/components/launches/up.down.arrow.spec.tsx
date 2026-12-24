@@ -6,7 +6,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  ChevronUpIcon: () => null,
+  ChevronUpIcon: (): null => null,
 }));
 
 describe('UpDownArrow tooltips', () => {

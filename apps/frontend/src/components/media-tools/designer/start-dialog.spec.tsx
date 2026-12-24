@@ -11,8 +11,8 @@ const brandKit = vi.hoisted(() => ({
 const toast = vi.hoisted(() => vi.fn());
 
 vi.mock('./brand-kit-context', () => ({ useBrandKit: () => brandKit }));
-vi.mock('./panels/my-designs-panel', () => ({ MyDesignsPanel: () => null }));
-vi.mock('./panels/templates-panel', () => ({ TemplatesPanel: () => null }));
+vi.mock('./panels/my-designs-panel', () => ({ MyDesignsPanel: (): null => null }));
+vi.mock('./panels/templates-panel', () => ({ TemplatesPanel: (): null => null }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toast }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>

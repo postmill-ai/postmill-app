@@ -29,7 +29,7 @@ vi.mock('swr', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shared/use-provider-catalog', () => ({
-  useProviderCatalog: () => ({ data: [] }),
+  useProviderCatalog: () => ({ data: [] as never[] }),
 }));
 
 // Capture the config-modal open (no ModalManager in this suite).

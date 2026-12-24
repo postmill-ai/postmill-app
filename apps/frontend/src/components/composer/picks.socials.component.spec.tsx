@@ -12,6 +12,7 @@ import {
 } from '@testing-library/react';
 import { PicksSocialsComponent } from './picks.socials.component';
 import { useLaunchStore } from './store';
+import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 
 const decisionOpen = vi.hoisted(() => vi.fn());
 const realTranslator = vi.hoisted(() => ({
@@ -63,7 +64,7 @@ vi.mock('@postmill-ai/react/helpers/image.with.fallback', () => ({
   ),
 }));
 
-const makeIntegrations = (count: number) =>
+const makeIntegrations = (count: number): Integrations[] =>
   Array.from({ length: count }, (_, i) => ({
     id: `int-${i}`,
     name: `Channel ${i + 1}`,
@@ -75,6 +76,10 @@ const makeIntegrations = (count: number) =>
     editor: 'normal' as const,
     display: 'Channel',
     type: 'social',
+    changeProfilePicture: false,
+    additionalSettings: '',
+    changeNickName: false,
+    time: [],
   }));
 
 const selectChannel = (index: number) => {

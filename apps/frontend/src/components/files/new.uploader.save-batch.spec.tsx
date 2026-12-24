@@ -48,12 +48,12 @@ vi.mock('@uppy/core', () => {
 
     iteratePlugins() {}
 
-    getFiles() {
+    getFiles(): never[] {
       return [];
     }
 
     getState() {
-      return { files: {}, info: [] };
+      return { files: {}, info: [] as never[] };
     }
 
     clear() {}
@@ -75,7 +75,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -140,7 +140,7 @@ const transloaditBatch = (files: { name: string; order: number }[]) => ({
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -338,7 +338,7 @@ describe('useUppyUploader save-media batch', () => {
           { name: 'a.png', order: 0 },
           { name: 'b.png', order: 1 },
         ]))
-        .catch(() => undefined);
+        .catch((): undefined => undefined);
     });
 
     // The failed batch is settled, so its partial rows cannot resurface on a

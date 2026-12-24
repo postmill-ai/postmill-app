@@ -14,7 +14,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { onSelect: typeof picker.onSelect }) => {
     picker.onSelect = options.onSelect;
-    return { open: picker.open, element: null };
+    return { open: picker.open, element: null as null };
   },
 }));
 

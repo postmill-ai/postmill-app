@@ -29,7 +29,7 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: () => ({ format: () => 'Jan 1, 2031' }),
@@ -39,7 +39,7 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
     data: {
       org: {
         checkoutMode: 'embedded',
-        manageUrl: null,
+        manageUrl: null as null,
         capabilities: {
           periodEndCancel: true,
           planChange: true,

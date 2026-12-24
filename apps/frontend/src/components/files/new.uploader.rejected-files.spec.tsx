@@ -137,7 +137,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({
     plugin: class FakeUploader {
@@ -158,7 +158,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({

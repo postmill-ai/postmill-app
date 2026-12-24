@@ -34,10 +34,10 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { onSelect: (item: { fileId: string }) => void }) => {
     selectLogo = options.onSelect;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
-vi.mock('swr', () => ({ default: () => ({ data: { results: [] } }) }));
+vi.mock('swr', () => ({ default: () => ({ data: { results: [] as never[] } }) }));
 vi.mock('@postmill-ai/react/form/button', () => ({
   Button: ({ children, ...props }: any) => <button type="button" {...props}>{children}</button>,
 }));

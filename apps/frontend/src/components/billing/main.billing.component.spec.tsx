@@ -39,7 +39,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
-vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({ useDubClickId: () => null }));
+vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({ useDubClickId: (): null => null }));
 vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ useUtmUrl: () => ({}) }));
 vi.mock('@postmill-ai/react/helpers/use.track', () => ({ useTrack: () => vi.fn() }));
 vi.mock('next/navigation', () => ({

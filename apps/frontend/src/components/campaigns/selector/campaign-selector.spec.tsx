@@ -2,14 +2,16 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
+type CampaignFixture = { id: string; name: string; color: string; archived: boolean };
+
 const { campaigns, hookData, mockFetch, mockToast, mockMutate, permissions } = vi.hoisted(
   () => ({
     campaigns: [
       { id: 'c1', name: 'Spring launch', color: '#2b5cd3', archived: false },
       { id: 'c2', name: 'Summer promo', color: '#e11d48', archived: false },
       { id: 'c3', name: 'Autumn recap', color: '#16a34a', archived: true },
-    ],
-    hookData: { all: undefined as typeof campaigns | undefined, tagged: [] },
+    ] as CampaignFixture[],
+    hookData: { all: undefined as CampaignFixture[] | undefined, tagged: [] },
     mockFetch: vi.fn(),
     mockToast: vi.fn(),
     mockMutate: vi.fn(),
@@ -95,7 +97,7 @@ describe('CampaignSelector keyboard and pointer access', () => {
       entityId: 'file-1',
     });
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
-    expect(input.value).toBe('');
+    expect((input as HTMLInputElement).value).toBe('');
   });
 
   it('wraps backwards from the first option to the last with ArrowUp', async () => {

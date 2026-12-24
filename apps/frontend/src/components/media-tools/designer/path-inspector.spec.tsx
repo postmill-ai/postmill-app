@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import React from 'react';
@@ -23,7 +24,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 
-vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 
 afterEach(cleanup);
 
@@ -48,12 +49,12 @@ const withElement = (patch: Partial<DesignerElement>) => {
     strokeWidth: 2,
     ...patch,
   } as DesignerElement);
-  const el = store.getState().doc.outputs[0].children[0] as DesignerElement;
+  const el = (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
   return { store, el };
 };
 
 const current = (store: ReturnType<typeof createDesignerStore>) =>
-  store.getState().doc.outputs[0].children[0] as DesignerElement;
+  (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
 
 describe('ShapeInspector mounted for a path', () => {
   it('writes a stroke colour onto the path', () => {

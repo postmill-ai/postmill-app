@@ -73,10 +73,10 @@ describe('useInboxPreview', () => {
         {
           id: '1',
           authorName: 'Alice',
-          authorPicture: null,
+          authorPicture: null as null,
           content: 'Hello!',
           platformCreatedAt: new Date().toISOString(),
-          post: null,
+          post: null as null,
         },
       ],
       nextCursor: 'cursor-1',
@@ -128,10 +128,10 @@ describe('useInboxPreview', () => {
         {
           id: '2',
           authorName: 'Bob',
-          authorPicture: null,
+          authorPicture: null as null,
           content: 'Hi',
           platformCreatedAt: new Date().toISOString(),
-          post: null,
+          post: null as null,
         },
       ],
     };

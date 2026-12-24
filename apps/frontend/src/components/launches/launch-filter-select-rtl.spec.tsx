@@ -7,7 +7,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/platform-avatar', () => ({
-  PlatformAvatar: () => null,
+  PlatformAvatar: (): null => null,
 }));
 
 import { ChannelFilterSelect } from './channel-filter-select';

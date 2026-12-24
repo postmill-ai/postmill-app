@@ -49,7 +49,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => async () => ({
     ok: true,
-    json: async () => ({ internalPlugs: [] }),
+    json: async () => ({ internalPlugs: [] as never[] }),
   }),
 }));
 
@@ -98,8 +98,8 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
   usePreflight: () => ({
     runPreflight: vi.fn(),
     loading: false,
-    data: null,
-    error: null,
+    data: null as null,
+    error: null as null,
     reset: vi.fn(),
   }),
 }));
@@ -109,7 +109,7 @@ vi.mock('use-debounce', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/content-qa/preflight.panel', () => ({
-  PreflightPanel: () => null,
+  PreflightPanel: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shortlink-preference.component', () => ({
@@ -117,7 +117,7 @@ vi.mock('@postmill-ai/frontend/components/settings/shortlink-preference.componen
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
-  useDefaultPostDate: () => ({ data: undefined }),
+  useDefaultPostDate: () => ({ data: undefined as undefined }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
@@ -213,43 +213,43 @@ vi.mock(
 );
 
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
-  EditorWrapper: () => null,
+  EditorWrapper: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
-  SelectCurrent: () => null,
+  SelectCurrent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
-  DatePicker: () => null,
+  DatePicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
-  BestTimePicker: () => null,
+  BestTimePicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
-  RepeatComponent: () => null,
+  RepeatComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/tags.component', () => ({
-  TagsComponent: () => null,
+  TagsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/brand-picker', () => ({
-  BrandPicker: () => null,
+  BrandPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/shortlink-picker', () => ({
-  ShortlinkPicker: () => null,
+  ShortlinkPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
-  CreationMethodBadge: () => null,
+  CreationMethodBadge: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/dummy.code.component', () => ({
-  DummyCodeComponent: () => null,
+  DummyCodeComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () => ({
-  ComposerLibraryModal: () => null,
+  ComposerLibraryModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
-  GeneralPreviewComponent: () => null,
+  GeneralPreviewComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
@@ -271,13 +271,26 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
         const timer = setTimeout(() => setLoaded(true), 20);
         return () => clearTimeout(timer);
       }, []);
+      // Apply a catalog plug's delay once when it (re)appears, not on every
+      // provider render: the provider rebuilds `plugs` each render, and
+      // re-applying would overwrite the user's edit. The real Plug never
+      // writes the delay at all.
+      const appliedDelays = React.useRef(new Map<string, unknown>());
       React.useEffect(() => {
+        const present = new Set(plugs.map((plug: TestPlug) => plug.identifier));
+        for (const identifier of appliedDelays.current.keys()) {
+          if (!present.has(identifier)) appliedDelays.current.delete(identifier);
+        }
         plugs.forEach((plug: TestPlug) => {
           form.setValue(
             `plug--${plug.identifier}--integrations`,
             plug.integrations ?? []
           );
-          if (plug.delay !== undefined) {
+          if (
+            plug.delay !== undefined &&
+            appliedDelays.current.get(plug.identifier) !== plug.delay
+          ) {
+            appliedDelays.current.set(plug.identifier, plug.delay);
             form.setValue(`plug--${plug.identifier}--delay`, plug.delay);
           }
         });
@@ -324,24 +337,24 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
 vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    ChannelGlobalPlugs: () => {
+    ChannelGlobalPlugs: (): null => {
       h.form = useFormContext();
       return null;
     },
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/providers/facebook/facebook.preview', () => ({
-  FacebookPreview: () => null,
+  FacebookPreview: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
   DEFAULT_POST_COLOR: '#2B5CD3',
 }));
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  SettingsIcon: () => null,
-  ChevronDownIcon: () => null,
-  TrashIcon: () => null,
-  DropdownArrowSmallIcon: () => null,
+  SettingsIcon: (): null => null,
+  ChevronDownIcon: (): null => null,
+  TrashIcon: (): null => null,
+  DropdownArrowSmallIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
@@ -356,13 +369,13 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   },
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: () => null,
+  CopilotChat: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
-  Input: () => null,
+  Input: (): null => null,
 }));
 
 import { ManageModal } from './manage.modal';
@@ -638,7 +651,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'media-1' }],
+          media: [{ id: 'media-1', path: '/media-1.png' }],
         },
       ]);
     });
@@ -1191,7 +1204,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'file-1' }],
+          media: [{ id: 'file-1', path: '/file-1.png' }],
         },
       ]);
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
@@ -1238,7 +1251,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'file-1' }],
+          media: [{ id: 'file-1', path: '/file-1.png' }],
         },
       ]);
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
@@ -1927,12 +1940,20 @@ describe('ManageModal provider-form dirty baseline', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
     h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
     view.rerender(composer());
-    fireEvent.click(await screen.findByRole('button', { name: 'Toggle saved' }));
+    const toggle = await screen.findByRole('button', { name: 'Toggle saved' });
+    // Edit only once the returned plug has settled, as a user would; an edit
+    // before readiness is recorded against the returned default instead.
+    await expectSettled(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    fireEvent.click(toggle);
     fireEvent.change(
       document.querySelector('select[name="plug--saved--delay"]')!,
       { target: { value: '3600000' } }
     );
-    await waitFor(() =>
+    await expectSettled(() =>
       expect(
         window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
       ).toBe(true)
@@ -1940,11 +1961,10 @@ describe('ManageModal provider-form dirty baseline', () => {
 
     h.internalPlugs = [{ identifier: 'saved' }];
     view.rerender(composer());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      true
+    await expectSettled(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
     );
 
     h.internalPlugs = [];
@@ -1955,8 +1975,10 @@ describe('ManageModal provider-form dirty baseline', () => {
         .settings;
     expect(settings['plug--saved--active']).toBe(true);
     expect(settings['plug--saved--delay']).toBe('3600000');
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      true
+    await expectSettled(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
     );
   });
 
@@ -2080,7 +2102,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('uses dirty-check normalization when recovering an empty value', async () => {
+  it('keeps a recovered empty plug value and stays clean', async () => {
     const view = render(composer());
     await waitFor(() =>
       expect(
@@ -2094,16 +2116,14 @@ describe('ManageModal provider-form dirty baseline', () => {
       h.form.setValue('plug--normalized-plug--delay', '');
     });
 
-    h.internalPlugs = [
-      { identifier: 'normalized-plug', delay: '3600000' },
-    ];
+    h.internalPlugs = [{ identifier: 'normalized-plug' }];
     view.rerender(composer());
     await waitFor(() => {
       const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
       expect(provider.isSettingsReady()).toBe(true);
       expect(
         provider.getValues().settings['plug--normalized-plug--delay']
-      ).toBe('3600000');
+      ).toBe('');
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2112,5 +2132,4 @@ describe('ManageModal provider-form dirty baseline', () => {
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(true);
   });
-
 });

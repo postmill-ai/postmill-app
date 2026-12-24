@@ -5,7 +5,7 @@ import { render, cleanup } from '@testing-library/react';
 // The bridge module imports `useCopilotReadable`; stub it so the pure
 // context-store functions can be tested without a CopilotKit provider.
 vi.mock('@copilotkit/react-core', () => ({
-  useCopilotReadable: () => undefined,
+  useCopilotReadable: (): undefined => undefined,
 }));
 
 import {

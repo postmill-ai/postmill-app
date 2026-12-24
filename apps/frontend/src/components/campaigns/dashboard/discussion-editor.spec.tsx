@@ -25,7 +25,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     h.pickerOptions.push(options);
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 
@@ -37,7 +37,7 @@ vi.mock('@postmill-ai/frontend/components/composer/mention.component', () => ({
   suggestion: () => ({}),
 }));
 
-vi.mock('emoji-picker-react', () => ({ default: () => null }));
+vi.mock('emoji-picker-react', () => ({ default: (): null => null }));
 
 // The note body is a tiptap document; record what the editor is asked to insert.
 vi.mock('@tiptap/react', () => {
@@ -58,7 +58,7 @@ vi.mock('@tiptap/react', () => {
       isActive: () => false,
       commands: { clearContent: h.clearContent },
     }),
-    EditorContent: () => null,
+    EditorContent: (): null => null,
   };
 });
 
@@ -97,7 +97,7 @@ describe('DiscussionEditor submission', () => {
 });
 
 const pickerOnSelect = () => {
-  render(<DiscussionEditor onSubmit={vi.fn()} />);
+  render(<DiscussionEditor onSubmit={vi.fn()} loadList={loadList} />);
   return h.pickerOptions[0].onSelect as (item: Record<string, unknown>) => Promise<unknown>;
 };
 

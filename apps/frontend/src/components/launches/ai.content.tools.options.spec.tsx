@@ -46,7 +46,7 @@ const expectVisibleSelection = (
   name: string,
   role: 'button' | 'radio' = 'button'
 ) => {
-  const option = screen.getByRole(role, { name, exact: true });
+  const option = screen.getByRole(role, { name });
   expect(option.className).toContain('bg-btnPrimary');
   expect(option.className).toContain('border-btnPrimary');
   expect(option.className).toContain('text-white');
@@ -58,7 +58,7 @@ const expectUnselected = (
   name: string,
   role: 'button' | 'radio' = 'button'
 ) => {
-  const option = screen.getByRole(role, { name, exact: true });
+  const option = screen.getByRole(role, { name });
   expect(option.className).toContain('bg-newColColor');
   expect(option.className).toContain('border-newBgLineColor');
   expect(option.className).not.toContain('bg-btnPrimary');
@@ -107,7 +107,7 @@ describe('AiContentTools option selection', () => {
 
     expectVisibleSelection('3', 'radio');
     expectUnselected('5', 'radio');
-    fireEvent.click(screen.getByRole('radio', { name: '5', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: '5' }));
     expectVisibleSelection('5', 'radio');
     expectUnselected('3', 'radio');
   });
@@ -155,7 +155,7 @@ describe('AiContentTools option accessibility', () => {
       screen.getByRole('radio', { name: '5' }).getAttribute('aria-checked')
     ).toBe('false');
 
-    fireEvent.click(screen.getByRole('radio', { name: '5', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: '5' }));
 
     expect(
       screen.getByRole('radio', { name: '5' }).getAttribute('aria-checked')

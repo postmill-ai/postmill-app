@@ -28,22 +28,22 @@ vi.mock('@mantine/hooks', () => ({ useInterval: () => ({ start: vi.fn(), stop: v
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({ useModals: () => ({}) }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
-vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => null }));
+vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
 }));
-vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: () => null }));
+vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: (): null => null }));
 vi.mock('./context', () => ({
   useCalendar: () => ({
     integrations: [{ id: 'channel-1', identifier: 'x' }],
-    campaigns: [],
+    campaigns: [] as never[],
     platformNames: {},
     posts: [{ id: 'post-1', state: 'QUEUE', publishDate: dayjs().add(1, 'day').toISOString() }],
     changeDate: mockChangeDate,
     display: 'day',
     reloadCalendarView: vi.fn(),
-    sets: [],
-    signature: undefined,
+    sets: [] as never[],
+    signature: undefined as undefined,
     loading: false,
   }),
 }));
@@ -54,14 +54,14 @@ vi.mock('./helpers', () => ({
     deletePost: () => vi.fn(),
     deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
-    openStatistics: () => undefined,
-    openMissingRelease: () => undefined,
+    openStatistics: (): undefined => undefined,
+    openMissingRelease: (): undefined => undefined,
     openPostDetail: () => vi.fn(),
     changeColor: () => vi.fn(),
-    postAnalyticsDrawer: null,
+    postAnalyticsDrawer: null as null,
   }),
 }));
-vi.mock('./card', () => ({ CalendarItem: () => null }));
+vi.mock('./card', () => ({ CalendarItem: (): null => null }));
 
 import { CalendarColumn } from './grid';
 

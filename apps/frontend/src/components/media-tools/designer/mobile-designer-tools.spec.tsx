@@ -22,10 +22,10 @@ describe('MobileQuickActions', () => {
     const onToggleInspector = vi.fn();
     render(<MobileQuickActions store={store} onSave={onSave} onOpenTools={onOpenTools} onToggleInspector={onToggleInspector} />);
 
-    expect(screen.getByRole('button', { name: 'Undo', exact: true }).disabled).toBe(true);
-    expect(screen.getByRole('button', { name: 'Duplicate', exact: true }).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Tools', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Inspector', exact: true }));
+    expect((screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Duplicate' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inspector' }));
     expect(onOpenTools).toHaveBeenCalledOnce();
     expect(onToggleInspector).toHaveBeenCalledOnce();
 
@@ -33,12 +33,12 @@ describe('MobileQuickActions', () => {
       store.getState().addElement(imageElement);
       store.getState().setSelectedIds(['image-1']);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Delete', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onSave).toHaveBeenCalledOnce();
   });
 
@@ -51,16 +51,16 @@ describe('MobileQuickActions', () => {
     });
     render(<MobileQuickActions store={store} onSave={vi.fn()} onOpenTools={vi.fn()} onToggleInspector={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(4);
     expect(store.getState().selectedIds).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(2);
 
     act(() => store.getState().setSelectedIds(['image-1', 'image-2']));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect((store.getState().doc.outputs[0] as any).children).toHaveLength(2);
   });
 
@@ -79,17 +79,17 @@ describe('MobileQuickActions', () => {
     render(<MobileQuickActions store={store} onSave={vi.fn()} onOpenTools={vi.fn()} onToggleInspector={vi.fn()} />);
 
     act(() => store.getState().setTrackLocked(0, trackId, true));
-    expect(screen.getByRole('button', { name: 'Duplicate', exact: true }).disabled).toBe(true);
-    expect(screen.getByRole('button', { name: 'Delete', exact: true }).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Duplicate' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
     act(() => store.getState().setTrackLocked(0, trackId, false));
-    expect(screen.getByRole('button', { name: 'Duplicate', exact: true }).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Duplicate' }) as HTMLButtonElement).disabled).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(2);
     act(() => {
       store.getState().setSelectedClips([{ trackId, clipId: 'clip-1' }]);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Delete', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].id).not.toBe('clip-1');
   });
@@ -116,7 +116,7 @@ describe('MobileQuickActions', () => {
     const historyLength = store.getState().history.length;
     render(<MobileQuickActions store={store} onSave={vi.fn()} onOpenTools={vi.fn()} onToggleInspector={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
 
     let clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
     expect(clips).toHaveLength(4);
@@ -124,7 +124,7 @@ describe('MobileQuickActions', () => {
     expect(store.getState().selectedClips).toHaveLength(2);
     expect(clips.filter((clip) => clip.groupId && clip.groupId !== 'source-group')).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
     expect(clips.map((clip) => clip.id)).toEqual(['clip-1', 'clip-2']);
   });
@@ -146,9 +146,9 @@ describe('MobileToolsSheet', () => {
       />
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Horizontal Type', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Horizontal Type' }));
     expect(onSelect).toHaveBeenCalledWith('type-horizontal');
-    fireEvent.click(screen.getByRole('button', { name: 'Brand', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Brand' }));
     expect(onOpenBrand).toHaveBeenCalledOnce();
   });
 
@@ -167,8 +167,8 @@ describe('MobileToolsSheet', () => {
     );
     // The remembered pending tool is skipped, so the group keeps its first
     // working member as the collapsed choice.
-    expect(screen.getByRole('button', { name: 'Rectangular Marquee', exact: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Show Select tools', exact: true }));
+    expect(screen.getByRole('button', { name: 'Rectangular Marquee' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show Select tools' }));
     const pending = screen.getByRole('button', { name: /Perspective Crop/ });
     expect(pending.hasAttribute('disabled')).toBe(true);
     expect(pending.getAttribute('data-tooltip-content')).toContain('not available yet');
@@ -233,7 +233,7 @@ describe('MobileToolsSheet', () => {
         onOpenBrand={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Show Retouch tools', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show Retouch tools' }));
     const burn = screen.getByRole('button', { name: /Burn/ });
     expect(burn.getAttribute('data-tooltip-content')).toContain('(O)');
     expect(burn.getAttribute('data-tooltip-content')).toContain('darken pixels');
@@ -265,9 +265,9 @@ describe('MobileToolsDialog', () => {
     };
     render(<LiveHarness />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rectangle', exact: true }));
-    expect(screen.getByRole('button', { name: 'Rectangle', exact: true }).getAttribute('aria-pressed')).toBe('true');
-    const radius = screen.getByRole('spinbutton', { name: 'Radius', exact: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }));
+    expect(screen.getByRole('button', { name: 'Rectangle' }).getAttribute('aria-pressed')).toBe('true');
+    const radius = screen.getByRole('spinbutton', { name: 'Radius' });
     fireEvent.change(radius, { target: { value: '24' } });
     expect(store.getState().toolOptions['shape-rect']?.cornerRadius).toBe(24);
     expect(store.getState().toolOptions.move).toBeUndefined();
@@ -288,11 +288,11 @@ describe('MobileWorkspaceSheet', () => {
     expect(sheet.className).toContain('max-h-full');
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Expand', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     expect(sheet.className).toContain('h-[65dvh]');
-    fireEvent.click(screen.getByRole('button', { name: 'Half', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Half' }));
     expect(sheet.className).toContain('h-[32dvh]');
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse panel', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse panel' }));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -311,7 +311,7 @@ describe('MobileWorkspaceSheet', () => {
       fireEvent(handle, event);
     };
 
-    fireEvent.click(screen.getByRole('button', { name: 'Expand', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     pointer('pointerdown', 1, 100);
     pointer('pointerup', 2, 160);
     expect(sheet.className).toContain('h-[65dvh]');
@@ -346,7 +346,7 @@ describe('MobileWorkspaceSheet', () => {
       fireEvent(handle, event);
     };
 
-    fireEvent.click(screen.getByRole('button', { name: 'Expand', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     pointer('pointerdown', 1, 100);
     pointer('pointerdown', 2, 400);
     pointer('pointerup', 1, 160);
@@ -472,7 +472,7 @@ describe('MobileWorkspaceSheet', () => {
     const sheet = screen.getByRole('region', { name: 'Layers' });
     expect(sheet.className).toContain('h-[65dvh]');
     expect(screen.getByRole('button', { name: 'Add layer' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Half', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Half' }));
     expect(onSnapChange).toHaveBeenCalledWith('half');
     expect(sheet.className).toContain('h-[65dvh]');
   });

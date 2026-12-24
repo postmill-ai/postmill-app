@@ -13,7 +13,7 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: vi.fn(() => Promise.resolve(true)),
 }));
 
-const fetchMock = vi.fn(() => Promise.resolve({ ok: true }));
+const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve({ ok: true }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
@@ -170,7 +170,7 @@ describe('TimeTable', () => {
 
     expect(fetchMock).toHaveBeenCalled();
     const [, options] = fetchMock.mock.calls.at(-1)!;
-    expect(JSON.parse(options.body).time).toEqual([{ time: expected }]);
+    expect(JSON.parse(String(options?.body)).time).toEqual([{ time: expected }]);
   });
 
   it('saves and closes the modal on success', async () => {
@@ -213,7 +213,7 @@ describe('TimeTable', () => {
       await waitFor(() => {
         expect(fetchMock).toHaveBeenCalled();
       });
-      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
       expect(body.time).toEqual([{ time: 960 }]);
     });
 
@@ -236,7 +236,7 @@ describe('TimeTable', () => {
       await waitFor(() => {
         expect(fetchMock).toHaveBeenCalled();
       });
-      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
       expect(body.time).toEqual([{ time: 1020 }]);
     });
 

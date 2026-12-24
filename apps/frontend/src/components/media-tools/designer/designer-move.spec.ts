@@ -44,6 +44,8 @@ const autosaveFor = (
     return id;
   }),
   createInFlight: vi.fn(() => null),
+  invalidatePendingWrites: vi.fn(),
+  persistRestored: vi.fn(async () => 'persisted' as const),
 });
 
 const loadedStore = () => {

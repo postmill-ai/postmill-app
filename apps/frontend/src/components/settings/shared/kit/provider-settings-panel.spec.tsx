@@ -63,7 +63,7 @@ vi.mock('./use-provider-surface', () => ({
         },
       ],
     },
-    error: undefined,
+    error: undefined as undefined,
     mutate: vi.fn(),
     setPrimary: vi.fn(),
     toggle: vi.fn(),

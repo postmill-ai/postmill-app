@@ -27,6 +27,8 @@ const autosaveFor = (
     return result;
   }),
   createInFlight: vi.fn(() => null),
+  invalidatePendingWrites: vi.fn(),
+  persistRestored: vi.fn(async () => 'persisted' as const),
 });
 
 const dirtyDesign = () => {
@@ -133,6 +135,8 @@ describe('saveAndResetForDesignerHome', () => {
       ensureCreated: vi.fn(async () => Promise.reject(new Error('offline'))),
       saveNow: vi.fn(),
       createInFlight: vi.fn(() => null),
+  invalidatePendingWrites: vi.fn(),
+  persistRestored: vi.fn(async () => 'persisted' as const),
     };
     const confirmDiscardIfDirty = vi.fn(async () => true);
     const onSaveFailed = vi.fn();

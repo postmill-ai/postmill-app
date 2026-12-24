@@ -62,12 +62,12 @@ describe('safe-storage', () => {
     if (localDescriptor) {
       Object.defineProperty(window, 'localStorage', localDescriptor);
     } else {
-      delete (window as unknown as Partial<Window>).localStorage;
+      Reflect.deleteProperty(window, 'localStorage');
     }
     if (sessionDescriptor) {
       Object.defineProperty(window, 'sessionStorage', sessionDescriptor);
     } else {
-      delete (window as unknown as Partial<Window>).sessionStorage;
+      Reflect.deleteProperty(window, 'sessionStorage');
     }
   });
 

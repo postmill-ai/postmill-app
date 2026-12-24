@@ -28,8 +28,8 @@ vi.mock('./context', () => ({
   useCalendar: () => ({
     startDate,
     endDate: dayjs(startDate).add(6, 'day').format('YYYY-MM-DD'),
-    integrations: [],
-    posts: [],
+    integrations: [] as never[],
+    posts: [] as never[],
     timezone: calendarTimezone,
   }),
 }));

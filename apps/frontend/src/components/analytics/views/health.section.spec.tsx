@@ -36,7 +36,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   }),
 }));
 
-const mockIntegrations = { data: [], isLoading: false };
+const mockIntegrations = { data: [] as never[], isLoading: false };
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
   useIntegrationList: () => mockIntegrations,
 }));
@@ -64,7 +64,7 @@ function row(overrides: Record<string, unknown> = {}) {
     name: 'Postmill AI',
     identifier: 'instagram',
     providerName: 'Instagram',
-    picture: null,
+    picture: null as null,
     supportsAnalytics: true,
     lastSnapshotDate: dayjs().format('YYYY-MM-DD'),
     lastSyncedAt: dayjs().toISOString(),

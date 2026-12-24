@@ -46,8 +46,8 @@ describe('roleKeyFromName', () => {
 });
 
 describe('RoleEditor', () => {
-  let onClose: ReturnType<typeof vi.fn>;
-  let onSaved: ReturnType<typeof vi.fn>;
+  let onClose: () => void;
+  let onSaved: () => void;
 
   beforeEach(() => {
     mockFetch.mockReset();

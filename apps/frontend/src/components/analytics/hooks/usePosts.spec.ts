@@ -133,7 +133,7 @@ describe('usePosts', () => {
   });
 
   it('returns data state from useSWR', () => {
-    const mockData = { posts: [], total: 0 };
+    const mockData = { posts: [] as never[], total: 0 };
     stubSwr({ data: mockData });
 
     const { result } = renderHook(() => usePosts(fullParams));
@@ -155,7 +155,7 @@ describe('usePosts', () => {
     renderHook(() => usePosts(fullParams));
 
     const fetcher = mockUseSWR.mock.calls[0][1] as (path: string) => Promise<any>;
-    const mockData = { posts: [], total: 0 };
+    const mockData = { posts: [] as never[], total: 0 };
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => mockData });
 
     const result = await fetcher('/some-path');

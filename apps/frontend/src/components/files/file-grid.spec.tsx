@@ -28,7 +28,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
 
 // jsdom has no PointerEvent constructor; React's pointer handlers only need
 // the MouseEvent shape (clientX/clientY/button), so alias them for tests.
-if (typeof window !== 'undefined' && !('PointerEvent' in window)) {
+if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined') {
   (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = window.MouseEvent;
 }
 
@@ -62,7 +62,7 @@ const folder = (id: string, name: string): FolderItem => ({
 });
 
 const baseProps = {
-  selectedFiles: [],
+  selectedFiles: [] as never[],
   onToggleSelect: vi.fn(),
   onFileClick: vi.fn(),
 };

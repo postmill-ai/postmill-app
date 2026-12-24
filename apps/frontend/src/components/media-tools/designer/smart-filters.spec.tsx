@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import React from 'react';
@@ -176,17 +177,17 @@ describe('SmartFilterList', () => {
       originalSrc: 'https://x/original.png',
       smartFilters,
     } as DesignerElement);
-    const el = store.getState().doc.outputs[0].children[0] as DesignerElement;
+    const el = (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
     return { store, el };
   };
 
   const stackOf = (store: ReturnType<typeof createDesignerStore>) =>
-    (store.getState().doc.outputs[0].children[0] as DesignerElement).smartFilters;
+    ((store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement).smartFilters;
 
   /** The list is now stack-shaped, so it serves layers and clips alike. */
   const list = (store: ReturnType<typeof createDesignerStore>, el: DesignerElement) => (
     <SmartFilterList
-      stack={(store.getState().doc.outputs[0].children[0] as DesignerElement).smartFilters}
+      stack={((store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement).smartFilters}
       onChange={(next) => {
         store.getState().updateElement(el.id, { smartFilters: next });
         store.getState().pushHistory();

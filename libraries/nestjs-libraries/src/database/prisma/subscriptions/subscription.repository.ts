@@ -421,7 +421,7 @@ export class SubscriptionRepository {
   // oldest-checked, so a block of persistently stale Stripe rows cannot starve newer
   // ones from the log.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
-    const where = { provider: 'stripe', cancelAt: { lt: before }, deletedAt: null, isLifetime: false };
+    const where = { provider: 'stripe', cancelAt: { lt: before }, deletedAt: null as null, isLifetime: false };
     const [count, sample] = await Promise.all([
       this._subscription.model.subscription.count({ where }),
       this._subscription.model.subscription.findMany({

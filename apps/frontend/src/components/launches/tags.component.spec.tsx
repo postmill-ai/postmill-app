@@ -21,7 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@mantine/hooks', () => ({
-  useClickOutside: () => ({ current: null }),
+  useClickOutside: () => ({ current: null as null }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
@@ -29,14 +29,14 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('react-tag-autocomplete', () => ({
-  ReactTags: () => null,
+  ReactTags: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  TagIcon: () => null,
-  DropdownArrowIcon: () => null,
-  PlusIcon: () => null,
-  CheckmarkIcon: () => null,
+  TagIcon: (): null => null,
+  DropdownArrowIcon: (): null => null,
+  PlusIcon: (): null => null,
+  CheckmarkIcon: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/form/input', () => ({
@@ -46,7 +46,7 @@ vi.mock('@postmill-ai/react/form/input', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/color.picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({

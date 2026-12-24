@@ -54,8 +54,8 @@ vi.mock('../hooks/useAlertRules', () => ({
 import { AlertRulesModal } from './alert-rules.modal';
 
 const INTEGRATIONS = [
-  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null },
-  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null },
+  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null as null },
+  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null as null },
 ];
 
 const RULE = {
@@ -66,7 +66,7 @@ const RULE = {
   threshold: 1000,
   direction: 'up' as const,
   enabled: true,
-  lastFiredAt: null,
+  lastFiredAt: null as null,
 };
 
 function stub(over: any = {}) {

@@ -44,15 +44,15 @@ const note = {
   id: 'note-1',
   content: '<p>Original</p>',
   createdById: 'user-1',
-  parentId: null,
+  parentId: null as null,
   pinned: false,
-  resolvedAt: null,
-  editedAt: null,
+  resolvedAt: null as null,
+  editedAt: null as null,
   createdAt: '2026-06-01T00:00:00.000Z',
   isOwn: true,
-  author: null,
-  reactions: [],
-  replies: [],
+  author: null as null,
+  reactions: [] as never[],
+  replies: [] as never[],
 };
 
 beforeEach(() => {

@@ -41,7 +41,7 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
     data: {
       org: {
         checkoutMode: 'embedded',
-        manageUrl: null,
+        manageUrl: null as null,
         capabilities: {
           periodEndCancel: true,
           planChange: true,
@@ -71,7 +71,7 @@ const currentSubscription = () => ({
   period: subscriptionPeriod,
   totalChannels: 10,
   isLifetime: false,
-  cancelAt: null,
+  cancelAt: null as null,
   provider: 'stripe',
   pendingTier,
 });

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import React from 'react';
@@ -13,7 +14,7 @@ import { LAYER_STYLE_DESCRIPTORS } from '@postmill-ai/nestjs-libraries/media/des
 
 // jsdom has no PointerEvent constructor; React's pointer handlers only need
 // the MouseEvent fields (clientX) that the stop-drag maths reads.
-if (typeof window !== 'undefined' && !('PointerEvent' in window)) {
+if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined') {
   (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = window.MouseEvent;
 }
 
@@ -28,7 +29,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 
-vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 
 afterEach(cleanup);
 
@@ -36,11 +37,11 @@ afterEach(cleanup);
 // Vitest jsdom environment does not provide reliably (KAN-291, PR #738).
 beforeEach(() => {
   vi.stubGlobal('localStorage', {
-    getItem: () => null,
+    getItem: (): null => null,
     setItem: () => {},
     removeItem: () => {},
     clear: () => {},
-    key: () => null,
+    key: (): null => null,
     length: 0,
   } as unknown as Storage);
 });
@@ -80,12 +81,12 @@ const withStyles = (styles: DesignerElement['styles']) => {
     hidden: false,
     styles,
   } as DesignerElement);
-  const el = store.getState().doc.outputs[0].children[0] as DesignerElement;
+  const el = (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
   return { store, el };
 };
 
 const current = (store: ReturnType<typeof createDesignerStore>) =>
-  store.getState().doc.outputs[0].children[0] as DesignerElement;
+  (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
 
 const stopEl = (index: number) =>
   document.querySelector(`[data-stop-index="${index}"]`)!;

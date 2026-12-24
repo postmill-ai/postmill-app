@@ -26,9 +26,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null as null }),
 }));
-vi.mock('./font-family-picker', () => ({ FontFamilyPicker: () => null }));
+vi.mock('./font-family-picker', () => ({ FontFamilyPicker: (): null => null }));
 
 afterEach(cleanup);
 

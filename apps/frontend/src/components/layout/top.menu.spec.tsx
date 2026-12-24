@@ -37,7 +37,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/agent.media.modal', () => ({
-  AgentMediaModal: () => null,
+  AgentMediaModal: (): null => null,
 }));
 
 vi.mock('next/navigation', () => ({

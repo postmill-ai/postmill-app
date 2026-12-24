@@ -24,10 +24,10 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/audio-player', () => ({
-  AudioPlayer: () => null,
+  AudioPlayer: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/selector/campaign-selector', () => ({
-  CampaignSelector: () => null,
+  CampaignSelector: (): null => null,
 }));
 
 import { FileDetailsPanel, TAG_WRITE_TIMEOUT_MS } from './file-details-panel';

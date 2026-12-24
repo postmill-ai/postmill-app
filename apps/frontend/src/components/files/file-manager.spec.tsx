@@ -84,10 +84,10 @@ const FOLDERS = [
   {
     id: 'd1',
     name: 'Brand assets',
-    color: null,
-    parentId: null,
+    color: null as null,
+    parentId: null as null,
     children: [
-      { id: 'd1a', name: 'Logos', color: null, parentId: 'd1', children: [], _count: { files: 2, children: 0 } },
+      { id: 'd1a', name: 'Logos', color: null as null, parentId: 'd1', children: [] as never[], _count: { files: 2, children: 0 } },
     ],
     _count: { files: 5, children: 1 },
   },
@@ -99,11 +99,11 @@ const SAME_NAMED_SIBLINGS = [
   {
     id: 'dup-parent',
     name: 'Campaigns',
-    color: null,
-    parentId: null,
+    color: null as null,
+    parentId: null as null,
     children: [
-      { id: 'dup-a', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 1, children: 0 } },
-      { id: 'dup-b', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 2, children: 0 } },
+      { id: 'dup-a', name: 'Launch', color: null as null, parentId: 'dup-parent', children: [] as never[], _count: { files: 1, children: 0 } },
+      { id: 'dup-b', name: 'Launch', color: null as null, parentId: 'dup-parent', children: [] as never[], _count: { files: 2, children: 0 } },
     ],
     _count: { files: 0, children: 2 },
   },
@@ -115,14 +115,14 @@ const FILES = [
     name: 'f1.png',
     originalName: 'alpha.png',
     path: '/uploads/f1.png',
-    thumbnail: null,
-    alt: null,
-    thumbnailTimestamp: null,
+    thumbnail: null as null,
+    alt: null as null,
+    thumbnailTimestamp: null as null,
     fileSize: 1024,
     type: 'image',
-    tags: null,
-    description: null,
-    folderId: null,
+    tags: null as null,
+    description: null as null,
+    folderId: null as null,
     createdAt: '2026-07-01T00:00:00.000Z',
   },
 ];
@@ -263,7 +263,7 @@ describe('FileManager folders in the browse area', () => {
     // The stale tile is still on screen, inside the inert region.
     expect(document.querySelector('[aria-busy="true"]')!.textContent).toContain('alpha.png');
 
-    resolveNext({ ok: true, json: async () => ({ results: [], pages: 1 }) });
+    resolveNext({ ok: true, json: async () => ({ results: [] as never[], pages: 1 }) });
     await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
   });
 });
@@ -474,7 +474,7 @@ describe('FileManager upload failure notice', () => {
 const lastFilesQuery = () => {
   const call = [...mockFetch.mock.calls]
     .reverse()
-    .find(([url]: [string]) => !url.startsWith('/files/folders'));
+    .find(([url]) => !url.startsWith('/files/folders'));
   return call ? (call[0] as string) : '';
 };
 

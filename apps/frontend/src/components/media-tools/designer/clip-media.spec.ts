@@ -315,7 +315,7 @@ describe('removeClipImageBackground', () => {
 
 describe('clipMediaSourceMatches', () => {
   it('rejects a bake whose media identity or recipe changed in flight', () => {
-    const before = { src: '/baked.png', originalSrc: '/original.png', smartFilters: [] };
+    const before = { src: '/baked.png', originalSrc: '/original.png', smartFilters: [] as never[] };
     expect(clipMediaSourceMatches(before, before)).toBe(true);
     expect(clipMediaSourceMatches(before, { ...before, src: '/transparent.png' })).toBe(false);
     expect(clipMediaSourceMatches(before, { ...before, originalSrc: '/new.png' })).toBe(false);

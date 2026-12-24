@@ -30,7 +30,7 @@ vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({
 const doc = (mode: 'image' | 'video' = 'image') => ({
   mode,
   outputs: [
-    { id: 'one', name: 'IG Post', width: 1080, height: 1350, children: [] },
+    { id: 'one', name: 'IG Post', width: 1080, height: 1350, children: [] as never[] },
     { id: 'two', name: 'Story', width: 1080, height: 1920, children: [] },
   ],
 });

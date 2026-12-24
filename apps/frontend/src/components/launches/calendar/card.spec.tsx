@@ -1,3 +1,4 @@
+import type { Integration } from '@prisma/client';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -113,7 +114,7 @@ function basePost(
       providerIdentifier: 'x',
       picture: '/x.jpg',
       name: 'X',
-    },
+    } as Integration,
     tags: [],
     releaseId: 'rel-1',
     releaseURL: 'https://x.com/status/123',
@@ -135,6 +136,7 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
     isBeforeNow: false,
     editPost: vi.fn(),
     duplicatePost: vi.fn(),
+    changeColor: vi.fn(),
     copyDebugJson: undefined,
     deletePost: vi.fn(),
     statistics: vi.fn(),
@@ -233,7 +235,7 @@ describe('CalendarItem card layout (C2)', () => {
     render(
       <CalendarItem
         {...baseProps({ showTime: true })}
-        post={basePost({ publishDate: '2026-12-06T22:00:00.000Z' })}
+        post={basePost({ publishDate: new Date('2026-12-06T22:00:00.000Z') })}
       />
     );
 
@@ -253,7 +255,7 @@ describe('CalendarItem card layout (C2)', () => {
               picture: '/x.jpg',
               name: 'X',
               profile: 'maya.solstice',
-            },
+            } as Integration,
           })}
         />
       );
@@ -272,7 +274,7 @@ describe('CalendarItem card layout (C2)', () => {
               picture: '/x.jpg',
               name: 'X',
               profile: '@maya',
-            },
+            } as Integration,
           })}
         />
       );
@@ -291,7 +293,7 @@ describe('CalendarItem card layout (C2)', () => {
               picture: '/fb.jpg',
               name: 'Solstice Community',
               profile: 'Solstice Base Camp',
-            },
+            } as Integration,
           })}
         />
       );
@@ -480,7 +482,7 @@ describe('CalendarItem card layout (C2)', () => {
         providerIdentifier: 'facebook',
         picture: '/fb.jpg',
         name: 'Facebook',
-      },
+      } as Integration,
     });
     const card = createCalendarCard(first, [first, second]);
     const { container } = render(
@@ -516,7 +518,7 @@ describe('CalendarItem card layout (C2)', () => {
           id: 'published-channel',
           providerIdentifier: 'instagram',
           name: 'Instagram',
-        },
+        } as Integration,
       });
       const failed = basePost({
         id: 'failed-post',
@@ -527,7 +529,7 @@ describe('CalendarItem card layout (C2)', () => {
           providerIdentifier: 'facebook',
           name: 'Facebook',
           refreshNeeded: true,
-        },
+        } as Integration,
       });
       const card = createCalendarCard(published, [published, failed]);
 
@@ -651,7 +653,7 @@ describe('CalendarItem card layout (C2)', () => {
               providerIdentifier: 'reddit',
               picture: '/reddit.jpg',
               name: 'Reddit',
-            },
+            } as Integration,
           })}
         />
       );
@@ -680,7 +682,7 @@ describe('CalendarItem card layout (C2)', () => {
               providerIdentifier: 'wrapcast',
               picture: '/wrapcast.jpg',
               name: 'Farcaster',
-            },
+            } as Integration,
           })}
         />
       );
@@ -853,15 +855,15 @@ describe('CalendarItem card layout (C2)', () => {
     it('renders stacked platform icons, names, channel count, and per-channel tooltips', () => {
       const first = basePost({
         id: 'one',
-        integration: { id: 'one', providerIdentifier: 'instagram', name: 'Instagram account' },
+        integration: { id: 'one', providerIdentifier: 'instagram', name: 'Instagram account' } as Integration,
       });
       const second = basePost({
         id: 'two',
-        integration: { id: 'two', providerIdentifier: 'facebook', name: 'Facebook account' },
+        integration: { id: 'two', providerIdentifier: 'facebook', name: 'Facebook account' } as Integration,
       });
       const third = basePost({
         id: 'three',
-        integration: { id: 'three', providerIdentifier: 'tiktok', name: 'TikTok account' },
+        integration: { id: 'three', providerIdentifier: 'tiktok', name: 'TikTok account' } as Integration,
       });
       const card = createCalendarCard(first, [first, second, third]);
       const { container } = render(

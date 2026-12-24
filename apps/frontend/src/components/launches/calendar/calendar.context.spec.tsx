@@ -10,7 +10,7 @@ dayjs.extend(utc);
 const fetchMock = vi.fn();
 
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -28,19 +28,19 @@ vi.mock('./month.view', () => ({ MonthView: () => <div data-testid="month-view" 
 vi.mock('./list.view', () => ({ ListView: () => <div data-testid="list-view" /> }));
 vi.mock('./range.view', () => ({ RangeView: () => <div data-testid="range-view" /> }));
 vi.mock('./mobile.view', () => ({ MobileView: () => <div data-testid="mobile-view" /> }));
-vi.mock('./grid', () => ({ CalendarColumn: () => null, SetSelectionModal: () => null }));
-vi.mock('./card', () => ({ CalendarItem: () => null }));
+vi.mock('./grid', () => ({ CalendarColumn: (): null => null, SetSelectionModal: (): null => null }));
+vi.mock('./card', () => ({ CalendarItem: (): null => null }));
 vi.mock('./helpers', () => ({
-  IconButton: () => null,
-  EditSettings: () => null,
-  CopyDebug: () => null,
-  Duplicate: () => null,
-  Preview: () => null,
-  Statistics: () => null,
-  DeletePost: () => null,
+  IconButton: (): null => null,
+  EditSettings: (): null => null,
+  CopyDebug: (): null => null,
+  Duplicate: (): null => null,
+  Preview: (): null => null,
+  Statistics: (): null => null,
+  DeletePost: (): null => null,
 }));
-vi.mock('./header', () => ({ CalendarHeader: () => null }));
-vi.mock('./sidebar', () => ({ CalendarSidebar: () => null }));
+vi.mock('./header', () => ({ CalendarHeader: (): null => null }));
+vi.mock('./sidebar', () => ({ CalendarSidebar: (): null => null }));
 
 import { CalendarWeekProvider, useCalendar } from '../calendar.context';
 import { Calendar } from './index';

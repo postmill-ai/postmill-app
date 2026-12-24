@@ -97,7 +97,7 @@ const renderElements = async (initial: DesignerElement[], gestureDepth = 1) => {
   await act(async () => {
     root!.render(<Harness />);
   });
-  stage = Konva.stages[Konva.stages.length - 1];
+  stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
 };
 
 /** Let the ImageNode's 150ms filter debounce and the cache pass run. */
@@ -108,12 +108,12 @@ const flushFilterDebounce = async () => {
 };
 
 const cacheCallsOn = (spy: ReturnType<typeof vi.spyOn>, node: Konva.Node) =>
-  spy.mock.contexts.filter((context) => context === node).length;
+  spy.mock.contexts.filter((context: unknown) => context === node).length;
 
 describe('image filter transform guard', () => {
   it('clears when the Transformer unmounts mid-resize and re-caches on the next change', async () => {
     await renderElements([filteredImage()]);
-    const group = stage!.findOne('#img-1')!;
+    const group = stage!.findOne<Konva.Group>('#img-1')!;
     const node = group.findOne<Konva.Image>('Image')!;
     expect(node).toBeTruthy();
     await flushFilterDebounce();
@@ -149,7 +149,7 @@ describe('image filter transform guard', () => {
 
   it('clears even when the start and interrupted end land in one render batch', async () => {
     await renderElements([filteredImage()], 0);
-    const group = stage!.findOne('#img-1')!;
+    const group = stage!.findOne<Konva.Group>('#img-1')!;
     const node = group.findOne<Konva.Image>('Image')!;
     await flushFilterDebounce();
 

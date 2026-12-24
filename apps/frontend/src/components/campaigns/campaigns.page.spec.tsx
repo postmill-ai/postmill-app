@@ -47,7 +47,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('swr', () => ({
   default: (...args: any[]) => {
     mockSwr(...args);
-    return { data: campaigns, error: undefined, isLoading: false };
+    return { data: campaigns, error: undefined as undefined, isLoading: false };
   },
   mutate: (...args: any[]) => mockSwrMutate(...args),
 }));
@@ -59,7 +59,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.m
   CreateEditCampaignModal: () => <div data-testid="create-campaign-modal" />,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
-  CopyCampaignModal: () => null,
+  CopyCampaignModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => ({
   CampaignCard: (props: any) => {
@@ -79,7 +79,7 @@ const campaign = {
   id: 'campaign-1',
   name: 'Launch',
   archived: false,
-  tags: [],
+  tags: [] as never[],
   _count: { posts: 0 },
   createdAt: '2026-01-01T00:00:00.000Z',
 };

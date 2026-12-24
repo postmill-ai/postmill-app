@@ -18,7 +18,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [] }),
+  useBrands: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/media-selector-modal', () => ({

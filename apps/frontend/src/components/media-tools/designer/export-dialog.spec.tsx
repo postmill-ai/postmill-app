@@ -73,22 +73,22 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: (props: any) => {
+  PicksSocialsComponent: (props: any): null => {
     mocks.picks(props);
     return null;
   },
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock('react-konva', () => ({
-  Stage: () => null,
-  Layer: () => null,
-  Rect: () => null,
-  Group: () => null,
+  Stage: (): null => null,
+  Layer: (): null => null,
+  Rect: (): null => null,
+  Group: (): null => null,
 }));
 vi.mock('./export-format', async (importOriginal) => ({
   ...await importOriginal<typeof import('./export-format')>(),
@@ -96,27 +96,27 @@ vi.mock('./export-format', async (importOriginal) => ({
   renderPdfWithDiagnostics: mocks.pdf,
   uploadExportBlob: mocks.upload,
 }));
-vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
-vi.mock('./panels/use-brand-fonts', () => ({ useBrandFonts: () => [] }));
+vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
+vi.mock('./panels/use-brand-fonts', () => ({ useBrandFonts: (): never[] => [] }));
 vi.mock('./brand-compliance', () => ({ getBrandViolations: () => mocks.brandViolations }));
 vi.mock('./design-preflight', () => ({
-  analyzeDesignerPreflight: () => ({ findings: [], unassessed: { contrast: 0, text: 0, geometry: 0 } }),
+  analyzeDesignerPreflight: () => ({ findings: [] as never[], unassessed: { contrast: 0, text: 0, geometry: 0 } }),
 }));
-vi.mock('./export-preflight', () => ({ ExportPreflight: () => null }));
+vi.mock('./export-preflight', () => ({ ExportPreflight: (): null => null }));
 vi.mock('./preflight-navigation', () => ({ openDesignerPreflightFinding: vi.fn() }));
 vi.mock('./designer', () => ({ getThumbnailDataUrl: vi.fn() }));
 vi.mock('./elements', () => ({
-  CanvasElements: () => null,
+  CanvasElements: (): null => null,
   gradientFillProps: vi.fn(),
   getImageNaturalSize: vi.fn(),
 }));
 vi.mock('./textures', () => ({ textureFillProps: vi.fn() }));
 vi.mock('./export-background', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./export-background')>()),
-  ExportBackgroundImage: () => null,
+  ExportBackgroundImage: (): null => null,
 }));
 vi.mock('@postmill-ai/nestjs-libraries/media/designer-doc/svg-export', () => ({
-  layersNeedingRaster: () => [],
+  layersNeedingRaster: (): never[] => [],
   outputToSvg: vi.fn(),
   svgBackgroundNeedsRaster: () => false,
 }));
@@ -196,7 +196,7 @@ const makeVideoStore = () => {
   const store = createDesignerStore(400, 400);
   const output = {
     formatId: 'custom', width: 400, height: 400,
-    fps: 30, durationMs: 2000, tracks: [],
+    fps: 30, durationMs: 2000, tracks: [] as never[],
   };
   store.setState({
     designName: 'Test',
@@ -221,7 +221,7 @@ const startVideoRender = () => {
 beforeEach(() => {
   mocks.permissions.isAdmin = true;
   mocks.brandViolations = [];
-  mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async () => [] }));
+  mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async (): Promise<never[]> => [] }));
   mocks.render.mockReset().mockImplementation(async (_doc, output, format, quality, scale) => ({
     blob: new Blob([output.id]),
     usedFormat: format,
@@ -323,7 +323,7 @@ describe('ExportDialog Create Post channels', () => {
     }));
     mocks.fetch.mockImplementation(async (url: string) => ({
       ok: true,
-      json: async () =>
+      json: async (): Promise<unknown> =>
         url === '/integrations/list'
           ? {
               integrations: Array.from({ length: 5 }, (_, index) => ({
@@ -1060,7 +1060,7 @@ describe('ExportDialog source design provenance', () => {
     });
     mocks.fetch.mockImplementation(async (url: string) => ({
       ok: true,
-      json: async () => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
+      json: async (): Promise<unknown> => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
     }));
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1093,13 +1093,13 @@ describe('ExportDialog video render recovery', () => {
       if (url === '/media/designs/render-video/job-a') {
         return {
           ok: true,
-          json: async () => ({
+          json: async (): Promise<unknown> => ({
             status: 'completed', progress: 100, fileId: 'file-a',
             artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
           }),
         };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1128,7 +1128,7 @@ describe('ExportDialog video render recovery', () => {
       if (url === '/media/designs/render-video/job-a') {
         return { ok: true, json: async () => ({ status: 'processing', progress: 40 }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1158,7 +1158,7 @@ describe('ExportDialog video render recovery', () => {
       if (url === '/media/designs/render-video/job-a') {
         return {
           ok: true,
-          json: async () => completeFirst
+          json: async (): Promise<unknown> => completeFirst
             ? {
                 status: 'completed', progress: 100, fileId: 'file-a',
                 artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
@@ -1169,7 +1169,7 @@ describe('ExportDialog video render recovery', () => {
       if (url === '/media/designs/render-video/job-b' || url === '/media/designs/render-video/job-b-retry') {
         return { ok: true, json: async () => ({ status: 'failed', errorMessage: 'encoder failed' }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1200,7 +1200,7 @@ describe('ExportDialog video render retry timing', () => {
       if (url === '/media/designs/render-video/job-a') {
         return {
           ok: true,
-          json: async () => completeFirst
+          json: async (): Promise<unknown> => completeFirst
             ? {
                 status: 'completed', progress: 100, fileId: 'file-a',
                 artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
@@ -1211,7 +1211,7 @@ describe('ExportDialog video render retry timing', () => {
       if (url === '/media/designs/render-video/job-b' || url === '/media/designs/render-video/job-b-retry') {
         return { ok: true, json: async () => ({ status: 'failed', errorMessage: 'encoder failed' }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1286,7 +1286,7 @@ describe('ExportDialog video render billing', () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({
+          json: async (): Promise<unknown> => ({
             status: 'completed',
             progress: 100,
             artifactUrl: `/files/${id}.mp4`,
@@ -1295,7 +1295,7 @@ describe('ExportDialog video render billing', () => {
           }),
         };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1323,7 +1323,7 @@ describe('ExportDialog video render billing', () => {
       if (url === '/media/designs/render-video/job-a') {
         return { ok: true, status: 200, json: async () => ({ status: 'rendering', progress: 10 }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1353,7 +1353,7 @@ describe('ExportDialog video render billing', () => {
       if (url === '/media/designs/render-video') {
         return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
@@ -1579,12 +1579,12 @@ describe('ExportDialog video format selection', () => {
   it('uses the final format selection in the render request', async () => {
     mocks.fetch.mockImplementation(async (url: string) => ({
       ok: true,
-      json: async () => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
+      json: async (): Promise<unknown> => url === '/media/designs/render-video' ? { id: 'job-1' } : [],
     }));
     renderVideoDialog();
     openFinalVideoOptions();
 
-    fireEvent.click(screen.getByRole('button', { name: 'WEBM', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'WEBM' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
 
     await waitFor(() => {
@@ -1600,8 +1600,8 @@ describe('ExportDialog video format selection', () => {
     openFinalVideoOptions();
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'GIF', exact: true }).className).toContain('bg-designerAccent');
-      expect(screen.getByRole('button', { name: 'MP4', exact: true }).className).not.toContain('bg-designerAccent');
+      expect(screen.getByRole('button', { name: 'GIF' }).className).toContain('bg-designerAccent');
+      expect(screen.getByRole('button', { name: 'MP4' }).className).not.toContain('bg-designerAccent');
     });
   });
 });
@@ -1629,7 +1629,7 @@ describe('ExportDialog video render billing', () => {
       if (url === '/media/designs/render-video') {
         return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
       }
-      return { ok: true, json: async () => [] };
+      return { ok: true, json: async (): Promise<never[]> => [] };
     });
     render(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>

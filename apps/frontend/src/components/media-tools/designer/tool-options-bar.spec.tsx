@@ -28,12 +28,12 @@ describe('Gradient tool options', () => {
     );
 
     expect(screen.getByText('Choose colors and stops, then drag across a supported layer.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Add stop', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop' }));
     expect((store.getState().toolOptions.gradient as any).gradient.stops).toHaveLength(3);
     expect(store.getState().doc).toBe(doc);
     expect(store.getState().history).toBe(history);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Colors and stops', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Colors and stops' }));
     expect(screen.queryByTestId('gradient-editor')).toBeNull();
   });
 });

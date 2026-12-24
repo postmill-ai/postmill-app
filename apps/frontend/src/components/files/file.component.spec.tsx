@@ -33,7 +33,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
   default: { t: mocks.translate, resolvedLanguage: 'en' },
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => null,
+  useUser: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ hasPermission: () => true }),
@@ -58,7 +58,7 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => (
       openWith: mocks.pickerOpen,
       close: vi.fn(),
       isOpen: false,
-      element: null,
+      element: null as null,
     };
   },
 }));
@@ -91,17 +91,17 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/media.settings.compon
   ),
 }));
 
-vi.mock('@postmill-ai/frontend/components/launches/ai.image', () => ({ AiImage: () => null }));
-vi.mock('@postmill-ai/frontend/components/launches/ai.video', () => ({ AiVideo: () => null }));
-vi.mock('@postmill-ai/frontend/components/launches/ai.best-time', () => ({ AiBestTime: () => null }));
-vi.mock('@postmill-ai/frontend/components/launches/ai.content.tools', () => ({ AiContentTools: () => null }));
-vi.mock('@postmill-ai/frontend/components/launches/ai.prompt-library.insert', () => ({ AiPromptLibraryInsert: () => null }));
-vi.mock('@postmill-ai/frontend/components/launches/ai.search', () => ({ AiSearch: () => null }));
-vi.mock('@postmill-ai/frontend/components/composer/ghost-completion/inline-suggest-toggle', () => ({ InlineSuggestToggle: () => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.image', () => ({ AiImage: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.video', () => ({ AiVideo: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.best-time', () => ({ AiBestTime: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.content.tools', () => ({ AiContentTools: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.prompt-library.insert', () => ({ AiPromptLibraryInsert: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/launches/ai.search', () => ({ AiSearch: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/composer/ghost-completion/inline-suggest-toggle', () => ({ InlineSuggestToggle: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/composer/toolbar-dropdown', () => ({
   ToolbarDropdown: ({ children }: any) => <>{children}</>,
   MenuItem: ({ children }: any) => <>{children}</>,
-  SparkleIcon: () => null,
+  SparkleIcon: (): null => null,
 }));
 
 import {
@@ -126,7 +126,7 @@ const duplicatePhotos = (): ComposerMediaItem[] => [
 
 let closeModals = () => {};
 
-const ModalControls = () => {
+const ModalControls = (): null => {
   const modals = useModals();
   useEffect(() => {
     closeModals = modals.closeAll;
