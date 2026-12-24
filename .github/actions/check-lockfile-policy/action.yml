@@ -23,3 +23,4 @@ runs:
         fi
         node tools/check-lockfile-policy.mjs --base "$BASE_REF"
         node tools/check-lockfile-policy.mjs --base "$BASE_REF" --lockfile e2e/pnpm-lock.yaml --workspace e2e/pnpm-workspace.yaml
+        node tools/check-lockfile-policy.mjs --base "$BASE_REF" --lockfile docs/pnpm-lock.yaml --workspace docs/pnpm-workspace.yaml

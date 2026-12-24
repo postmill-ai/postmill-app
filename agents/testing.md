@@ -390,15 +390,17 @@ explicit authorization and no automatic retries.
 - **i18next/no-literal-string**: opt-in — `off` by default, `warn` when `I18N_LINT=1`
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
-- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. It checks the root and `e2e` lockfiles, each against its own `pnpm-workspace.yaml`; exclusions for an e2e-only bump belong in `e2e/pnpm-workspace.yaml`. Any new pnpm project installed in CI with scripts — including `docs/`, if that is added — needs its own checker line in the action. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. `tools/check-lockfile-policy.mjs` and `tools/lockfile-yaml.mjs` must remain byte-identical with postmill-templates: port every change to both repositories in the same change set and run `node --test tools/check-lockfile-policy.test.mjs` in each. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
+- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. It checks the root, `e2e`, and `docs` lockfiles, each against its own `pnpm-workspace.yaml`; exclusions for an e2e-only or docs-only bump belong in that project's `pnpm-workspace.yaml`. Any new pnpm project installed in CI with scripts needs its own checker line in the action. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. `tools/check-lockfile-policy.mjs` and `tools/lockfile-yaml.mjs` must remain byte-identical with postmill-templates: port every change to both repositories in the same change set and run `node --test tools/check-lockfile-policy.test.mjs` in each. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
   runs plain eslint, `pnpm run typecheck:providers`, and `pnpm run typecheck:frontend-specs`;
   the frontend spec gate covers every frontend spec/test file with no exclusions; the `unit` matrix runs
   each Vitest root once on its own runner, the six covered roots with `--coverage` only and
   sdk + extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
   `test` is the required check and passes only when `unit` and `db` both succeed). Test, Build
-  and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only;
-  a newer commit on a PR cancels its in-flight runs. A new Vitest root needs a `unit` matrix
+  and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only.
+  The Docs workflow runs the lockfile policy check, frozen docs install, and VitePress build for
+  docs-affecting pull requests and landing-branch pushes. A newer commit on a PR cancels its
+  in-flight runs. A new Vitest root needs a `unit` matrix
   entry in `test.yml` as well as the root `test` script. `.github/workflows/eslint.yml`
   (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
   code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
