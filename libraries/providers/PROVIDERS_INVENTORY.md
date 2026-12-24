@@ -6,12 +6,12 @@ kernel vitest alias. One row per **module** (multi-module packages — e.g. `ope
 get multiple rows). The `has-spec?` column reflects whether the **package** contains any
 `*.spec.ts` / `*.int-spec.ts` under `src/**`.
 
-- **Modules:** 193  (== `providerModules.length`)
-- **Packages:** 165  (== real package dirs under `libraries/providers/`, excluding `kernel` and `node_modules`)
-  - Note: `ls -d libraries/providers/*/ | grep -v kernel | wc -l` = **166** on a clean checkout because it also counts the `node_modules/` dir; **165** are real packages. (After a local `--coverage` run a gitignored `coverage/` dir also appears, making the raw count **167** — both `node_modules/` and `coverage/` are non-package artifacts.)
-- **Packages with at least one spec:** 140 / 165  (media adapters + the magnific content pack gained recorded-fixture `*.int-spec.ts` behavioral tests via the shared `kernel/src/testing/media-int-helpers.ts`)
+- **Modules:** 194  (== `providerModules.length`)
+- **Packages:** 166  (== real package dirs under `libraries/providers/`, excluding `kernel` and `node_modules`)
+  - Note: `ls -d libraries/providers/*/ | grep -v kernel | wc -l` = **167** on a clean checkout because it also counts the `node_modules/` dir; **166** are real packages. (After a local `--coverage` run a gitignored `coverage/` dir also appears, making the raw count **168** — both `node_modules/` and `coverage/` are non-package artifacts.)
+- **Packages with at least one spec:** 141 / 166  (media adapters + the magnific content pack gained recorded-fixture `*.int-spec.ts` behavioral tests via the shared `kernel/src/testing/media-int-helpers.ts`)
 
-Modules per domain: ai=31, auth=10, comms=5, contentpack=4, email=7, media=37, payments=4, shortlink=20, social=45, storage=14, vpn=16
+Modules per domain: ai=31, auth=10, comms=5, contentpack=4, email=7, media=38, payments=4, shortlink=20, social=45, storage=14, vpn=16
 
 | package | domain | providerId | version | status | has-spec? |
 |---|---|---|---|---|---|
@@ -105,6 +105,7 @@ Modules per domain: ai=31, auth=10, comms=5, contentpack=4, email=7, media=37, p
 | stability | media | stability-ai | v1 | active | no |
 | suno | media | suno | v1 | active | yes |
 | tavus | media | tavus | v1 | active | no |
+| toapis | media | toapis | v1 | active | yes |
 | togetherai | media | togetherai | v1 | active | yes |
 | vertex | media | vertex | v1 | active | yes |
 | wan | media | wan | v1 | active | no |

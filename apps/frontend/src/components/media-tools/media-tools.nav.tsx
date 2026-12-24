@@ -2,7 +2,7 @@ import React from 'react';
 
 /**
  * The single enumeration of every tool under /media — 2 Platform tools,
- * 38 provider studios and 6 stock browsers.
+ * 39 provider studios and 6 stock browsers.
  *
  * Both the media rail (`app/(app)/(site)/media/layout.tsx`) and the /media index
  * read from here. `SORTED_MEDIA_TABS` is sorted once at module scope on purpose:
@@ -224,6 +224,20 @@ export const MEDIA_TABS: MediaTab[] = [
         <path d="M11 7v8" />
         <path d="M7 11h8" />
         <path d="M16 16l4 4" />
+      </svg>
+    ),
+  },
+  {
+    href: '/media/toapis',
+    badges: ['Image', 'Video'],
+    label: 'ToAPIs',
+    section: 'Providers',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M7 9h10" />
+        <path d="M7 13h6" />
+        <circle cx="17" cy="13" r="1.5" />
       </svg>
     ),
   },

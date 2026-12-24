@@ -47,6 +47,7 @@ import { siliconflowDescriptor } from './siliconflow/descriptor';
 import { stabilityDescriptor } from './stability-ai/descriptor';
 import { sunoDescriptor } from './suno/descriptor';
 import { tavusDescriptor } from './tavus/descriptor';
+import { toapisDescriptor } from './toapis/descriptor';
 import { togetheraiDescriptor } from './togetherai/descriptor';
 import { vertexDescriptor } from './vertex/descriptor';
 import { wanDescriptor } from './wan/descriptor';
@@ -93,6 +94,7 @@ const LANDINGS: Record<string, { badges?: string[] } | undefined> = {
   'stability-ai': stabilityDescriptor.landing,
   suno: sunoDescriptor.landing,
   tavus: tavusDescriptor.landing,
+  toapis: toapisDescriptor.landing,
   togetherai: togetheraiDescriptor.landing,
   vertex: vertexDescriptor.landing,
   wan: wanDescriptor.landing,
@@ -105,13 +107,13 @@ const providers = MEDIA_TABS.filter((t) => t.section === 'Providers');
 describe('MEDIA_TABS composition', () => {
   // These counts are the ones AGENTS.md states; if a tool is added or removed,
   // that doc has to move in the same change.
-  it('holds all 46 media tools', () => {
-    expect(MEDIA_TABS).toHaveLength(46);
+  it('holds all 47 media tools', () => {
+    expect(MEDIA_TABS).toHaveLength(47);
   });
 
   it.each([
     ['Platform', 2],
-    ['Providers', 38],
+    ['Providers', 39],
     ['Content Pack', 6],
   ])('has %i %s tools', (section, count) => {
     expect(MEDIA_TABS.filter((t) => t.section === section)).toHaveLength(count as number);

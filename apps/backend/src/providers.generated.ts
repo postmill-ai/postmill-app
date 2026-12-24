@@ -142,6 +142,7 @@ import tiktokModules from '@postmill-ai/provider-tiktok';
 import tinyccModules from '@postmill-ai/provider-tinycc';
 import tinyurlModules from '@postmill-ai/provider-tinyurl';
 import tlyModules from '@postmill-ai/provider-tly';
+import toapisModules from '@postmill-ai/provider-toapis';
 import togetheraiModules from '@postmill-ai/provider-togetherai';
 import tumblrModules from '@postmill-ai/provider-tumblr';
 import tunnelbearModules from '@postmill-ai/provider-tunnelbear';
@@ -310,6 +311,7 @@ export const providerModules: ProviderModule<any, any>[] = [
   ...tinyccModules,
   ...tinyurlModules,
   ...tlyModules,
+  ...toapisModules,
   ...togetheraiModules,
   ...tumblrModules,
   ...tunnelbearModules,

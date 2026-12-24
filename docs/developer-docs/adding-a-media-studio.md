@@ -2,7 +2,7 @@
 
 Most generative media providers in Postmill are implemented through the **Studio Kit**: a descriptor-driven scaffold that lets you add a new `/media/<provider>` studio with a frontend descriptor, a backend adapter, and a route page. This page walks through the recipe using Qwen as the worked example.
 
-For the bespoke studios that do not fit the kit — Designer, AI Designer, HeyGen and Replicate — see their dedicated docs and source paths. (Deepgram runs on the kit: its descriptor renders a `custom` tab component.) In total there are 46 media tools: Designer, AI Designer, 38 provider studios (36 kit descriptors plus HeyGen and Replicate) and 6 stock browsers.
+For the bespoke studios that do not fit the kit — Designer, AI Designer, HeyGen and Replicate — see their dedicated docs and source paths. (Deepgram runs on the kit: its descriptor renders a `custom` tab component.) In total there are 47 media tools: Designer, AI Designer, 39 provider studios (37 kit descriptors plus HeyGen and Replicate) and 6 stock browsers.
 
 ## What the Studio Kit provides
 
