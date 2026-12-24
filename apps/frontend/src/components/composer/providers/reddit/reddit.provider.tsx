@@ -155,7 +155,7 @@ const RedditPreview: FC = (props) => {
   );
 };
 const RedditSettings: FC = () => {
-  const { register, control } = useSettings();
+  const { register, control, markUserEdit } = useSettings();
   const { fields, append, remove } = useFieldArray({
     control,
     // control props comes from useForm (optional: if you are using FormContext)
@@ -177,9 +177,10 @@ const RedditSettings: FC = () => {
         ))
       )
         return;
+      markUserEdit?.('subreddit');
       remove(index);
     },
-    [fields, remove]
+    [fields, remove, markUserEdit]
   );
   return (
     <>
