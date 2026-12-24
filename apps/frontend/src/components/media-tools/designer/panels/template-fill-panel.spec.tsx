@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 const pickerMocks = vi.hoisted(() => ({ openWith: vi.fn() }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), openWith: pickerMocks.openWith, element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), openWith: pickerMocks.openWith, element: null as null }),
 }));
 
 vi.mock('../controls', async (importOriginal) => {
@@ -71,7 +72,7 @@ const openImageField = () => {
 };
 
 const hero = (store: ReturnType<typeof storeWithImageSlot>) =>
-  store.getState().doc.outputs[0].children.find((el) => el.id === 'hero')!;
+  (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === 'hero')!;
 
 describe('TemplateFillPanel image slots', () => {
   it('mints a content-pack image before storing it in the slot', async () => {
@@ -185,7 +186,7 @@ describe('TemplateFillPanel image slots', () => {
         {
           ...source,
           frozen: true,
-          children: source.children.map((el) => ({ ...el, originId: undefined, opacity: 0.4 })),
+          children: (source as DesignerOutput).children.map((el) => ({ ...el, originId: undefined, opacity: 0.4 })),
         },
       ],
     });
@@ -242,7 +243,7 @@ describe('TemplateFillPanel image slots', () => {
       outputs: [
         {
           ...source,
-          children: source.children.filter((el) => el.id !== 'hero'),
+          children: (source as DesignerOutput).children.filter((el) => el.id !== 'hero'),
         },
       ],
     });
@@ -265,7 +266,7 @@ describe('TemplateFillPanel image slots', () => {
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(store.getState().doc).toBe(docBeforeResolve);
-    expect(store.getState().doc.outputs[0].children.some((el) => el.id === 'hero')).toBe(false);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.some((el) => el.id === 'hero')).toBe(false);
     expect(toasterMock.show).toHaveBeenCalledWith(
       "This slot's layer is no longer available. The licensed image was imported and saved to Files, but the slot could not be filled.",
       'warning',
@@ -287,7 +288,7 @@ describe('TemplateFillPanel image slots', () => {
       outputs: [
         {
           ...source,
-          children: source.children.filter((el) => el.id !== 'hero'),
+          children: (source as DesignerOutput).children.filter((el) => el.id !== 'hero'),
         },
       ],
     });
@@ -360,7 +361,7 @@ const storeWithSlots = () => {
 };
 
 const slotElement = (store: ReturnType<typeof storeWithSlots>, id: string) =>
-  store.getState().doc.outputs[0].children.find((el) => el.id === id)!;
+  (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === id)!;
 
 const withPeerChangeAndBlock = (
   store: ReturnType<typeof storeWithSlots>,
@@ -374,7 +375,7 @@ const withPeerChangeAndBlock = (
       {
         ...source,
         ...(block.frozen ? { frozen: true } : {}),
-        children: source.children.map((el) => ({
+        children: (source as DesignerOutput).children.map((el) => ({
           ...el,
           opacity: 0.4,
           ...(block.lockedId === el.id ? { locked: true } : {}),

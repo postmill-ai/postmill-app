@@ -88,7 +88,7 @@ const makeEditor = (overrides: any = {}) => {
       handlers[name] = (handlers[name] || []).filter((h) => h !== fn);
     },
     // TipTap calls transaction handlers with { editor, transaction }.
-    fire: (transaction: any = { getMeta: () => undefined }) =>
+    fire: (transaction: any = { getMeta: (): undefined => undefined }) =>
       (handlers['transaction'] || []).forEach((h) => h({ editor, transaction })),
     ...overrides,
   };

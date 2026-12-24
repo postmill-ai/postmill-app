@@ -30,11 +30,11 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => null,
+  Composer: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
@@ -42,19 +42,19 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/files/file-preview-modal', () => ({
-  FilePreviewModal: () => null,
+  FilePreviewModal: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/dashboard-kpis', () => ({
-  DashboardKpis: () => null,
+  DashboardKpis: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/campaign-analytics-section', () => ({
-  CampaignAnalyticsSection: () => null,
+  CampaignAnalyticsSection: (): null => null,
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: [] }),
+  default: () => ({ data: [] as never[] }),
 }));
 
 describe('campaign request errors', () => {

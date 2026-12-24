@@ -7,19 +7,19 @@ const calendar = {
   startDate: '2026-11-01',
   timezone: 'America/Los_Angeles',
   userTimezone: 'Asia/Manila',
-  integrations: [],
+  integrations: [] as never[],
   posts: [
     {
       id: 'first-occurrence',
       state: 'QUEUE',
       publishDate: '2026-11-01T08:30:00.000Z',
-      integration: null,
+      integration: null as null,
     },
     {
       id: 'second-occurrence',
       state: 'QUEUE',
       publishDate: '2026-11-01T09:30:00.000Z',
-      integration: null,
+      integration: null as null,
     },
   ],
 };
@@ -37,7 +37,7 @@ vi.mock('./grid', () => ({
 
 // Keep the day off "today" so DayView does not add its synthetic now row.
 vi.mock('./now-line', () => ({
-  NowLine: () => null,
+  NowLine: (): null => null,
   useCurrentMinute: () => dayjs('2026-12-15T12:00:00.000Z'),
 }));
 

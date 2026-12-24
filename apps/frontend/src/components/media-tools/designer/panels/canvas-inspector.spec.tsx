@@ -10,7 +10,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 const toasterMock = vi.hoisted(() => ({ show: vi.fn() }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => toasterMock,
@@ -22,7 +22,7 @@ const pickerMocks = vi.hoisted(() => ({
 vi.mock('../../use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     pickerMocks.options = options;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 
@@ -59,24 +59,24 @@ describe('CanvasInspector video background', () => {
     expect(screen.queryByText('Gradient')).toBeNull();
     expect(screen.queryByText('Texture')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Blue', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Blue' }));
 
     expect(output(store).bg).toEqual({ type: 'color', color: '#2B5CD3' });
     expect('background' in output(store)).toBe(false);
-    expect(screen.getByRole('button', { name: 'Blue', exact: true }).className).toContain('border-designerAccent');
+    expect(screen.getByRole('button', { name: 'Blue' }).className).toContain('border-designerAccent');
   });
 
   it('applies and displays a custom video background color', () => {
     const store = videoStore();
     render(<CanvasInspector store={store} />);
 
-    fireEvent.click(screen.getByRole('button', { name: '#000000', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '#000000' }));
     const hex = screen.getByRole('textbox', { name: 'Hex color' });
     fireEvent.change(hex, { target: { value: '#B61A32' } });
     fireEvent.keyDown(hex, { key: 'Enter' });
 
     expect(output(store).bg).toEqual({ type: 'color', color: '#B61A32' });
-    expect(screen.getByRole('button', { name: '#B61A32', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '#B61A32' })).toBeTruthy();
   });
 });
 
@@ -84,7 +84,7 @@ describe('CanvasInspector gradient history', () => {
   it('commits a stop drag once and restores the prior background with one Undo', () => {
     const store = createDesignerStore(400, 400);
     render(<CanvasInspector store={store} />);
-    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }));
     const before = store.getState().doc;
     const historyBefore = store.getState().history.length;
     const stop = document.querySelector('[data-stop-index="0"]')!;
@@ -107,10 +107,10 @@ describe('CanvasInspector gradient history', () => {
   it('commits an added stop as one history entry', () => {
     const store = createDesignerStore(400, 400);
     render(<CanvasInspector store={store} />);
-    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }));
     const historyBefore = store.getState().history.length;
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add stop', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop' }));
 
     expect(store.getState().history.length).toBe(historyBefore + 1);
   });
@@ -118,10 +118,10 @@ describe('CanvasInspector gradient history', () => {
   it('commits a Linear/Radial switch as one history entry', () => {
     const store = createDesignerStore(400, 400);
     render(<CanvasInspector store={store} />);
-    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }));
     const historyBefore = store.getState().history.length;
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Radial', exact: true }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Radial' }));
 
     expect(store.getState().history.length).toBe(historyBefore + 1);
   });

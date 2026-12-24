@@ -18,7 +18,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 const channel = {
@@ -71,7 +71,7 @@ describe('ComposerLibraryModal templates', () => {
           ];
         }
         if (url === '/signatures') return [];
-        return { posts: [] };
+        return { posts: [] as never[] };
       },
     }));
   });
@@ -150,7 +150,7 @@ describe('ComposerLibraryModal templates', () => {
           <ComposerLibraryModal
             onLoadDraft={vi.fn()}
             onClose={vi.fn()}
-            templateFallbackPosts={editData.posts.map((post) => ({
+            templateFallbackPosts={editData.posts.map((post: { id: string; integrationId: string; settings: { post_type: string } }) => ({
               ...post,
               integration: { id: channel.id },
             }))}
@@ -257,7 +257,7 @@ describe('ComposerLibraryModal templates', () => {
 });
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 const templates = [

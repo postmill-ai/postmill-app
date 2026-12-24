@@ -9,7 +9,7 @@ const show = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: unknown) => {
     picker.options = options;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 

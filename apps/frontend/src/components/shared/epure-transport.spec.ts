@@ -9,7 +9,7 @@ const SENTRY_DSN = 'https://public@sentry.test/123';
 const EPURE_DSN = 'https://public@epure.test/456';
 
 const envelope = (type: 'event' | 'transaction'): Envelope => [
-  { dsn: SENTRY_DSN },
+  { dsn: SENTRY_DSN, event_id: 'evt-1', sent_at: '2026-01-01T00:00:00.000Z' },
   [[{ type }, { event_id: 'evt-1', release: 'release-1' }]],
 ];
 

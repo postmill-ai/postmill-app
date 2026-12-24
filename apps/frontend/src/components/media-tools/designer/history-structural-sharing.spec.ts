@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDesignerStore,
@@ -43,21 +44,21 @@ describe('structurally shared history', () => {
     store.getState().pushHistory('Move');
     const movedDoc = store.getState().doc;
     const movedIndex = store.getState().historyIndex;
-    const movedStyles = movedDoc.outputs[0].children[0].styles;
+    const movedStyles = (movedDoc.outputs[0] as DesignerOutput).children[0].styles;
 
     store.getState().updateElement('shape-1', { y: 80 });
     store.getState().pushHistory('Move again');
 
     expect(store.getState().history[movedIndex]).toBe(movedDoc);
-    expect(movedDoc.outputs[0].children[0]).toMatchObject({ x: 42, y: 10 });
-    expect(store.getState().history[movedIndex + 1].outputs[0].children[0].styles).toBe(movedStyles);
-    expect(store.getState().history[movedIndex + 1].outputs[0].children[0].shape).toBe('rect');
+    expect((movedDoc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ x: 42, y: 10 });
+    expect((store.getState().history[movedIndex + 1].outputs[0] as DesignerOutput).children[0].styles).toBe(movedStyles);
+    expect((store.getState().history[movedIndex + 1].outputs[0] as DesignerOutput).children[0].shape).toBe('rect');
 
     store.getState().undo();
     expect(store.getState().doc).toBe(movedDoc);
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ x: 42, y: 10 });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ x: 42, y: 10 });
     store.getState().redo();
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ x: 42, y: 80 });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ x: 42, y: 80 });
   });
 
   it('does not serialize documents while pushing, undoing, redoing, or jumping', () => {
@@ -96,7 +97,7 @@ describe('structurally shared history', () => {
     store.getState().pushHistory('Move');
     expect(store.getState().history.length).toBe(depth + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(10);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(10);
   });
 
   it('keeps the saved index when a suppressed commit adopts the live doc', () => {
@@ -205,7 +206,7 @@ describe('structurally shared history', () => {
     store.getState().undo();
 
     expect(store.getState().doc).toBe(beforeEdit);
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(10);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(10);
     expect(store.getState().doc.outputs[0].name).not.toBe('Materialized during edit');
     expect(store.getState().isDirty).toBe(true);
     store.getState().redo();

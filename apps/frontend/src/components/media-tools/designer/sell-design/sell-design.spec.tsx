@@ -37,7 +37,7 @@ const options = {
 };
 const state = {
   designName: 'Summer Sale', designId: 'design-1', isDirty: false,
-  doc: { mode: 'image', outputs: [{ id: 'output-1', name: 'Instagram', width: 1080, height: 1080, children: [] }] },
+  doc: { mode: 'image', outputs: [{ id: 'output-1', name: 'Instagram', width: 1080, height: 1080, children: [] as never[] }] },
 };
 const store = (selector: any) => selector(state);
 const preflight: SellDesignPreflight = {

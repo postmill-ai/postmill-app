@@ -27,10 +27,10 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 vi.mock('./use-brand-fonts', async (importOriginal) => ({
   ...(await importOriginal()),
-  useBrandFonts: () => [],
+  useBrandFonts: (): never[] => [],
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -48,7 +48,7 @@ vi.mock('../fonts', () => ({
 
 vi.mock('../measure-text', () => ({
   fittedFontSize: (el: { fontSize?: number }) => el.fontSize ?? 16,
-  measureForElement: () => undefined,
+  measureForElement: (): undefined => undefined,
 }));
 
 const jsonResponse = (body: unknown, ok = true) => ({

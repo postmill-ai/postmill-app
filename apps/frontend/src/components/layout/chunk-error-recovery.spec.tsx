@@ -61,7 +61,7 @@ describe('ChunkErrorRecovery', () => {
     if (sessionDescriptor) {
       Object.defineProperty(window, 'sessionStorage', sessionDescriptor);
     } else {
-      delete (window as unknown as Partial<Window>).sessionStorage;
+      Reflect.deleteProperty(window, 'sessionStorage');
     }
   });
 

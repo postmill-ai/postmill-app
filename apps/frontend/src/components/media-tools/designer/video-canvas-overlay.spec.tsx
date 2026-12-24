@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest';
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -281,9 +282,9 @@ describe('video overlay styles and keyframed text', () => {
       );
     });
 
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const shape = stage.findOne('#gradient-shape')!.findOne('Rect') as Konva.Rect;
-    const text = stage.findOne('#aligned-text') as Konva.Text;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const shape = stage.findOne<Konva.Group>('#gradient-shape')!.findOne('Rect') as Konva.Rect;
+    const text = stage.findOne<Konva.Text>('#aligned-text') as Konva.Text;
     expect(shape.fillLinearGradientColorStops()).toEqual([0, '#000000', 1, '#ffffff']);
     expect(shape.getAttr('fill')).toBeUndefined();
     expect(text.align()).toBe('justify');
@@ -334,8 +335,8 @@ describe('video overlay styles and keyframed text', () => {
         </Stage>
       );
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const shape = stage.findOne('#zero-stroke')!.findOne('Rect') as Konva.Rect;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const shape = stage.findOne<Konva.Group>('#zero-stroke')!.findOne('Rect') as Konva.Rect;
     expect(shape.strokeWidth()).toBe(0);
   });
 
@@ -386,9 +387,9 @@ describe('video overlay styles and keyframed text', () => {
         );
       });
 
-      const stage = Konva.stages[Konva.stages.length - 1];
+      const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
       for (const shapeName of FILL_SHAPES) {
-        const group = stage.findOne(`#gradient-${shapeName}`)!;
+        const group = stage.findOne<Konva.Group>(`#gradient-${shapeName}`)!;
         const node = group.findOne(
           shapeName === 'rect' ? 'Rect' : shapeName === 'ellipse' ? 'Ellipse' : 'Line'
         ) as Konva.Shape;
@@ -418,7 +419,7 @@ describe('video overlay styles and keyframed text', () => {
       }
 
       if (type === 'linear') {
-        const rect = stage.findOne('#gradient-rect')!;
+        const rect = stage.findOne<Konva.Group>('#gradient-rect')!;
         expect(rect.rotation()).toBe(25);
         await act(async () => {
           store.getState().updateClipSilent(0, track.id, 'gradient-rect', {
@@ -487,20 +488,20 @@ describe('video overlay styles and keyframed text', () => {
       );
     });
 
-    const stage = Konva.stages[Konva.stages.length - 1];
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
     FILL_SHAPES.forEach((shapeName, index) => {
-      const group = stage.findOne(`#stroke-${shapeName}`)!;
+      const group = stage.findOne<Konva.Group>(`#stroke-${shapeName}`)!;
       const node = group.findOne(
         shapeName === 'rect' ? 'Rect' : shapeName === 'ellipse' ? 'Ellipse' : 'Line'
       ) as Konva.Shape;
       expect(node.stroke()).toBe('#123456');
       expect(node.strokeWidth()).toBe(widths[index]);
     });
-    expect((stage.findOne('#stroke-legacy')!.findOne('Rect') as Konva.Rect).strokeWidth()).toBe(1);
-    const noColor = stage.findOne('#stroke-no-color')!.findOne('Rect') as Konva.Rect;
+    expect((stage.findOne<Konva.Group>('#stroke-legacy')!.findOne('Rect') as Konva.Rect).strokeWidth()).toBe(1);
+    const noColor = stage.findOne<Konva.Group>('#stroke-no-color')!.findOne('Rect') as Konva.Rect;
     expect(noColor.stroke()).toBeUndefined();
     expect(noColor.strokeWidth()).toBe(5);
-    expect((stage.findOne('#stroke-line')!.findOne('Line') as Konva.Line).strokeWidth()).toBe(2);
+    expect((stage.findOne<Konva.Group>('#stroke-line')!.findOne('Line') as Konva.Line).strokeWidth()).toBe(2);
   });
 
   it('restores the solid fill when a shape gradient is removed', async () => {
@@ -543,8 +544,8 @@ describe('video overlay styles and keyframed text', () => {
         fillGradient: undefined,
       });
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const node = stage.findOne('#solid-toggle')!.findOne('Rect') as Konva.Rect;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const node = stage.findOne<Konva.Group>('#solid-toggle')!.findOne('Rect') as Konva.Rect;
     expect(node.getAttr('fill')).toBe('#112233');
   });
 
@@ -588,9 +589,9 @@ describe('video overlay styles and keyframed text', () => {
       );
     });
 
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const stored = stage.findOne('#empty-gradient')!.findOne('Rect') as Konva.Rect;
-    const defaulted = stage.findOne('#default-solid')!.findOne('Rect') as Konva.Rect;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const stored = stage.findOne<Konva.Group>('#empty-gradient')!.findOne('Rect') as Konva.Rect;
+    const defaulted = stage.findOne<Konva.Group>('#default-solid')!.findOne('Rect') as Konva.Rect;
     expect(stored.getAttr('fill')).toBe('#112233');
     expect(defaulted.getAttr('fill')).toBe('#2B5CD3');
   });
@@ -628,8 +629,8 @@ describe('video overlay styles and keyframed text', () => {
       );
     });
 
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const group = stage.findOne('#3d-text')!;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const group = stage.findOne<Konva.Group>('#3d-text')!;
     const texts = group.find('Text') as Konva.Text[];
     expect(texts).toHaveLength(3);
     expect(texts.slice(0, 2).map((text) => text.fill())).toEqual(['#123456', '#123456']);
@@ -687,8 +688,8 @@ describe('video overlay draw geometry', () => {
       return call!.slice(1).map(Number);
     }
 
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const image = stage.findOne('#c1')!.findOne('Image') as Konva.Image;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const image = stage.findOne<Konva.Group>('#c1')!.findOne('Image') as Konva.Image;
     const crop = image.crop();
     return [
       crop.x, crop.y, crop.width, crop.height,
@@ -769,14 +770,14 @@ describe('video overlay selection and gesture commits', () => {
         </Stage>
       );
     });
-    return Konva.stages[Konva.stages.length - 1];
+    return Konva.stages[Konva.stages.length - 1] as Konva.Stage;
   };
 
   it('keeps additive selection on drag start and toggles persistent groups together', async () => {
     const { store, trackId } = gestureStore();
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
-    const second = stage.findOne('#second')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
+    const second = stage.findOne<Konva.Group>('#second')!;
     await act(async () => {
       first.fire('click', { evt: new MouseEvent('click') });
       second.fire('click', { evt: new MouseEvent('click', { ctrlKey: true }) });
@@ -805,9 +806,9 @@ describe('video overlay selection and gesture commits', () => {
       { trackId, clipId: 'second' },
     ]);
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
-    const second = stage.findOne('#second')!;
-    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    const first = stage.findOne<Konva.Group>('#first')!;
+    const second = stage.findOne<Konva.Group>('#second')!;
+    const transformer = stage.findOne<Konva.Group>('Transformer') as Konva.Transformer;
     await act(async () => transformer.nodes([first, second]));
     first.position({ x: 45, y: 55 });
     second.position({ x: 205, y: 115 });
@@ -835,9 +836,9 @@ describe('video overlay selection and gesture commits', () => {
       { trackId, clipId: 'second' },
     ]);
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
-    const second = stage.findOne('#second')!;
-    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    const first = stage.findOne<Konva.Group>('#first')!;
+    const second = stage.findOne<Konva.Group>('#second')!;
+    const transformer = stage.findOne<Konva.Group>('Transformer') as Konva.Transformer;
     await act(async () => transformer.nodes([first, second]));
     first.scale({ x: 2, y: 1.5 });
     second.scale({ x: 0.5, y: 2 });
@@ -875,8 +876,8 @@ describe('video overlay selection and gesture commits', () => {
       return 0;
     });
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
-    const second = stage.findOne('#second')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
+    const second = stage.findOne<Konva.Group>('#second')!;
     const depth = store.getState().history.length;
 
     await act(async () => {
@@ -902,7 +903,7 @@ describe('video overlay selection and gesture commits', () => {
   it.each(['delete', 'playhead'] as const)('releases a held transform when the clip leaves the stage (%s)', async (reason) => {
     const { store, trackId } = gestureStore();
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
     await act(async () => first.fire('transformstart'));
     expect(store.getState().gestureDepth).toBe(1);
 
@@ -917,7 +918,7 @@ describe('video overlay selection and gesture commits', () => {
     const { store, trackId } = gestureStore();
     store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
     await act(async () => first.fire('transformstart'));
     expect(store.getState().gestureDepth).toBe(1);
 
@@ -938,7 +939,7 @@ describe('video overlay selection and gesture commits', () => {
   it('commits a drag when the selection clears before dragend', async () => {
     const { store, trackId } = gestureStore();
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
     const depth = store.getState().history.length;
 
     await act(async () => first.fire('dragstart'));
@@ -961,9 +962,9 @@ describe('video overlay selection and gesture commits', () => {
       { trackId, clipId: 'second' },
     ]);
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
-    const second = stage.findOne('#second')!;
-    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    const first = stage.findOne<Konva.Group>('#first')!;
+    const second = stage.findOne<Konva.Group>('#second')!;
+    const transformer = stage.findOne<Konva.Group>('Transformer') as Konva.Transformer;
     await act(async () => transformer.nodes([first, second]));
     first.scale({ x: 2, y: 1.5 });
     second.scale({ x: 0.5, y: 2 });
@@ -994,7 +995,7 @@ describe('video overlay selection and gesture commits', () => {
     const { store, trackId } = gestureStore();
     store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
     const stage = await renderGestureStore(store);
-    const first = stage.findOne('#first')!;
+    const first = stage.findOne<Konva.Group>('#first')!;
     const depth = store.getState().history.length;
 
     await act(async () => {
@@ -1016,7 +1017,7 @@ describe('video overlay selection and gesture commits', () => {
   it('releases a held drag when the overlay unmounts', async () => {
     const { store } = gestureStore();
     const stage = await renderGestureStore(store);
-    await act(async () => stage.findOne('#first')!.fire('dragstart'));
+    await act(async () => stage.findOne<Konva.Group>('#first')!.fire('dragstart'));
     expect(store.getState().gestureDepth).toBe(1);
 
     await act(async () => root?.unmount());
@@ -1057,11 +1058,11 @@ describe('motion path recording and editing', () => {
         </Stage>
       );
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     expect(store.getState().startMotionPathRecording(0, trackId, 'c1')).toBe(true);
     const historyBefore = store.getState().history.length;
-    const node = stage.findOne('#c1')!;
+    const node = stage.findOne<Konva.Group>('#c1')!;
 
     await act(async () => node.fire('dragstart'));
     await act(async () => {
@@ -1076,7 +1077,7 @@ describe('motion path recording and editing', () => {
     });
     await act(async () => node.fire('dragend'));
 
-    let clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    let clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points).toEqual([
       { x: 0, y: 0, tMs: 0 },
       { x: 100, y: 100, tMs: 500 },
@@ -1096,24 +1097,24 @@ describe('motion path recording and editing', () => {
       point.fire('dragmove');
     });
     await act(async () => point.fire('dragend'));
-    clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points[1]).toMatchObject({ x: 120, y: 140 });
     expect(store.getState().history).toHaveLength(historyBefore + 2);
 
     const segment = stage.find('Line').find((node) => node.name() === 'motion-path-segment')!;
     await act(async () => segment.fire('click', { evt: new MouseEvent('click') }));
-    clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points).toHaveLength(4);
     expect(store.getState().history).toHaveLength(historyBefore + 3);
 
     const points = stage.find('Ellipse');
     await act(async () => points[0].fire('contextmenu', { evt: new MouseEvent('contextmenu') }));
-    clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points).toHaveLength(3);
     expect(store.getState().history).toHaveLength(historyBefore + 4);
 
     await act(async () => store.getState().undo());
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].motionPath?.points).toHaveLength(4);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].motionPath?.points).toHaveLength(4);
   });
 
   it('selects a path point on tap for Inspector editing', async () => {
@@ -1126,7 +1127,7 @@ describe('motion path recording and editing', () => {
         ],
       },
     });
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'c1' });
     vi.spyOn(Konva.Container.prototype, 'draw').mockImplementation(function (this: Konva.Container) {
       return this;
@@ -1143,7 +1144,7 @@ describe('motion path recording and editing', () => {
         </Stage>
       );
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
     const point = stage.find('Ellipse').find((node) => node.name() === 'motion-path-point')!;
 
     expect(store.getState().motionPathPointIndex).toBeNull();
@@ -1173,11 +1174,11 @@ describe('motion path recording clock', () => {
         </Stage>
       );
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     expect(store.getState().startMotionPathRecording(0, trackId, 'c1')).toBe(true);
     now += 1500;
-    const node = stage.findOne('#c1')!;
+    const node = stage.findOne<Konva.Group>('#c1')!;
     await act(async () => node.fire('dragstart'));
     await act(async () => {
       now += 500;
@@ -1186,7 +1187,7 @@ describe('motion path recording clock', () => {
     });
     await act(async () => node.fire('dragend'));
 
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].motionPath?.points)
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].motionPath?.points)
       .toEqual([{ x: 0, y: 0, tMs: 0 }, { x: 100, y: 100, tMs: 500 }]);
     expect(store.getState().motionPathRecording).toBeNull();
   });

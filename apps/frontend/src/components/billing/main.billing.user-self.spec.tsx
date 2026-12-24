@@ -67,7 +67,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mocks.openModal, closeAll: mocks.closeAll }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({
-  useDubClickId: () => null,
+  useDubClickId: (): null => null,
 }));
 vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({
   useUtmUrl: () => ({}),
@@ -99,9 +99,9 @@ const rawUser = (tier: string) => ({
   allowTrial: false,
   impersonate: false,
   isTrailing: false,
-  streakSince: null,
+  streakSince: null as null,
   setupCompleted: true,
-  profile: null,
+  profile: null as null,
 });
 
 const subscription = {

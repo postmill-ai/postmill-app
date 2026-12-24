@@ -28,10 +28,10 @@ vi.mock('@postmill-ai/frontend/components/settings/vpn/hooks/useVpnConfig', () =
 vi.mock(
   '@postmill-ai/frontend/components/settings/shared/provider-version-select',
   () => ({
-    ProviderVersionSelect: () => null,
+    ProviderVersionSelect: (): null => null,
     useProviderVersionSelection: () => ({
-      versions: [],
-      selected: undefined,
+      versions: [] as never[],
+      selected: undefined as undefined,
       selectVersion: vi.fn(),
     }),
   })
@@ -40,7 +40,7 @@ vi.mock(
 vi.mock(
   '@postmill-ai/frontend/components/campaigns/selector/campaign-selector',
   () => ({
-    CampaignSelector: () => null,
+    CampaignSelector: (): null => null,
   })
 );
 
@@ -714,7 +714,7 @@ describe('ChannelConfigForm token connect', () => {
 
 const DIRECT_SETUP = {
   authType: 'direct' as const,
-  credentialFields: [],
+  credentialFields: [] as never[],
   setupSteps: ['Create an app password', 'Enter your handle'],
 };
 

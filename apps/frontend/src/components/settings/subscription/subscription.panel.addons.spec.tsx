@@ -10,7 +10,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({

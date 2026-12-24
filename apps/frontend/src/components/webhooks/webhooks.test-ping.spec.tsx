@@ -50,7 +50,7 @@ const hook = {
   name: 'Ops alerts',
   url: 'https://example.test/hook',
   events: ['post.published'],
-  integrations: [],
+  integrations: [] as never[],
   active: true,
   createdAt: '2026-01-01T00:00:00.000Z',
 };

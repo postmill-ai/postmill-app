@@ -16,7 +16,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => null,
+  Composer: (): null => null,
 }));
 
 const mockShow = vi.fn();
@@ -57,7 +57,7 @@ describe('HeyGen RenderQueue', () => {
   it('opens the composer without marking the fallback date as explicit', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
-      json: async () => [],
+      json: async (): Promise<never[]> => [],
     });
     mockOpenModal.mockClear();
     render(<RenderQueue jobs={[job()]} isLoading={false} />);
@@ -66,7 +66,7 @@ describe('HeyGen RenderQueue', () => {
 
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledOnce());
     const options = mockOpenModal.mock.calls[0][0] as {
-      children: React.ReactElement;
+      children: React.ReactElement<{ date?: unknown }>;
     };
     expect(options.children.props.date).toBeUndefined();
     expect(promoteQueueArtifact).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,11 +14,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({
-    status: undefined,
+    status: undefined as undefined,
     isLoading: false,
     operationAvailable: () => true,
     toolAvailable: () => true,
-    tool: () => undefined,
+    tool: (): undefined => undefined,
   }),
 }));
 
@@ -28,7 +29,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -106,7 +107,7 @@ describe('VideoTimeline editing keyboard guards', () => {
       expect(clips(store, trackId), `${target.tagName} Delete`).toHaveLength(1);
       fireEvent.keyDown(target, { key: 'm' });
       expect(clips(store, trackId), `${target.tagName} marker`).toHaveLength(1);
-      expect(store.getState().doc.outputs[0].markers).toBeUndefined();
+      expect((store.getState().doc.outputs[0] as VideoOutput).markers).toBeUndefined();
     }
   });
 

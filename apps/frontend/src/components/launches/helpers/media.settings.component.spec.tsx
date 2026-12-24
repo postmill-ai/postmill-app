@@ -153,7 +153,7 @@ const respond = (
 ) => ({
   ok: status >= 200 && status < 300,
   status,
-  headers: { get: () => null },
+  headers: { get: (): null => null },
   clone() {
     return this;
   },

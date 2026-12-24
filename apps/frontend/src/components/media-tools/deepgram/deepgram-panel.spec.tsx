@@ -24,7 +24,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { onSelect?: (item: Record<string, unknown>) => void }) => {
     pickerState.options = options;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 
@@ -87,7 +87,7 @@ describe('DeepgramPanel budget refusal', () => {
   it('shows the localized AI-budget copy with a settings link and never the raw envelope', async () => {
     fetchMock.mockResolvedValue(budgetResponse);
 
-    render(<DeepgramPanel onGenerated={vi.fn()} />);
+    render(<DeepgramPanel provider="deepgram" onGenerated={vi.fn()} />);
     await transcribe();
 
     const alert = await screen.findByRole('alert');
@@ -105,7 +105,7 @@ describe('DeepgramPanel budget refusal', () => {
   it('surfaces an actionable non-budget reason without exposing the raw envelope', async () => {
     fetchMock.mockResolvedValue(forbiddenResponse);
 
-    render(<DeepgramPanel onGenerated={vi.fn()} />);
+    render(<DeepgramPanel provider="deepgram" onGenerated={vi.fn()} />);
     await transcribe();
 
     await waitFor(() => {
@@ -135,7 +135,7 @@ describe('DeepgramPanel budget refusal', () => {
       })
     );
 
-    render(<DeepgramPanel onGenerated={vi.fn()} />);
+    render(<DeepgramPanel provider="deepgram" onGenerated={vi.fn()} />);
     await transcribe();
 
     await waitFor(() => {
@@ -161,7 +161,7 @@ describe('DeepgramPanel budget refusal', () => {
         }),
       } as unknown as Response);
 
-    render(<DeepgramPanel onGenerated={vi.fn()} />);
+    render(<DeepgramPanel provider="deepgram" onGenerated={vi.fn()} />);
     await transcribe();
     expect(await screen.findByRole('alert')).toBeTruthy();
 

@@ -64,7 +64,7 @@ const mountPaintHook = (store: ReturnType<typeof createDesignerStore>) =>
   renderHook(() =>
     usePaintTools({
       store,
-      output: store.getState().doc.outputs[0],
+      output: store.getState().doc.outputs[0] as DesignerOutput,
       stageRef: { current: null },
       fetchFn: vi.fn(),
     })

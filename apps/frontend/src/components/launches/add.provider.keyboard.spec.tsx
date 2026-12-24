@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('next/image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -16,11 +16,11 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: [] }),
+  default: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: async () => [] }),
+  useFetch: () => vi.fn().mockResolvedValue({ ok: true, json: async (): Promise<never[]> => [] }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({

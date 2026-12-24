@@ -21,7 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 // The error state renders before any category row, so the studio form (and its
 // media-picker/timezone dependencies) should never load in this suite.
 vi.mock('@postmill-ai/frontend/components/media-tools/studio-kit/studio-form', () => ({
-  StudioForm: () => null,
+  StudioForm: (): null => null,
 }));
 
 import { MediaDefaultsTab } from './media-defaults.tab';

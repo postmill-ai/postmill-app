@@ -31,7 +31,7 @@ vi.mock('./helpers', () => ({
     changeColor: () => vi.fn(),
     retryPost: () => vi.fn(),
     reconnectChannel: () => vi.fn(),
-    postAnalyticsDrawer: null,
+    postAnalyticsDrawer: null as null,
   }),
 }));
 
@@ -77,7 +77,7 @@ function makePost(day: number) {
       picture: '/x.png',
       name: 'X',
     },
-    tags: [],
+    tags: [] as never[],
   };
 }
 

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -35,21 +36,21 @@ describe('CutoutRefineControls', () => {
     const store = setup(true);
     render(<CutoutRefineControls store={store} targetId="image-1" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Restore', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     await waitFor(() => expect(store.getState().maskTargetId).toBe('image-1'));
     expect(store.getState().activeTool).toBe('brush');
     expect(store.getState().toolOptions.brush?.color).toBe('#ffffff');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Brush size' }), { target: { value: '48' } });
     expect(store.getState().toolOptions.brush?.size).toBe(48);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Erase', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Erase' }));
     await waitFor(() => expect(store.getState().activeTool).toBe('eraser'));
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Brush hardness' }), { target: { value: '65' } });
     expect(store.getState().toolOptions.eraser?.hardness).toBe(65);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show original', exact: true }));
-    expect(store.getState().doc.outputs[0].children[0].maskEnabled).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show original' }));
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].maskEnabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(store.getState().maskTargetId).toBeNull();
     expect(store.getState().activeTool).toBe('move');
   });

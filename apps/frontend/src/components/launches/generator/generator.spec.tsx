@@ -22,7 +22,7 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   CalendarWeekProvider: ({ children }: any) => children,
-  useCalendar: () => ({ integrations: [], reloadCalendarView: vi.fn() }),
+  useCalendar: () => ({ integrations: [] as never[], reloadCalendarView: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ closeAll: vi.fn(), openModal: openModalMock }),

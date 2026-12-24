@@ -76,14 +76,14 @@ vi.mock('@postmill-ai/frontend/components/auth/providers/farcaster.provider', ()
 const mockedUseFetch = useFetch as Mock;
 
 function mockFetch(existsResponse: any) {
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/auth/providers') {
-      return { ok: true, json: async () => ({ providers: [] }) };
+      return { ok: true, json: async () => ({ providers: [] as never[] }) };
     }
     if (url.endsWith('/exists')) {
       return existsResponse;
     }
-    return { ok: true, json: async () => ({}), text: async () => '' };
+    return { ok: true, json: async () => ({}), text: async (): Promise<string> => '' };
   });
   mockedUseFetch.mockReturnValue(fetchMock);
   return fetchMock;
@@ -122,7 +122,7 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
 
     const [url, init] = fetchMock.mock.calls.find(([u]) => u.endsWith('/exists'))!;
     expect(url).toBe('/auth/oauth/X/exists');
-    expect(JSON.parse(init.body)).toEqual({ code: 'code-1', state: 'login.abcdefghijklmnop' });
+    expect(JSON.parse(String(init?.body))).toEqual({ code: 'code-1', state: 'login.abcdefghijklmnop' });
     expect(isSsoPopupCallback()).toBe(true);
     // new user → the Company form renders inside the popup
     await waitFor(() => expect(screen.getByPlaceholderText('Company')).toBeTruthy());
@@ -147,7 +147,7 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     await act(async () => {});
 
     const [, init] = fetchMock.mock.calls.find(([u]) => u.endsWith('/exists'))!;
-    expect(JSON.parse(init.body)).toEqual({ code: 'code-2' });
+    expect(JSON.parse(String(init?.body))).toEqual({ code: 'code-2' });
   });
 
   it('treats the page as the user\'s own tab when it carries the full-page marker', async () => {
@@ -368,9 +368,9 @@ describe('Register — social sign-in from the register page', () => {
         return { ok: true, json: async () => ({ providers: [{ provider: 'GOOGLE' }] }) };
       }
       if (url === '/auth/oauth/GOOGLE') {
-        return { ok: true, text: async () => 'https://accounts.google.com/o/oauth2/auth' };
+        return { ok: true, text: async (): Promise<string> => 'https://accounts.google.com/o/oauth2/auth' };
       }
-      return { ok: true, json: async () => ({}), text: async () => '' };
+      return { ok: true, json: async () => ({}), text: async (): Promise<string> => '' };
     });
     mockedUseFetch.mockReturnValue(fetchMock);
     const open = vi

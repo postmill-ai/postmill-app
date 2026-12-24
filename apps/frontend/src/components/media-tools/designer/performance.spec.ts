@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect } from 'vitest';
 import { createDesignerStore } from './designer.store';
 
@@ -32,14 +33,14 @@ describe('designer performance', () => {
       });
     }
 
-    expect(store.getState().doc.outputs[0].children).toHaveLength(50);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(50);
 
-    const ids = store.getState().doc.outputs[0].children.map((c) => c.id);
+    const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((c) => c.id);
 
     // Simulate a drag: update every element's x/y by 5px.
     const dragStart = performance.now();
     for (const id of ids) {
-      const el = store.getState().doc.outputs[0].children.find((c) => c.id === id)!;
+      const el = (store.getState().doc.outputs[0] as DesignerOutput).children.find((c) => c.id === id)!;
       store.getState().updateElement(id, { x: el.x + 5, y: el.y + 5 });
     }
     const dragDuration = performance.now() - dragStart;

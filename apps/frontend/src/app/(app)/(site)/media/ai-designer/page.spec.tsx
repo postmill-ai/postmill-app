@@ -31,10 +31,10 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.show }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/ai-designer/ai-designer.hooks', () => ({
-  useAiDesignerSession: () => ({ data: null, isLoading: false }),
+  useAiDesignerSession: () => ({ data: null as null, isLoading: false }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/ai-designer/sessions-drawer', () => ({
-  AiDesignerSessionsDrawer: () => null,
+  AiDesignerSessionsDrawer: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/ai-designer/ai-designer-start', () => ({
   AiDesignerStart: ({ onStart }: { onStart: (payload: typeof payloadA) => void }) => (

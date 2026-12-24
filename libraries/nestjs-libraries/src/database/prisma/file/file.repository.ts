@@ -1639,8 +1639,8 @@ export class FileRepository {
     const where = {
       id,
       organizationId: org,
-      deletedAt: null,
-      queueArtifactExpiresAt: { not: null, lte: cutoff },
+      deletedAt: null as null,
+      queueArtifactExpiresAt: { not: null as null, lte: cutoff },
       metadata: { path: ['internal'], equals: 'media-job-artifact' },
     };
     const claimed = await this._file.model.file.updateMany({

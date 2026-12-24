@@ -52,7 +52,7 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
-  VideoOrImage: () => null,
+  VideoOrImage: (): null => null,
 }));
 
 const integration = (id: string) =>

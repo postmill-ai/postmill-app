@@ -83,7 +83,7 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
     runPreflight: (...args: any[]) => h.runPreflightImpl(...args),
     loading: false,
     data: h.preflightData,
-    error: null,
+    error: null as null,
     reset: vi.fn(),
   }),
 }));
@@ -148,7 +148,7 @@ vi.mock(
   '@postmill-ai/frontend/components/settings/shortlink-preference.component',
   () => ({
     useShortlinkPreference: () => ({ data: { shortlink: 'NO' } }),
-    ShortlinkPreferenceComponent: () => null,
+    ShortlinkPreferenceComponent: (): null => null,
   })
 );
 
@@ -168,7 +168,7 @@ vi.mock(
   async () => {
     const RealReact = (await vi.importActual<any>('react')).default;
     return {
-      Providers: [{ identifier: 'x-provider', component: () => null }],
+      Providers: [{ identifier: 'x-provider', component: (): null => null }],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         RealReact.useImperativeHandle(ref, () => ({
           getAllValues: async () => h.getAllValues,
@@ -192,7 +192,7 @@ vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () 
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
-  EditorWrapper: () => null,
+  EditorWrapper: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
   SelectCurrent: ({ onEditChannels }: any) => (
@@ -209,35 +209,35 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date
   useDefaultPostDate: () => ({ data: h.defaultPostDate }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
-  RepeatComponent: () => null,
+  RepeatComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/tags.component', () => ({
-  TagsComponent: () => null,
+  TagsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/brand-picker', () => ({
-  BrandPicker: () => null,
+  BrandPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/shortlink-picker', () => ({
-  ShortlinkPicker: () => null,
+  ShortlinkPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
-  CreationMethodBadge: () => null,
+  CreationMethodBadge: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/dummy.code.component', () => ({
-  DummyCodeComponent: () => null,
+  DummyCodeComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () => ({
-  ComposerLibraryModal: () => null,
+  ComposerLibraryModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
   DEFAULT_POST_COLOR: '#2B5CD3',
 }));
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  SettingsIcon: () => null,
-  ChevronDownIcon: () => null,
-  TrashIcon: () => null,
-  DropdownArrowSmallIcon: () => null,
+  SettingsIcon: (): null => null,
+  ChevronDownIcon: (): null => null,
+  TrashIcon: (): null => null,
+  DropdownArrowSmallIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
@@ -248,10 +248,10 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   ),
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: (props: any) => {
+  CopilotChat: (props: any): null => {
     h.copilotChatProps(props);
     return null;
   },
@@ -280,11 +280,11 @@ const PASSING_PREFLIGHT = {
       identifier: 'x-provider',
       name: 'X',
       valid: true,
-      warnings: [],
-      blocks: [],
+      warnings: [] as never[],
+      blocks: [] as never[],
     },
   ],
-  blocking: [],
+  blocking: [] as never[],
 };
 
 const VALID_OK = [
@@ -322,7 +322,7 @@ const mockShortDesktopViewport = () => {
     value: (query: string) => ({
       matches: query === SHORT_DESKTOP_QUERY,
       media: query,
-      onchange: null,
+      onchange: null as null,
       addListener: () => {},
       removeListener: () => {},
       addEventListener: () => {},
@@ -435,8 +435,8 @@ describe('ManageModal', () => {
     ];
 
     for (const [item, title] of options) {
-      fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
-      fireEvent.click(screen.getByRole('menuitem', { name: item, exact: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: item }));
       expect(h.openModal).toHaveBeenLastCalledWith(
         expect.objectContaining({ title })
       );
@@ -1939,7 +1939,7 @@ describe('ManageModal', () => {
           name: 'Account name',
           platform: 'X',
           valid: false,
-          warnings: [],
+          warnings: [] as never[],
           blocks: ['Title is required'],
           findings: [
             {
@@ -1998,7 +1998,7 @@ describe('ManageModal', () => {
           name: 'Account name',
           platform: 'X',
           valid: false,
-          warnings: [],
+          warnings: [] as never[],
           blocks: ['Title is required'],
           findings: [finding],
         },
@@ -2668,10 +2668,10 @@ describe('ManageModal', () => {
 
   const saveComposerTemplate = async () => {
     fireEvent.click(
-      screen.getByRole('button', { name: 'More save options', exact: true })
+      screen.getByRole('button', { name: 'More save options' })
     );
     fireEvent.click(
-      screen.getByRole('menuitem', { name: 'Save as Template', exact: true })
+      screen.getByRole('menuitem', { name: 'Save as Template' })
     );
     await waitFor(() => expect(h.openModal).toHaveBeenCalled());
 

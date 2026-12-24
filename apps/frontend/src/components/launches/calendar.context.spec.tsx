@@ -15,12 +15,12 @@ const mocks = vi.hoisted(() => ({
     {
       id: 'undated-1',
       campaignId: null,
+      intervalInDays: null as number | null,
       tags: [],
       state: 'DRAFT',
       creationMethod: 'WEB',
       approvalStatus: 'pending',
       mediaType: 'image',
-      intervalInDays: null,
       unreadComments: 0,
       lastViews: 0,
       lastLikes: 0,
@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
       group: 'group-1',
       state: 'QUEUE',
       campaignId: null,
+      intervalInDays: null as number | null,
       tags: [],
       integration: { id: 'int-1', providerIdentifier: 'x' },
     },
@@ -44,6 +45,7 @@ const mocks = vi.hoisted(() => ({
       group: 'group-1',
       state: 'PUBLISHED',
       campaignId: null,
+      intervalInDays: null as number | null,
       tags: [],
       integration: { id: 'int-2', providerIdentifier: 'facebook' },
     },
@@ -83,18 +85,18 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 vi.mock('swr', () => ({
   default: (key: string) => ({
     data: key.startsWith('/posts-')
-      ? { posts: mocks.posts, comments: [] }
+      ? { posts: mocks.posts, comments: [] as never[] }
       : key === 'undated-drafts'
         ? mocks.undatedPosts
         : [],
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     mutate: vi.fn(),
   }),
 }));
 
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 
 vi.mock('react-use-cookie', () => ({
@@ -249,20 +251,20 @@ describe('CalendarWeekProvider undated draft campaign filters', () => {
 
 const makeUndatedPost = (overrides: Record<string, unknown> = {}) => ({
   id: 'undated-1',
-  campaignId: null,
-  tags: [],
+  campaignId: null as null,
+  tags: [] as never[],
   state: 'DRAFT',
   creationMethod: 'WEB',
   approvalStatus: 'pending',
   mediaType: 'image',
-  intervalInDays: null,
+  intervalInDays: null as null,
   unreadComments: 0,
   lastViews: 0,
   lastLikes: 0,
   lastComments: 0,
   commentCount: 0,
   content: 'Draft content',
-  integration: null,
+  integration: null as null,
   ...overrides,
 });
 
@@ -351,8 +353,8 @@ describe('CalendarWeekProvider recurring filter', () => {
     'excludes a stored interval of %i days and keeps positive intervals',
     (intervalInDays) => {
       mocks.posts = [
-        { id: 'nonpositive', intervalInDays, campaignId: null, tags: [] },
-        { id: 'positive', intervalInDays: 7, campaignId: null, tags: [] },
+        { id: 'nonpositive', group: 'group-1', state: 'QUEUE', intervalInDays, campaignId: null, tags: [], integration: { id: 'int-1', providerIdentifier: 'x' } },
+        { id: 'positive', group: 'group-1', state: 'QUEUE', intervalInDays: 7, campaignId: null, tags: [], integration: { id: 'int-1', providerIdentifier: 'x' } },
       ];
       render(
         <CalendarWeekProvider integrations={[]}>

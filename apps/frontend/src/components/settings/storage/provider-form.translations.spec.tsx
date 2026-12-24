@@ -7,7 +7,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/selector/campaign-selector', () => ({
-  CampaignSelector: () => null,
+  CampaignSelector: (): null => null,
 }));
 
 // Resolve labels from the real English catalog instead of returning the spec

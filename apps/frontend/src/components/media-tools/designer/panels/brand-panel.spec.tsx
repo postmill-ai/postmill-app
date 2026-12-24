@@ -61,7 +61,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, isAdmin: permissions.isAdmin, hasPermission: () => true }),
 }));
-vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
+vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: (): null => null }));
 vi.mock('swr', () => ({
   default: (key: string, load: () => Promise<unknown>) => {
     swrMock(key, load);
@@ -80,7 +80,7 @@ const pickerMocks = vi.hoisted(() => ({
 vi.mock('../../use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     pickerMocks.options.push(options);
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 vi.mock('./brand-actions', () => ({

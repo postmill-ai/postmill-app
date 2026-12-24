@@ -78,7 +78,7 @@ describe('usePaintTools active-page painting', () => {
     act(() => result.current.movePaint('brush', { x: 25, y: 35 }));
 
     expect(stampMock).toHaveBeenCalledTimes(2);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
   });
 
   const mountPaintHook = (
@@ -301,7 +301,7 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().history).toBe(historyBefore);
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/painted-file', { method: 'DELETE' });
     expect(toasterShowMock).toHaveBeenCalledWith(
@@ -343,7 +343,7 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().history).toBe(historyBefore);
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/mask-file', { method: 'DELETE' });
     expect(toasterShowMock).toHaveBeenCalledWith(
@@ -514,8 +514,8 @@ describe('usePaintTools active-page painting', () => {
       await result.current.endPaint();
     });
 
-    const primary = store.getState().doc.outputs[0].children[0];
-    const linked = store.getState().doc.outputs[1].children[0];
+    const primary = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const linked = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
     expect(primary).toMatchObject({ id: 'paint-linked', src: '/painted.png', fileId: 'painted-file' });
     expect(linked.originId).toBe(primary.originId);
     expect(linked).toMatchObject({ src: '/painted.png', fileId: 'painted-file' });
@@ -544,8 +544,8 @@ describe('usePaintTools active-page painting', () => {
       await result.current.endPaint();
     });
 
-    const primary = store.getState().doc.outputs[0].children[0];
-    const linked = store.getState().doc.outputs[1].children[0];
+    const primary = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const linked = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
     expect(primary).toMatchObject({
       maskSrc: '/mask.png',
       maskFileId: 'mask-file',
@@ -579,11 +579,11 @@ describe('usePaintTools active-page painting', () => {
       await result.current.endPaint();
     });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       src: '/painted.png',
       fileId: 'painted-file',
     });
-    expect(store.getState().doc.outputs[1].children[0].src).toBeUndefined();
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].src).toBeUndefined();
   });
 
   it('leaves frozen linked formats untouched by a page-1 paint stroke', async () => {
@@ -607,11 +607,11 @@ describe('usePaintTools active-page painting', () => {
       await result.current.endPaint();
     });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       src: '/painted.png',
       fileId: 'painted-file',
     });
-    expect(store.getState().doc.outputs[1].children[0].src).toBeUndefined();
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].src).toBeUndefined();
   });
 
 });

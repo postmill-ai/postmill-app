@@ -31,7 +31,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription', () => ({
   useSubscription: () => ({

@@ -51,7 +51,7 @@ const stubbedUser = {
   id: 'test-user',
   name: 'Test User',
   email: 'test@example.com',
-  picture: null,
+  picture: null as null,
   tier: { current: 'PRO' },
   hasLivePlan: true,
   setupCompleted: true,
@@ -64,7 +64,7 @@ let useRealSwr = false;
 
 const swrStub = (_key: string, _fetcher: any) => ({
   data: stubbedUser,
-  error: undefined,
+  error: undefined as undefined,
   mutate: vi.fn(),
 });
 
@@ -105,7 +105,7 @@ vi.mock('../layout/user.context', () => ({
     id: 'test-user',
     name: 'Test User',
     email: 'test@example.com',
-    picture: null,
+    picture: null as null,
     tier: { current: 'PRO' },
     setupCompleted: true,
   }),
@@ -118,7 +118,7 @@ vi.mock('../layout/title', () => ({
 
 vi.mock('../layout/top.menu', () => ({
   TopMenu: () => <div>Top Menu</div>,
-  useMenuItem: () => ({ all: [], firstMenu: [], secondMenu: [] }),
+  useMenuItem: () => ({ all: [] as never[], firstMenu: [] as never[], secondMenu: [] as never[] }),
 }));
 
 vi.mock('../layout/language.component', () => ({
@@ -160,7 +160,7 @@ vi.mock('../layout/streak.component', () => ({
 }));
 
 vi.mock('../layout/organization.selector', () => ({
-  OrganizationSelector: () => null,
+  OrganizationSelector: (): null => null,
 }));
 
 vi.mock('./logo', () => ({
@@ -176,12 +176,12 @@ vi.mock('../notifications/notification.component', () => ({
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  Toaster: () => null,
+  Toaster: (): null => null,
   useToaster: () => ({ show: vi.fn() }),
 }));
 
 vi.mock('../layout/top.tip', () => ({
-  ToolTip: () => null,
+  ToolTip: (): null => null,
 }));
 
 vi.mock('../layout/check.payment', () => ({
@@ -189,32 +189,32 @@ vi.mock('../layout/check.payment', () => ({
 }));
 
 vi.mock('../files/file.component', () => ({
-  MultiFileComponent: () => null,
-  FileComponent: () => null,
+  MultiFileComponent: (): null => null,
+  FileComponent: (): null => null,
 }));
 
 vi.mock('../launches/helpers/linkedin.component', () => ({
-  ShowLinkedinCompany: () => null,
+  ShowLinkedinCompany: (): null => null,
 }));
 
 vi.mock('../launches/helpers/media.settings.component', () => ({
-  MediaSettingsLayout: () => null,
+  MediaSettingsLayout: (): null => null,
 }));
 
 vi.mock('../post-url-selector/post.url.selector', () => ({
-  ShowPostSelector: () => null,
+  ShowPostSelector: (): null => null,
 }));
 
 vi.mock('../layout/new.subscription', () => ({
-  NewSubscription: () => null,
+  NewSubscription: (): null => null,
 }));
 
 vi.mock('../layout/support', () => ({
-  Support: () => null,
+  Support: (): null => null,
 }));
 
 vi.mock('../layout/continue.provider', () => ({
-  ContinueProvider: () => null,
+  ContinueProvider: (): null => null,
 }));
 
 vi.mock('../layout/copilot.provider', () => ({
@@ -226,15 +226,15 @@ vi.mock('@postmill-ai/react/helpers/mantine.wrapper', () => ({
 }));
 
 vi.mock('../layout/announcement.banner', () => ({
-  AnnouncementBanner: () => null,
+  AnnouncementBanner: (): null => null,
 }));
 
 vi.mock('../layout/gtm.component', () => ({
-  TrialTracker: () => null,
+  TrialTracker: (): null => null,
 }));
 
 vi.mock('../layout/pre-condition.component', () => ({
-  PreConditionComponent: () => null,
+  PreConditionComponent: (): null => null,
 }));
 
 vi.mock('../billing/first.billing.component', () => ({

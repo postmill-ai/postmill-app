@@ -38,7 +38,7 @@ vi.mock('@postmill-ai/frontend/components/ui/page-header', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
-  OnboardingEmptyState: () => null,
+  OnboardingEmptyState: (): null => null,
 }));
 
 vi.mock('./filters/replies.filter.bar', () => ({
@@ -46,19 +46,19 @@ vi.mock('./filters/replies.filter.bar', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [] }),
+  useBrands: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/reconnect-button', () => ({
-  ReconnectButton: () => null,
+  ReconnectButton: (): null => null,
 }));
 
 import { CommentInbox } from './comment.inbox';
@@ -87,10 +87,10 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockFetch.mockImplementation(async (url: string) => {
     if (url.startsWith('/campaigns')) {
-      return { ok: true, status: 200, json: async () => [] };
+      return { ok: true, status: 200, json: async (): Promise<never[]> => [] };
     }
     if (url.startsWith('/posts/inbox')) {
-      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
     }
     return { ok: true, status: 200, json: async () => ({}) };
   });
@@ -110,7 +110,7 @@ describe('CommentInbox fetch error handling', () => {
             json: async () => ({ statusCode: status, message: 'Request failed' }),
           };
         }
-        return { ok: true, status: 200, json: async () => [] };
+        return { ok: true, status: 200, json: async (): Promise<never[]> => [] };
       });
 
       renderInbox();
@@ -134,7 +134,7 @@ describe('CommentInbox fetch error handling', () => {
           json: async () => ({ statusCode: 500, message: 'Request failed' }),
         };
       }
-      return { ok: true, status: 200, json: async () => [] };
+      return { ok: true, status: 200, json: async (): Promise<never[]> => [] };
     });
 
     renderInbox();
