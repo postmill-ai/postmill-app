@@ -213,9 +213,9 @@ describe('modal dismissal', () => {
     const dialog = renderModal({ withCloseButton: false });
     expect(document.activeElement).toBe(dialog);
 
-    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })).toBe(false);
     expect(document.activeElement).toBe(dialog);
-    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(fireEvent.keyDown(dialog, { key: 'Tab' })).toBe(false);
     expect(document.activeElement).toBe(dialog);
   });
 
