@@ -1121,6 +1121,8 @@
   "cli_step_install_skill": "Instale a skill do Postmill para seu agente de IA",
   "cli_step_set_env_var": "Defina sua chave de API como uma variável de ambiente",
   "select_post_before": "Selecionar publicação antes de {{date}}",
+  "no_posts_before": "Nenhuma publicação antes de {{date}}",
+  "could_not_load_earlier_posts": "Não foi possível carregar publicações anteriores",
   "add_signature_title": "Adicionar assinatura",
   "UGC": "UGC",
   "account_menu": "Menu da conta",

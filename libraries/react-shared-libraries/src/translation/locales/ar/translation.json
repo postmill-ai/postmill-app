@@ -1130,6 +1130,8 @@
   "cli_step_install_skill": "قم بتثبيت مهارة Postmill لوكيل الذكاء الاصطناعي الخاص بك",
   "cli_step_set_env_var": "اضبط مفتاح API الخاص بك كمتغير بيئة",
   "select_post_before": "اختر منشورًا قبل {{date}}",
+  "no_posts_before": "لا توجد منشورات قبل {{date}}",
+  "could_not_load_earlier_posts": "تعذر تحميل المنشورات السابقة",
   "add_signature_title": "إضافة توقيع",
   "UGC": "محتوى من إنشاء المستخدمين",
   "account_menu": "قائمة الحساب",
