@@ -2132,5 +2132,4 @@ describe('ManageModal provider-form dirty baseline', () => {
     const event = new Event('beforeunload', { cancelable: true });
     expect(window.dispatchEvent(event)).toBe(true);
   });
-
 });
