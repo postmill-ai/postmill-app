@@ -1,0 +1,57 @@
+---
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '.github/workflows/docs.yml'
+      - '.github/actions/check-lockfile-policy/**'
+      - 'tools/check-lockfile-policy.mjs'
+      - 'tools/lockfile-yaml.mjs'
+  merge_group:
+  push:
+    branches:
+      - main
+      - 'release/**'
+    paths:
+      - 'docs/**'
+      - '.github/workflows/docs.yml'
+      - '.github/actions/check-lockfile-policy/**'
+      - 'tools/check-lockfile-policy.mjs'
+      - 'tools/lockfile-yaml.mjs'
+
+jobs:
+  build:
+    name: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.19.0'
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
+
+      - name: Install documentation dependencies
+        working-directory: docs
+        run: pnpm install --frozen-lockfile
+
+      - name: Build documentation
+        working-directory: docs
+        run: pnpm build

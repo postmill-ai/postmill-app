@@ -317,10 +317,20 @@ test('manual and tag runs compare against the default branch', async () => {
   assert.match(action, /GITHUB_REF" = "refs\/heads\/\$DEFAULT_BRANCH"/);
 });
 
-test('action checks both the root and e2e lockfiles', async () => {
+test('action checks the root, e2e, and docs lockfiles', async () => {
   const action = await readFile(new URL('../.github/actions/check-lockfile-policy/action.yml', import.meta.url), 'utf8');
   assert.match(action, /node tools\/check-lockfile-policy\.mjs --base "\$BASE_REF"\n/);
   assert.match(action, /--lockfile e2e\/pnpm-lock\.yaml --workspace e2e\/pnpm-workspace\.yaml/);
+  assert.match(action, /--lockfile docs\/pnpm-lock\.yaml --workspace docs\/pnpm-workspace\.yaml/);
+});
+
+test('docs workflow checks policy before installing and builds the site', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/docs.yml', import.meta.url), 'utf8');
+  const policy = workflow.indexOf('uses: ./.github/actions/check-lockfile-policy');
+  const install = workflow.indexOf('run: pnpm install --frozen-lockfile');
+  const build = workflow.indexOf('run: pnpm build');
+  assert.match(workflow, /pull_request:\n    paths:\n      - 'docs\/\*\*'/);
+  assert.ok(policy >= 0 && install > policy && build > install);
 });
 
 test('CLI rejects a changed non-registry entry in a non-root lockfile', async () => {
