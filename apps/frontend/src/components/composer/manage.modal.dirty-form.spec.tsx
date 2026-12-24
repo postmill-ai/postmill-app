@@ -2,19 +2,33 @@ import 'reflect-metadata';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UseFormReturn } from 'react-hook-form';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
 dayjs.extend(utc);
 
+type TestPlug = {
+  identifier: string;
+  delay?: string;
+  integrations?: unknown[];
+  [key: string]: unknown;
+};
+
+type MockButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  loading?: boolean;
+  secondary?: boolean;
+  innerClassName?: string;
+};
+
 const h = vi.hoisted(() => ({
   shortlink: 'NO',
-  internalPlugs: null as any[] | null,
-  secondInternalPlugs: undefined as any[] | null | undefined,
+  internalPlugs: null as TestPlug[] | null,
+  secondInternalPlugs: undefined as TestPlug[] | null | undefined,
   internalPlugsError: null as Error | null,
   secondInternalPlugsError: null as Error | null,
-  swrOptions: null as any,
-  form: null as any,
+  swrOptions: null as unknown,
+  form: null as UseFormReturn | null,
   holdReady: false,
 }));
 
@@ -40,9 +54,12 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => {
-  const dataCache = new Map<string, { source: any[]; data: { internalPlugs: any[] } }>();
+  const dataCache = new Map<
+    string,
+    { source: TestPlug[]; data: { internalPlugs: TestPlug[] } }
+  >();
   return {
-    default: (_key: string, _fetcher: unknown, options: any) => {
+    default: (_key: string, _fetcher: unknown, options: unknown) => {
       if (!_key.startsWith('internal-')) {
         return { data: undefined, error: null, isLoading: true };
       }
@@ -159,36 +176,38 @@ vi.mock(
         { identifier: 'facebook-2', component: FacebookProvider },
         { identifier: 'nested', component: NestedProvider },
       ],
-      ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
-        const selectedIntegrations = useLaunchStore(
-          (state) => state.selectedIntegrations
-        );
-        RealReact.useImperativeHandle(ref, () => ({
-          getAllValues: async () =>
-            Promise.all(
-              selectedIntegrations.map((selected) =>
-                selected.ref?.current.getValues()
-              )
-            ),
-        }));
+      ShowAllProviders: RealReact.forwardRef(
+        (_props: Record<string, never>, ref: React.ForwardedRef<unknown>) => {
+          const selectedIntegrations = useLaunchStore(
+            (state) => state.selectedIntegrations
+          );
+          RealReact.useImperativeHandle(ref, () => ({
+            getAllValues: async () =>
+              Promise.all(
+                selectedIntegrations.map((selected) =>
+                  selected.ref?.current.getValues()
+                )
+              ),
+          }));
 
-        return RealReact.createElement(
-          RealReact.Fragment,
-          null,
-          selectedIntegrations.map((selected) =>
-            RealReact.createElement(
-              selected.integration.identifier === 'nested'
-                ? NestedProvider
-                : FacebookProvider,
-              {
-                id: selected.integration.id,
-                key: selected.integration.id,
-                ref: selected.ref,
-              }
+          return RealReact.createElement(
+            RealReact.Fragment,
+            null,
+            selectedIntegrations.map((selected) =>
+              RealReact.createElement(
+                selected.integration.identifier === 'nested'
+                  ? NestedProvider
+                  : FacebookProvider,
+                {
+                  id: selected.integration.id,
+                  key: selected.integration.id,
+                  ref: selected.ref,
+                }
+              )
             )
-          )
-        );
-      }),
+          );
+        }
+      ),
     };
   }
 );
@@ -235,7 +254,17 @@ vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', (
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    InternalChannels: ({ plugs, onReady, omittedSavedPlugs = [], onRemoveSavedPlug }: any) => {
+    InternalChannels: ({
+      plugs,
+      onReady,
+      omittedSavedPlugs = [],
+      onRemoveSavedPlug,
+    }: {
+      plugs: TestPlug[];
+      onReady?: () => void;
+      omittedSavedPlugs?: TestPlug[];
+      onRemoveSavedPlug?: (identifier: string) => void;
+    }) => {
       const form = useFormContext();
       const [loaded, setLoaded] = React.useState(false);
       React.useEffect(() => {
@@ -243,7 +272,7 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
         return () => clearTimeout(timer);
       }, []);
       React.useEffect(() => {
-        plugs.forEach((plug: any) => {
+        plugs.forEach((plug: TestPlug) => {
           form.setValue(
             `plug--${plug.identifier}--integrations`,
             plug.integrations ?? []
@@ -259,7 +288,7 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
       if (!loaded) return null;
       return (
         <>
-          {plugs.map((plug: any) => (
+          {plugs.map((plug: TestPlug) => (
             <div key={plug.identifier} data-plug-identifier={plug.identifier}>
               <select {...form.register(`plug--${plug.identifier}--delay`)}>
                 <option value="0">Immediately</option>
@@ -278,11 +307,11 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
               </button>
             </div>
           ))}
-          {omittedSavedPlugs.map((plug: any) => (
+          {omittedSavedPlugs.map((plug: TestPlug) => (
             <button
               key={plug.identifier}
               type="button"
-              onClick={() => onRemoveSavedPlug(plug.identifier)}
+              onClick={() => onRemoveSavedPlug?.(plug.identifier)}
             >
               Remove from post
             </button>
@@ -318,9 +347,13 @@ vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
 }));
 vi.mock('@postmill-ai/react/form/button', () => ({
-  Button: ({ children, loading, secondary, innerClassName, ...props }: any) => (
-    <button {...props}>{children}</button>
-  ),
+  Button: ({ children, ...props }: MockButtonProps) => {
+    const buttonProps = { ...props };
+    delete buttonProps.loading;
+    delete buttonProps.secondary;
+    delete buttonProps.innerClassName;
+    return <button {...buttonProps}>{children}</button>;
+  },
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: () => null,
@@ -335,6 +368,8 @@ vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
 import { ManageModal } from './manage.modal';
 import { useLaunchStore } from './store';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
+import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import type { DesignExportedFormatsResponse } from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
 
 const channel = {
   id: 'channel-1',
@@ -344,21 +379,21 @@ const channel = {
   picture: null,
   additionalSettings: '[]',
   editor: 'normal',
-} as any;
+} as Integrations;
 
 const secondChannel = {
   ...channel,
   id: 'channel-2',
   identifier: 'facebook-2',
   name: 'Second Facebook page',
-} as any;
+} as Integrations;
 
 const nestedChannel = {
   ...channel,
   id: 'nested-channel',
   identifier: 'nested',
   name: 'Nested provider',
-} as any;
+} as Integrations;
 
 const existingData = {
   group: 'group-1',
@@ -372,10 +407,11 @@ const composer = (date?: dayjs.Dayjs) => (
     <ManageModal
       {...({
         mutate: vi.fn(),
+        reopenModal: vi.fn(),
         dummy: false,
         integrations: [channel, secondChannel, nestedChannel],
         date,
-      } as any)}
+      } as React.ComponentProps<typeof ManageModal>)}
     />
   </ExistingDataContextProvider>
 );
@@ -989,7 +1025,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     act(() => {
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
         design: { id: 'design-1' },
-      } as any);
+      } as DesignExportedFormatsResponse);
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1025,7 +1061,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     act(() => {
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
         design: { id: 'design-1' },
-      } as any);
+      } as DesignExportedFormatsResponse);
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1163,7 +1199,7 @@ describe('ManageModal provider-form dirty baseline', () => {
         sourceFileId: 'file-1',
         sourceOutputId: null,
         formats: [],
-      } as any);
+      } as DesignExportedFormatsResponse);
       useLaunchStore.getState().setDesignFormatReadiness('post-1', true);
     });
     const view = render(composer());
@@ -1210,7 +1246,7 @@ describe('ManageModal provider-form dirty baseline', () => {
         sourceFileId: 'file-1',
         sourceOutputId: null,
         formats: [],
-      } as any);
+      } as DesignExportedFormatsResponse);
       useLaunchStore
         .getState()
         .setDesignManualSelection('post-1:file-1', channel.id, 'output-1');
@@ -1301,7 +1337,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     act(() => {
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
         design: { id: 'design-1' },
-      } as any);
+      } as DesignExportedFormatsResponse);
       useLaunchStore
         .getState()
         .setDesignManualSelection('post-1:file-1', channel.id, 'output-1');
