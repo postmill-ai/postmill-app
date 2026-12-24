@@ -373,9 +373,9 @@ explicit authorization and no automatic retries.
 
 ## Lint
 
-- **One flat config at the repo root only**: `eslint.config.mjs` — **ESLint 9** (`^9.39.4`)
-  with **eslint-config-next 16** (`16.3.1`) native flat configs spread directly (no
-  FlatCompat). There are **no per-package `lint` scripts**; run from the root:
+- **One flat config at the repo root only**: `eslint.config.mjs` — **ESLint 9**
+  with **eslint-config-next 16** native flat configs spread directly (no
+  FlatCompat); exact versions are in the root `package.json`. There are **no per-package `lint` scripts**; run from the root:
   `pnpm exec eslint . --report-unused-disable-directives` (what CI runs).
 - Notable rule state: `react/display-name: error`; `@typescript-eslint/no-explicit-any`,
   `no-unused-vars`, `ban-ts-comment` are `off` (tracked mass-refactor debt — do not
