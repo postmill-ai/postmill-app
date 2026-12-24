@@ -16,11 +16,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({
-    status: undefined,
+    status: undefined as undefined,
     isLoading: false,
     operationAvailable: () => true,
     toolAvailable: () => true,
-    tool: () => undefined,
+    tool: (): undefined => undefined,
   }),
 }));
 
@@ -35,7 +35,7 @@ const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     pickerMocks.options.push(options);
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({

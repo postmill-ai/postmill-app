@@ -195,8 +195,8 @@ describe('addImageElementFromMedia', () => {
     await flush();
 
     const output = store.getState().doc.outputs[0];
-    expect(output.children).toHaveLength(0);
-    expect(output.pages![0].children[0]).toMatchObject({
+    expect((output as DesignerOutput).children).toHaveLength(0);
+    expect((output as DesignerOutput).pages![0].children[0]).toMatchObject({
       src: '/uploads/page-2.jpg', width: 864, height: 432,
       naturalWidth: 2000, naturalHeight: 1000,
     });

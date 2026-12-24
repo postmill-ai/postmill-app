@@ -15,11 +15,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({
-    status: undefined,
+    status: undefined as undefined,
     isLoading: false,
     operationAvailable: () => true,
     toolAvailable: () => true,
-    tool: () => undefined,
+    tool: (): undefined => undefined,
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
@@ -28,7 +28,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useHasOpenModals: () => false,
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),

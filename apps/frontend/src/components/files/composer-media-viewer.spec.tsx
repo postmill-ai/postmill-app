@@ -24,10 +24,10 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/media.settings.component', () => ({
-  MediaComponentInner: () => null,
+  MediaComponentInner: (): null => null,
 }));
 
 import { ComposerMediaViewer } from './composer-media-viewer';

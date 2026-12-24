@@ -130,7 +130,7 @@ function pushedLabels(): { file: string; labels: string[] }[] {
 
 describe('history label keys', () => {
   it('keeps the store baselines and generic fallback as keys', () => {
-    for (const key of ['open', 'new', 'edit']) {
+    for (const key of ['open', 'new', 'edit'] as const) {
       expect(HISTORY_LABEL_DEFAULTS[key], key).toBeTruthy();
     }
   });
@@ -151,7 +151,7 @@ describe('history label keys', () => {
   it('has a translated catalog entry for every key in every locale', () => {
     // Brand/product names stay identical across locales by design, and a few
     // loanwords genuinely match English in some languages (id "Edit").
-    const sameAsEnglishOk: Record<string, string | true> = {
+    const sameAsEnglishOk: Record<string, string[] | true> = {
       magic_grab: true,
       pathfinder: ['de', 'es', 'fr', 'id', 'it', 'nl', 'pl', 'pt', 'ru', 'tr', 'vi'],
       edit: ['id'],

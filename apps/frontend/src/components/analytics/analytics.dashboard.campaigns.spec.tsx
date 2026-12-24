@@ -17,7 +17,7 @@ const paymentRequiredEnvelope = {
 vi.mock('swr', () => ({
   default: (key: string) =>
     key === '/campaigns'
-      ? { data: paymentRequiredEnvelope, isLoading: false, error: undefined, mutate: vi.fn() }
+      ? { data: paymentRequiredEnvelope, isLoading: false, error: undefined as undefined, mutate: vi.fn() }
       : { data: undefined, isLoading: false, error: undefined, mutate: vi.fn() },
 }));
 
@@ -46,37 +46,37 @@ vi.mock('./hooks/useOverview', () => ({
           total: 100,
           previousTotal: 80,
           percentageChange: 25,
-          sparkline: [],
+          sparkline: [] as never[],
         },
       ],
       series: {},
-      byChannel: [],
-      breakdown: { byPlatform: [] },
+      byChannel: [] as never[],
+      breakdown: { byPlatform: [] as never[] },
     },
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
   }),
 }));
 
 vi.mock('./hooks/usePosts', () => ({
-  usePosts: () => ({ data: undefined, isLoading: false, error: undefined }),
+  usePosts: () => ({ data: undefined as undefined, isLoading: false, error: undefined as undefined }),
 }));
 
 vi.mock(
   '@postmill-ai/frontend/components/launches/helpers/use.integration.list',
-  () => ({ useIntegrationList: () => ({ data: [] }) })
+  () => ({ useIntegrationList: () => ({ data: [] as never[] }) })
 );
 
 vi.mock('./views/overview.tab', () => ({
   OverviewTab: () => <div data-testid="overview-tab" />,
 }));
-vi.mock('./views/channels.tab', () => ({ ChannelsTab: () => null }));
-vi.mock('./views/posts.tab', () => ({ PostsTab: () => null }));
-vi.mock('./views/insights.tab', () => ({ InsightsTab: () => null }));
-vi.mock('./views/watchlist.tab', () => ({ WatchlistTab: () => null }));
-vi.mock('./views/shortlinks.tab', () => ({ ShortlinksTab: () => null }));
-vi.mock('./views/usage.tab', () => ({ UsageTab: () => null }));
-vi.mock('./post-analytics.drawer', () => ({ PostAnalyticsDrawer: () => null }));
+vi.mock('./views/channels.tab', () => ({ ChannelsTab: (): null => null }));
+vi.mock('./views/posts.tab', () => ({ PostsTab: (): null => null }));
+vi.mock('./views/insights.tab', () => ({ InsightsTab: (): null => null }));
+vi.mock('./views/watchlist.tab', () => ({ WatchlistTab: (): null => null }));
+vi.mock('./views/shortlinks.tab', () => ({ ShortlinksTab: (): null => null }));
+vi.mock('./views/usage.tab', () => ({ UsageTab: (): null => null }));
+vi.mock('./post-analytics.drawer', () => ({ PostAnalyticsDrawer: (): null => null }));
 
 // The filter drawer embeds the Mantine range picker; stub it (no provider here).
 vi.mock('@mantine/dates', () => ({ DatePicker: () => <div /> }));

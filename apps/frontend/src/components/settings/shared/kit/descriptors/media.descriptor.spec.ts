@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ProviderRow, SurfaceFetch } from '../provider-surface.types';
 import { mediaDescriptor } from './media.descriptor';
 
+type MediaProviderRow = Parameters<NonNullable<typeof mediaDescriptor.getProviderHref>>[0];
+
 const hrefFor = (identifier: string) =>
-  mediaDescriptor.getProviderHref?.({ identifier } as ProviderRow);
+  mediaDescriptor.getProviderHref?.({ identifier } as MediaProviderRow);
 
 const response = (body: unknown, ok = true) =>
   ({ ok, json: () => Promise.resolve(body) }) as Response;

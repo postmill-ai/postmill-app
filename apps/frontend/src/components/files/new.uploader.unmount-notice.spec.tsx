@@ -37,7 +37,7 @@ vi.mock('@uppy/core', () => {
     setState() {}
     log() {}
     info() {}
-    iteratePlugins() {
+    iteratePlugins(): never[] {
       return [];
     }
 
@@ -59,7 +59,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [] as never[] };
     }
 
     addFile(file: any) {
@@ -97,7 +97,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -139,12 +139,12 @@ vi.mock(
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      acquireLock: () => undefined,
-      releaseLock: () => undefined,
+      acquireLock: (): undefined => undefined,
+      releaseLock: (): undefined => undefined,
     }),
 }));
 
-import { useUppyUploader } from './new.uploader';
+import { useUppyUploader, type UploadedFile } from './new.uploader';
 
 const limits = {
   maxBytes: 1024 ** 3,
@@ -164,7 +164,7 @@ const rendered = (
   cancelOnUnmount?: boolean,
   onUploadFinished?: (...args: any[]) => any,
   options: {
-    onLateSavedMedia?: ReturnType<typeof vi.fn>;
+    onLateSavedMedia?: (files: UploadedFile[]) => void;
     preserveFilesOnError?: boolean;
     removeFailedFilesOnComplete?: boolean;
   } = {}
@@ -244,7 +244,7 @@ const localComplete = (id: string, name: string, folderId: string | null) => ({
       },
     },
   ],
-  failed: [],
+  failed: [] as never[],
 });
 
 const mixedComplete = (
@@ -274,7 +274,7 @@ const transloaditComplete = (id: string, name: string) => ({
       response: { body: { Location: `https://cdn.test/${name}` } },
     },
   ],
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {

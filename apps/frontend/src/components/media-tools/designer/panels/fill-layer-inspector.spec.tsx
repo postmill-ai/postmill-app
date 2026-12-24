@@ -12,7 +12,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
         ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars[name]))
         : fallback,
 }));
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 
 afterEach(cleanup);
 

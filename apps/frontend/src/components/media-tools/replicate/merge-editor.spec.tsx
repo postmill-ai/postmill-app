@@ -26,10 +26,10 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (config: any) => {
     picker.config = config;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
-vi.mock('./players/video-player', () => ({ VideoPlayer: () => null }));
+vi.mock('./players/video-player', () => ({ VideoPlayer: (): null => null }));
 
 const renderEditor = () => render(<MergeEditor />);
 

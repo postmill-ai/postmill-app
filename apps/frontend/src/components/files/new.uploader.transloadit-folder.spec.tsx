@@ -76,7 +76,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -126,7 +126,7 @@ const savedMedia = (id: string, name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
 });
 
@@ -143,7 +143,7 @@ const transloaditComplete = (results: TransloaditResult[]) => ({
     meta: { addedOrder: String(order ?? index) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -464,7 +464,10 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     await act(async () => {});
     const uppy = h.instances[0];
 
-    const fileA = {
+    const fileA: ReturnType<typeof addedFile> & {
+      error?: unknown;
+      transloadit?: { assembly: string };
+    } & { meta: { addedOrder: string; folderId: string } } = {
       ...addedFile('file-0', 'a.png'),
       meta: { addedOrder: '0', folderId: 'folder-1' },
     };

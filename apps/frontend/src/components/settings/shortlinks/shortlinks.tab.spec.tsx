@@ -52,9 +52,9 @@ vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shared/use-provider-catalog', () => ({
-  useProviderCatalog: () => ({ data: [] }),
-  selectableVersions: () => [],
-  latestActiveVersion: () => undefined,
+  useProviderCatalog: () => ({ data: [] as never[] }),
+  selectableVersions: (): never[] => [],
+  latestActiveVersion: (): undefined => undefined,
 }));
 
 // The migrated tab loads its config through `descriptor.load(fetch)` (one GET to
@@ -268,7 +268,7 @@ describe('ShortlinksTab', () => {
 
       fireEvent.click(document.querySelector(`[data-identifier="${identifier}"]`)!);
       const call = mockOpenModal.mock.calls.find(
-        ([params]: [OpenModalParams]) => params.title.props.identifier === identifier,
+        ([params]) => params.title.props.identifier === identifier,
       );
       expect(call).toBeDefined();
       const children = call![0].children;
@@ -339,7 +339,7 @@ describe('ShortlinksTab', () => {
       fireEvent.click(document.querySelector('[data-identifier="bitly"]')!);
 
       const call = mockOpenModal.mock.calls.find(
-        ([params]: [OpenModalParams]) => params.title.props.identifier === 'bitly',
+        ([params]) => params.title.props.identifier === 'bitly',
       );
       expect(call).toBeDefined();
       const children = call![0].children;

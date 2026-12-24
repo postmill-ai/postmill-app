@@ -18,7 +18,7 @@ vi.mock('@postmill-ai/frontend/components/dashboard/hooks/useDashboardSummary', 
   useDashboardSummary: () => ({ data: { mediaProviderActive, totalPosts: 0 }, isLoading: false }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [], isLoading: false }),
+  useIntegrationList: () => ({ data: [] as never[], isLoading: false }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
@@ -73,7 +73,7 @@ const job = (id: string, status = 'completed') => ({
   artifactUrl: '/uploads/a.mp4',
   fileId: 'file-1',
   queueArtifact: false,
-  error: null,
+  error: null as null,
   createdAt: '2026-07-01T00:00:00.000Z',
 });
 

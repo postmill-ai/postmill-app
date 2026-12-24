@@ -6,7 +6,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import 'dayjs/locale/de';
 import i18next from 'i18next';
 
-import { useInboxPreview } from '../hooks/useInboxPreview';
+import { useInboxPreview, type InboxComment } from '../hooks/useInboxPreview';
 import { InboxWidget } from './inbox.widget';
 
 dayjs.extend(relativeTime);
@@ -50,7 +50,7 @@ vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
 
 const mockUseInboxPreview = vi.mocked(useInboxPreview);
 
-const makeComment = (overrides: Partial<Parameters<typeof useInboxPreview>[0]> = {}) => ({
+const makeComment = (overrides: Partial<InboxComment> = {}): InboxComment => ({
   id: `comment-${overrides.id ?? Math.random().toString(36).slice(2)}`,
   authorName: 'Author',
   authorPicture: null,

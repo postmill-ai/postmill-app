@@ -31,7 +31,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -43,7 +43,7 @@ const avatars = [
     avatarId: 'look-1',
     name: 'Ann',
     gender: 'female',
-    previewImageUrl: null,
+    previewImageUrl: null as null,
   },
 ];
 
@@ -53,7 +53,7 @@ const voices = [
     name: 'Ava',
     language: 'English',
     gender: 'Female',
-    previewAudio: null,
+    previewAudio: null as null,
     supportPause: false,
     emotionSupport: false,
   },

@@ -12,7 +12,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
 }));
 vi.mock('@postmill-ai/frontend/components/agent/agent-context-bridge', () => ({
-  pushAgentUiContext: () => () => undefined,
+  pushAgentUiContext: () => (): undefined => undefined,
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -22,14 +22,14 @@ vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () =>
     data: {
       campaign: { id: 'c1', name: 'Campaign', startDate: '2024-01-01', endDate: '2024-02-01' },
       posts: [{ id: 'p1' }],
-      upcoming: [],
+      upcoming: [] as never[],
       stateCounts: {},
       itemPanels: {},
-      channels: [],
-      recentChangelog: [],
+      channels: [] as never[],
+      recentChangelog: [] as never[],
     },
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     mutate: vi.fn(),
   }),
 }));

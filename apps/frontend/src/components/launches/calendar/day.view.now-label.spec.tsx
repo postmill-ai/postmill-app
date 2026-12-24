@@ -8,8 +8,8 @@ const calendar = {
   startDate: '2026-12-15',
   timezone: 'America/Los_Angeles',
   userTimezone: 'Asia/Manila',
-  integrations: [],
-  posts: [],
+  integrations: [] as never[],
+  posts: [] as never[],
 };
 
 vi.mock('./context', () => ({
@@ -26,7 +26,7 @@ vi.mock('./now-line', async () => {
     '@postmill-ai/frontend/components/layout/set.timezone'
   );
   return {
-    NowLine: () => null,
+    NowLine: (): null => null,
     useCurrentMinute: () =>
       newDayjs('2026-12-15T10:00:00.000Z', 'America/Los_Angeles'),
   };

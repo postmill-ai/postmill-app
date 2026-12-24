@@ -23,12 +23,12 @@ vi.mock('./hooks', () => ({
   useStudioGenerate: () => mockGenerate,
 }));
 
-vi.mock('./studio-form', () => ({ StudioForm: () => null }));
-vi.mock('./studio-landing', () => ({ StudioLanding: () => null }));
-vi.mock('./render-queue', () => ({ RenderQueue: () => null }));
-vi.mock('@postmill-ai/frontend/components/new-layout/logo', () => ({ Logo: () => null }));
-vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({ OverflowTabs: () => null }));
-vi.mock('@postmill-ai/frontend/components/media-tools/fullscreen-button', () => ({ FullscreenButton: () => null }));
+vi.mock('./studio-form', () => ({ StudioForm: (): null => null }));
+vi.mock('./studio-landing', () => ({ StudioLanding: (): null => null }));
+vi.mock('./render-queue', () => ({ RenderQueue: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/new-layout/logo', () => ({ Logo: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({ OverflowTabs: (): null => null }));
+vi.mock('@postmill-ai/frontend/components/media-tools/fullscreen-button', () => ({ FullscreenButton: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-fullscreen', () => ({
   useFullscreenSurface: (className: string) => className,
 }));

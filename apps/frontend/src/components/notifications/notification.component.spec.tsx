@@ -46,7 +46,7 @@ vi.mock('swr', () => ({
 }));
 
 vi.mock('@uidotdev/usehooks', () => ({
-  useClickAway: () => ({ current: null }),
+  useClickAway: () => ({ current: null as null }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -79,7 +79,7 @@ describe('NotificationRow action visibility (KAN-1135)', () => {
     title: 'Published',
     content: 'Your post went out',
     createdAt: new Date().toISOString(),
-    readAt: null,
+    readAt: null as null,
   };
 
   it('reveals Read and Delete for keyboard focus and hover-less (touch) devices', () => {
@@ -285,10 +285,10 @@ describe('NotificationRow content escaping (KAN-1539)', () => {
       title: 'Published',
       content:
         'Your post on <img src="https://attacker.example/p"> was published. <a href="https://evil.example">Reconnect</a> <strong>Acme<br>',
-      link: null,
-      metadata: null,
+      link: null as null,
+      metadata: null as null,
       createdAt: new Date().toISOString(),
-      readAt: null,
+      readAt: null as null,
     };
 
     const { container } = render(
@@ -318,10 +318,10 @@ describe('NotificationRow content escaping (KAN-1539)', () => {
       type: 'analytics_anomaly',
       title: 'Analytics alert',
       content: 'likely driven by "Fish &amp; chips&nbsp;day &lt;3"',
-      link: null,
-      metadata: null,
+      link: null as null,
+      metadata: null as null,
       createdAt: new Date().toISOString(),
-      readAt: null,
+      readAt: null as null,
     };
 
     const { container } = render(

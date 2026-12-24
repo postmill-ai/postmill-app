@@ -12,12 +12,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@mantine/hooks', () => ({
-  useClickOutside: () => ({ current: null }),
+  useClickOutside: () => ({ current: null as null }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  RepeatIcon: () => null,
-  DropdownArrowIcon: () => null,
+  RepeatIcon: (): null => null,
+  DropdownArrowIcon: (): null => null,
 }));
 
 import { RepeatComponent } from './repeat.component';

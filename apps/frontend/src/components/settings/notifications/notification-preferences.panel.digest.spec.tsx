@@ -31,7 +31,7 @@ const categories = Object.fromEntries(
     'agent',
     'analytics',
   ].map((key) => [key, { email: true, push: false, inApp: true }])
-);
+) as NotificationPreferences['categories'];
 
 const preferences: NotificationPreferences = {
   masters: { email: true, push: true, inApp: true },

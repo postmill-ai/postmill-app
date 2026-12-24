@@ -45,9 +45,9 @@ vi.mock('../hooks/useDayDrill', () => ({
 // it empty so the strip stays hidden and no real fetch runs in these tests.
 vi.mock('../hooks/useAnomalies', () => ({
   useAnomalies: () => ({
-    data: [],
+    data: [] as never[],
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     dismiss: vi.fn(),
     mutate: vi.fn(),
   }),

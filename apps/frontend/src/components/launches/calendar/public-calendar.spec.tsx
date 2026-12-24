@@ -47,11 +47,11 @@ const post = (overrides: Record<string, unknown> = {}) => ({
   approvalStatus: 'pending',
   paused: false,
   reviewable: true,
-  clientApprovedBy: null,
-  clientApprovedAt: null,
-  clientChangesRequestedBy: null,
-  clientChangesRequestedAt: null,
-  clientChangeNote: null,
+  clientApprovedBy: null as null,
+  clientApprovedAt: null as null,
+  clientChangesRequestedBy: null as null,
+  clientChangesRequestedAt: null as null,
+  clientChangeNote: null as null,
   ...overrides,
 });
 const data = (posts = [post()]) => ({
@@ -77,8 +77,8 @@ describe('PublicCalendar', () => {
       configurable: true,
       value: {
         getItem: (key: string) => stored.get(key) ?? null,
-        setItem: (key: string, value: string) => void stored.set(key, value),
-        removeItem: (key: string) => void stored.delete(key),
+        setItem: (key: string, value: string): void => void stored.set(key, value),
+        removeItem: (key: string): void => void stored.delete(key),
       },
     });
   });

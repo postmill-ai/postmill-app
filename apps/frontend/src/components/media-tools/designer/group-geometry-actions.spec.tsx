@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { useDesignerActions, type DesignerActionCtx } from './actions';
@@ -23,7 +24,7 @@ const shape = (id: string, x: number, width = 100): DesignerElement => ({
 } as DesignerElement);
 
 const children = (store: ReturnType<typeof createDesignerStore>) =>
-  store.getState().doc.outputs[0].children;
+  (store.getState().doc.outputs[0] as DesignerOutput).children;
 
 describe('Layer Arrange group geometry', () => {
   it('aligns a selected group by moving its visible members', () => {

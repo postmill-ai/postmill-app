@@ -34,7 +34,7 @@ vi.mock('@postmill-ai/react/form/button', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/slider', () => ({
-  Slider: () => null,
+  Slider: (): null => null,
 }));
 
 import { SettingsModal } from './settings.modal';

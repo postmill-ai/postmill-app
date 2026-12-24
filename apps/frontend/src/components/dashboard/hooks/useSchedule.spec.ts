@@ -113,7 +113,7 @@ describe('useSchedule', () => {
     mockedUseFetch.mockReturnValue(fetchMock);
 
     let capturedFetcher: ((url: string) => Promise<ScheduleResponse>) | undefined;
-    mockedUseSWR.mockImplementation(((_key, fetcher, _options) => {
+    mockedUseSWR.mockImplementation(((_key: unknown, fetcher: (url: string) => Promise<ScheduleResponse>, _options: unknown) => {
       capturedFetcher = fetcher as any;
       return { data: undefined, error: undefined, isLoading: true, mutate: vi.fn() } as any;
     }) as any);

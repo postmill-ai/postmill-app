@@ -23,7 +23,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: undefined, mutate: vi.fn() }),
+  default: () => ({ data: undefined as undefined, mutate: vi.fn() }),
 }));
 
 import { useProviderSurface } from './use-provider-surface';

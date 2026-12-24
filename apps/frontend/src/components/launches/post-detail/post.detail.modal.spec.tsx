@@ -117,8 +117,8 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.post.recovery', (
   usePostRecovery: () => ({
     retryPost: mockRetryPost,
     reconnectChannel: mockReconnectChannel,
-    retryingPostId: null,
-    reconnectingChannelId: null,
+    retryingPostId: null as null,
+    reconnectingChannelId: null as null,
   }),
 }));
 
@@ -144,7 +144,7 @@ vi.mock(
 
 vi.mock(
   '@postmill-ai/frontend/components/composer/providers/high.order.provider',
-  () => ({ getProviderSettingsMeta: () => undefined }),
+  () => ({ getProviderSettingsMeta: (): undefined => undefined }),
 );
 
 // The preview mock renders what the IntegrationContext feeds it, so tests can
@@ -215,7 +215,7 @@ function basePostData(overrides?: Record<string, any>) {
         id: 'post-1',
         state: 'PUBLISHED',
         content: 'Hello world',
-        image: [],
+        image: [] as never[],
         releaseURL: 'https://twitter.com/status/123',
         releaseId: 'rel-1',
         publishDate: '2024-01-15T12:00:00.000Z',
@@ -236,7 +236,8 @@ function draftPostData(overrides?: Record<string, any>) {
     name: 'Sunny Bakery',
     providerIdentifier: 'bluesky',
   };
-  return basePostData({
+  return {
+    ...basePostData(),
     integration,
     posts: [
       {
@@ -244,13 +245,14 @@ function draftPostData(overrides?: Record<string, any>) {
         id: 'post-1',
         group: 'group-1',
         state: 'DRAFT',
-        releaseURL: undefined,
-        releaseId: undefined,
+        approvalStatus: 'pending' as 'pending' | 'approved' | 'rejected',
+        releaseURL: undefined as undefined,
+        releaseId: undefined as undefined,
         integration,
       },
     ],
     ...overrides,
-  });
+  };
 }
 
 function baseAnalyticsData() {
@@ -971,7 +973,7 @@ describe('PostDetailModal', () => {
           id: 'post-1',
           state: 'PUBLISHED',
           content: 'Channel A content',
-          image: [],
+          image: [] as never[],
           releaseId: 'rel-1',
           integration: {
             id: 'int-1',

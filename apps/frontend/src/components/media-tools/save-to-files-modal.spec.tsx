@@ -10,7 +10,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
-vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
+vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: (): null => null }));
 
 const mockCloseAll = vi.fn();
 const mockOpenModal = vi.fn();
@@ -32,8 +32,8 @@ const folders = [
   {
     id: 'archive',
     name: 'Archive',
-    parentId: null,
-    children: [],
+    parentId: null as null,
+    children: [] as never[],
     storageProvider: { type: 's3', name: 'S3' },
     _count: { files: 3 },
   },

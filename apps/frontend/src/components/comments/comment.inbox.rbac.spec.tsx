@@ -35,11 +35,11 @@ const inboxData = {
 const emptyData: any[] = [];
 vi.mock('swr', () => ({
   default: (key: string | null) => key?.startsWith('/posts/inbox')
-    ? { data: inboxData, isLoading: false, error: undefined, mutate: vi.fn() }
-    : { data: emptyData, isLoading: false, error: undefined, mutate: vi.fn() },
+    ? { data: inboxData, isLoading: false, error: undefined as undefined, mutate: vi.fn() }
+    : { data: emptyData, isLoading: false, error: undefined as undefined, mutate: vi.fn() },
 }));
 vi.mock('./comment.card', () => ({
-  CommentCard: (props: Record<string, any>) => {
+  CommentCard: (props: Record<string, any>): null => {
     cardProps = {
       enableReply: props.enableReply,
       enableLike: props.enableLike,
@@ -51,12 +51,12 @@ vi.mock('./comment.card', () => ({
     return null;
   },
 }));
-vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: () => null }));
+vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 import { CommentInbox } from './comment.inbox';

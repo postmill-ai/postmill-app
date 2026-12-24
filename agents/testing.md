@@ -13,6 +13,7 @@ deleted; do not resurrect it or add jest-style configuration.
 | `pnpm run test:coverage` | Same roots minus sdk/extension, each with `--coverage` (enforces the per-config thresholds). |
 | `pnpm run test:int` | `vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts` — DB integration specs against real Postgres. |
 | `pnpm run typecheck:providers` | `tsc --noEmit` for every `libraries/providers/<pkg>` that has a `tsconfig.json` (specs included); CI's `lint` job runs this and fails on any error. |
+| `pnpm run typecheck:frontend-specs` | `tsc --noEmit` with `apps/frontend/tsconfig.spec.json`; CI's `lint` job gates every frontend spec/test file with no exclusions. New specs are included by default. |
 
 Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend`).
 
@@ -26,6 +27,7 @@ Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend
 | `libraries/nestjs-libraries` (integration) | `vitest-integration.config.ts` | Include `src/**/*.int-spec.ts` (does not match the unit globs, so unit runs skip these). `globalSetup: ['./vitest-integration.global.ts']`, **`maxWorkers: 1`**, **no setupFiles** — integration specs hit a real DB and must not load the unit mocks. |
 | `apps/backend` | `vitest.config.ts` | **`maxWorkers: 1`**, `isolate: true` — each spec gets a fresh module registry so conflicting `vi.mock(...)` stubs (redis, Stripe) can't leak across files (order-independence). Coverage is **per-file thresholds** on individual controllers (e.g. `public.analytics.v1.controller.ts` 90/90/75/90; `auth.controller.ts` 35/15/20/35) because vitest 4 applies aggregate global thresholds to every included file. |
 | `apps/frontend` | `vitest.config.ts` | jsdom + `@vitejs/plugin-react`; include is an explicit allowlist of component dirs (`analytics`, `launches`, `dashboard`, `settings/**`, `campaigns`, `composer`, `media-tools`, `app/**`, …) — a spec outside the allowlist silently never runs. Coverage scoped to `src/components/analytics/**` only: **69/62/58/69**. |
+| `apps/frontend` (spec type gate) | `tsconfig.spec.json` | Includes every `src/**/*.spec.ts(x)` and `src/**/*.test.ts(x)` plus `src/**/*.d.ts`, Vitest globals, and `dom.iterable`. Every frontend spec/test file is gated with no exclusions. |
 | `apps/commands`, `apps/sdk`, `apps/extension` | `vitest.config.ts` each | Same co-located spec pattern. |
 
 **Single-thread rule**: backend and nestjs-libraries run `maxWorkers: 1`. For the
@@ -373,10 +375,9 @@ explicit authorization and no automatic retries.
 
 ## Lint
 
-- **One flat config at the repo root only**: `eslint.config.mjs` — **ESLint 9** (`^9.39.4`)
-  with **eslint-config-next 16** (`16.2.7`) native flat configs spread directly (no
-  FlatCompat). **Correction vs `AGENTS.md`, which says "eslint 8" — the installed version is 9.**
-  There are **no per-package `lint` scripts**; run from the root:
+- **One flat config at the repo root only**: `eslint.config.mjs` — **ESLint 9**
+  with **eslint-config-next 16** native flat configs spread directly (no
+  FlatCompat); exact versions are in the root `package.json`. There are **no per-package `lint` scripts**; run from the root:
   `pnpm exec eslint . --report-unused-disable-directives` (what CI runs).
 - Notable rule state: `react/display-name: error`; `@typescript-eslint/no-explicit-any`,
   `no-unused-vars`, `ban-ts-comment` are `off` (tracked mass-refactor debt — do not
@@ -389,18 +390,26 @@ explicit authorization and no automatic retries.
 - **i18next/no-literal-string**: opt-in — `off` by default, `warn` when `I18N_LINT=1`
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
-- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. It checks the root and `e2e` lockfiles, each against its own `pnpm-workspace.yaml`; exclusions for an e2e-only bump belong in `e2e/pnpm-workspace.yaml`. Any new pnpm project installed in CI with scripts — including `docs/`, if that is added — needs its own checker line in the action. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. `tools/check-lockfile-policy.mjs`, `tools/lockfile-yaml.mjs`, and `tools/check-vendored-lockfile-sync.mjs` must remain byte-identical with postmill-templates: port every change to both repositories in the same change set and run `node --test tools/check-lockfile-policy.test.mjs` in each. CI runs `node tools/check-vendored-lockfile-sync.mjs postmill-ai/postmill-templates`. Pull requests compare against a same-named branch in the other repository when present, otherwise `main`; pushes and merge-queue runs compare against the other `main`. Open both PRs on the same branch name, merge postmill-templates first, merge postmill-app through its queue, then rerun the postmill-templates `main` workflow, which compares against the old app `main` until the app lands. Because postmill-templates is private, configure `VENDORED_LOCKFILE_SYNC_TOKEN` with contents read access to both repositories as both an Actions and Dependabot secret. On app pull requests without the token, CI skips with a warning only when none of the three synchronized files changed; tokenless changes to those files and all push and merge-queue runs fail closed. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
+- **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. It checks the root, `e2e`, and `docs` lockfiles, each against its own `pnpm-workspace.yaml`; exclusions for an e2e-only or docs-only bump belong in that project's `pnpm-workspace.yaml`. Any new pnpm project installed in CI with scripts needs its own checker line in the action. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. `tools/check-lockfile-policy.mjs`, `tools/lockfile-yaml.mjs`, and `tools/check-vendored-lockfile-sync.mjs` must remain byte-identical with postmill-templates: port every change to both repositories in the same change set and run `node --test tools/check-lockfile-policy.test.mjs` in each. CI runs `node tools/check-vendored-lockfile-sync.mjs postmill-ai/postmill-templates`. Pull requests compare against a same-named branch in the other repository when present, otherwise `main`; pushes and merge-queue runs compare against the other `main`. Open both PRs on the same branch name, merge postmill-templates first, merge postmill-app, then rerun the postmill-templates `main` workflow, which compares against the old app `main` until the app lands. Because postmill-templates is private, configure `VENDORED_LOCKFILE_SYNC_TOKEN` with contents read access to both repositories as both an Actions and Dependabot secret. On app pull requests without the token, CI skips with a warning only when none of the three synchronized files changed; tokenless changes to those files and all push and merge-queue runs fail closed. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
-  runs plain eslint and `pnpm run typecheck:providers`; the `unit` matrix runs each Vitest
-  root once on its own runner, the six covered roots with `--coverage` only and sdk +
-  extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
+  runs plain eslint, `pnpm run typecheck:providers`, and `pnpm run typecheck:frontend-specs`;
+  the frontend spec gate covers every frontend spec/test file with no exclusions; the `unit` matrix runs
+  each Vitest root once on its own runner, the six covered roots with `--coverage` only and
+  sdk + extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
   `test` is the required check and passes only when `unit` and `db` both succeed). Test, Build
-  and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only;
-  a newer commit on a PR cancels its in-flight runs. A new Vitest root needs a `unit` matrix
+  and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only.
+  The Docs workflow runs the lockfile policy check, frozen docs install, and VitePress build for
+  docs-affecting pull requests and landing-branch pushes. A newer commit on a PR cancels its
+  in-flight runs. A new Vitest root needs a `unit` matrix
   entry in `test.yml` as well as the root `test` script. `.github/workflows/eslint.yml`
   (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
   code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
   before upload.
+  Separate path-filtered Docker workflows build the production, development, development-live, and
+  render images when their files change. Pnpm lockfile changes select each image that installs them;
+  production also runs the entrypoint smoke test. Images are loaded locally without a registry login
+  or push. These checks are advisory because they are path-filtered and not required. Newer PR commits
+  cancel the previous run in each workflow.
 
 ### Generated-artifact drift gates
 

@@ -9,7 +9,8 @@ import { studioFieldVisible } from './studio-kit/types';
 const modelIds = () => falDescriptor.tabs.flatMap((tab) => {
   if (tab.model) return [tab.model];
   const model = tab.fields.find((field) => field.type === 'select' && field.name === 'model');
-  return model?.options?.map((option) => option.value) ?? [];
+  if (model?.type !== 'select') return [];
+  return model.options?.map((option) => option.value) ?? [];
 });
 
 describe('canonical fal.ai studio', () => {

@@ -24,7 +24,7 @@ const h = vi.hoisted(() => ({
   openModal: vi.fn(),
   closeAll: vi.fn(),
   closeById: vi.fn(),
-  deleteDialog: vi.fn(async () => true),
+  deleteDialog: vi.fn(async (..._args: any[]) => true),
 }));
 
 const jsonResponse = (ok: boolean, body: any, status = ok ? 200 : 500) => ({

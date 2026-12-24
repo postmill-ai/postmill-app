@@ -32,10 +32,10 @@ vi.mock('./calendar-sharing', async (importOriginal) => ({
 
 import { CalendarShareDialog } from './calendar-share-dialog';
 
-const campaigns = [{ id: 'campaign-1', name: 'Launch', color: null }];
+const campaigns = [{ id: 'campaign-1', name: 'Launch', color: null as null }];
 
 const enabledShare = () => ({
-  token: 'token', scope: 'ALL', campaignId: null, brandId: null,
+  token: 'token', scope: 'ALL', campaignId: null as null, brandId: null as null,
   enabled: true, approvalsEnabled: true, expiresAt: dayjs().add(7, 'day').toISOString(),
 });
 

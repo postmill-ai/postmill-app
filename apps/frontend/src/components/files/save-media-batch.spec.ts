@@ -180,7 +180,7 @@ describe('reportSaveMediaFailures', () => {
   });
 
   it('caps names at the API limit and never throws when reporting fails', async () => {
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => {
       throw new Error('offline');
     });
     const failures = Array.from({ length: 60 }, (_, index) => ({

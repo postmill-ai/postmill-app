@@ -92,10 +92,10 @@ const validGroup = {
   posts: [
     {
       id: 'post-1',
-      parentPostId: null,
+      parentPostId: null as null,
       publishDate: '2026-11-04T12:00:00.000Z',
       content: '<p>Test</p>',
-      image: [],
+      image: [] as never[],
       integration: { id: 'channel-1' },
     },
   ],
@@ -269,7 +269,7 @@ describe('EditPostPage', () => {
         id: 'post-1-reply',
         parentPostId: 'post-1',
         integrationId: 'channel-1',
-        integration: undefined,
+        integration: undefined as undefined,
       },
       {
         ...validGroup.posts[0],
@@ -282,7 +282,7 @@ describe('EditPostPage', () => {
         id: 'post-2-reply',
         parentPostId: 'post-2',
         integrationId: 'channel-2',
-        integration: undefined,
+        integration: undefined as undefined,
       },
     ];
     fetchMock.mockImplementation(async (path: string) => {
@@ -348,7 +348,7 @@ describe('EditPostPage', () => {
               id: 'post-1-reply',
               parentPostId: 'post-1',
               integrationId: 'channel-1',
-              integration: undefined,
+              integration: undefined as undefined,
             },
           ],
         });
@@ -396,7 +396,7 @@ describe('EditPostPage', () => {
               ...validGroup.posts[0],
               id: 'post-2-thread',
               parentPostId: 'post-2',
-              integration: undefined,
+              integration: undefined as undefined,
             },
           ],
         });

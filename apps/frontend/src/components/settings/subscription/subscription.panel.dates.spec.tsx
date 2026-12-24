@@ -42,7 +42,7 @@ vi.mock('@postmill-ai/frontend/components/billing/cancellation-feedback', () => 
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription', () => ({
   useSubscription: () => ({ data: mockSubscription.current, isLoading: false }),
@@ -87,10 +87,10 @@ const subscription = (overrides: Record<string, unknown> = {}) => ({
   period: 'MONTHLY',
   totalChannels: 10,
   isLifetime: false,
-  cancelAt: null,
-  currentPeriodEnd: null,
-  gracePeriodEnd: null,
-  pendingTier: null,
+  cancelAt: null as null,
+  currentPeriodEnd: null as null,
+  gracePeriodEnd: null as null,
+  pendingTier: null as null,
   provider: 'stripe',
   ...overrides,
 });

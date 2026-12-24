@@ -28,7 +28,7 @@ ENV PUPPETEER_SKIP_DOWNLOAD=1
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 ENV NODE_ENV=production
 
-RUN npm --no-update-notifier --no-fund --global install pnpm@10.6.1
+RUN npm --no-update-notifier --no-fund --global install pnpm@10.34.4
 
 # Unprivileged user — Chromium/FFmpeg renders must NOT run as root. /work is the per-render
 # mount (job.json in, artifact out); it's owned by the render user.

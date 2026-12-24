@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, expect, it, vi } from 'vitest';
 import { createDesignerStore } from './designer.store';
 import {
@@ -9,7 +10,7 @@ import {
   type ProductSceneCandidate,
 } from './product-scene';
 
-const makeCandidate = (formatCount = 1): { store: ReturnType<typeof createDesignerStore>; candidate: ProductSceneCandidate; fetch: ReturnType<typeof vi.fn> } => {
+const makeCandidate = (formatCount = 1) => {
   const store = createDesignerStore();
   store.getState().addElement({
     id: 'product', type: 'image', src: '/product.png', fileId: 'product-file',
@@ -31,7 +32,7 @@ const makeCandidate = (formatCount = 1): { store: ReturnType<typeof createDesign
     failures: [],
     targets: state.doc.outputs.slice(0, formatCount).map((output, outputIndex) => {
       const suffix = outputIndex ? `-${outputIndex + 1}` : '';
-      const before = output.children.find((element) => element.originId === state.doc.outputs[0].children[0].originId)!;
+      const before = (output as DesignerOutput).children.find((element) => element.originId === (state.doc.outputs[0] as DesignerOutput).children[0].originId)!;
       return {
         before,
         outputId: output.id,
@@ -49,7 +50,11 @@ const makeCandidate = (formatCount = 1): { store: ReturnType<typeof createDesign
       };
     }),
   };
-  return { store, candidate, fetch: vi.fn().mockResolvedValue({ ok: true }) };
+  return {
+    store,
+    candidate,
+    fetch: vi.fn((_url: string, _init?: RequestInit) => Promise.resolve({ ok: true } as Response)),
+  };
 };
 
 describe('buildProductScenePrompt', () => {
@@ -68,10 +73,10 @@ describe('product scene candidates', () => {
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     store.getState().setCurrentOutput(0);
     const state = store.getState();
-    const sourceOrigin = state.doc.outputs[0].children[0].originId;
+    const sourceOrigin = (state.doc.outputs[0] as DesignerOutput).children[0].originId;
     const outputs = state.doc.outputs.map((output, index) => index !== 1 ? output : {
       ...output,
-      children: output.children.map((element) => element.originId === sourceOrigin
+      children: (output as DesignerOutput).children.map((element) => element.originId === sourceOrigin
         ? { ...element, src: '/different-product.png' }
         : element),
     });
@@ -88,7 +93,7 @@ describe('product scene candidates', () => {
     const historyLength = store.getState().history.length;
     await expect(applyProductScene({ fetch, store, candidate, variationIds: { [candidate.targets[0].outputId]: 'variation-2' } })).resolves.toBe(true);
 
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children).toHaveLength(2);
     expect(children[0]).toMatchObject({
       type: 'image', src: '/scenes/two.png', fileId: 'scene-2',
@@ -102,10 +107,10 @@ describe('product scene candidates', () => {
       maskSrc: '/masks/product.png', maskFileId: 'scene-mask', maskEnabled: true,
     });
     expect(store.getState().history).toHaveLength(historyLength + 1);
-    expect(fetch.mock.calls.map((call) => JSON.parse(call[1].body).fileId).sort()).toEqual(['scene-1', 'scene-3']);
+    expect(fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).fileId).sort()).toEqual(['scene-1', 'scene-3']);
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children).toEqual([candidate.targets[0].before]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual([candidate.targets[0].before]);
   });
 
   it('keeps visible foreground layers above the generated background and restores their exact order on Undo', async () => {
@@ -127,14 +132,14 @@ describe('product scene candidates', () => {
     candidate.historyLength = arranged.history.length;
 
     await expect(applyProductScene({ fetch, store, candidate, variationIds: { [candidate.targets[0].outputId]: 'variation-2' } })).resolves.toBe(true);
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children.map((element) => element.id)).toEqual([
       'old-background', children[1].id, 'headline', 'logo', 'shape', 'product',
     ]);
     expect(children[1].src).toBe('/scenes/two.png');
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children).toEqual(originalChildren);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(originalChildren);
   });
 
   it('places the background above only the bottom full-bleed backdrop run', async () => {
@@ -145,8 +150,8 @@ describe('product scene candidates', () => {
       const product = candidate.targets[0].before;
       const fullBleed = { x: 0, y: 0, width: output.width, height: output.height };
       const photo = { ...product, id: 'photo', ...fullBleed };
-      const rect = { ...product, id: 'rect', type: 'shape' as const, shape: 'rect' as const, src: undefined, ...fullBleed };
-      const headline = { ...product, id: 'headline', type: 'text' as const, text: 'Sale', src: undefined };
+      const rect = { ...product, id: 'rect', type: 'shape' as const, shape: 'rect' as const, src: undefined as undefined, ...fullBleed };
+      const headline = { ...product, id: 'headline', type: 'text' as const, text: 'Sale', src: undefined as undefined };
       const texture = { ...product, id: 'texture', width: output.width * 0.3, opacity: 0.3 };
       const originalChildren = arrangement === 'rect'
         ? [rect, headline, product]
@@ -164,7 +169,7 @@ describe('product scene candidates', () => {
         fetch, store, candidate,
         variationIds: { [candidate.targets[0].outputId]: 'variation-2' },
       })).resolves.toBe(true);
-      const children = store.getState().doc.outputs[0].children;
+      const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
       const ids = children.map((element) => element.src === '/scenes/two.png' ? 'AI' : element.id);
       expect(ids).toEqual(arrangement === 'rect'
         ? ['rect', 'AI', 'headline', 'product']
@@ -173,7 +178,7 @@ describe('product scene candidates', () => {
           : ['photo', 'AI', 'headline', 'texture', 'product']);
 
       store.getState().undo();
-      expect(store.getState().doc.outputs[0].children).toEqual(originalChildren);
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(originalChildren);
     }
   });
 
@@ -189,8 +194,8 @@ describe('product scene candidates', () => {
 
     for (const target of candidate.targets) {
       const output = store.getState().doc.outputs[target.outputIndex];
-      const background = output.children.find((element) => element.id !== target.before.id && element.productSceneId);
-      const product = output.children.find((element) => element.id === target.before.id);
+      const background = (output as DesignerOutput).children.find((element) => element.id !== target.before.id && element.productSceneId);
+      const product = (output as DesignerOutput).children.find((element) => element.id === target.before.id);
       expect(background).toMatchObject({
         src: variationIds[target.outputId].replace('variation-2', '/scenes/two').replace(/$/, '.png'),
         width: target.output.width,
@@ -213,10 +218,10 @@ describe('product scene candidates', () => {
       fetch, store, candidate,
       variationIds: { [candidate.targets[0].outputId]: 'variation-2' },
     });
-    const appliedChildren = store.getState().doc.outputs[0].children;
+    const appliedChildren = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const state = store.getState();
     const output = state.doc.outputs[0];
-    const product = output.children.find((element) => element.id === 'product')!;
+    const product = (output as DesignerOutput).children.find((element) => element.id === 'product')!;
     const nextCandidate: ProductSceneCandidate = {
       outputIndex: 0,
       pageNumber: 0,
@@ -242,13 +247,13 @@ describe('product scene candidates', () => {
     await expect(applyProductScene({
       fetch, store, candidate: nextCandidate, variationIds: { [output.id]: 'new' },
     })).resolves.toBe(true);
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children).toHaveLength(2);
     expect(children[0]).toMatchObject({ src: '/scenes/new.png', fileId: 'new-scene' });
-    expect(fetch.mock.calls.map((call) => JSON.parse(call[1].body).fileId)).toEqual(['unused-scene']);
+    expect(fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).fileId)).toEqual(['unused-scene']);
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children).toEqual(appliedChildren);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(appliedChildren);
   });
 
   it('keeps antialiased product edges opaque over a dark page', () => {
@@ -265,7 +270,7 @@ describe('product scene candidates', () => {
   it('cleans every unretained generated asset on cancel', async () => {
     const { candidate, fetch } = makeCandidate();
     await cleanupProductSceneCandidate(fetch, candidate);
-    expect(fetch.mock.calls.map((call) => JSON.parse(call[1].body).fileId).sort()).toEqual([
+    expect(fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).fileId).sort()).toEqual([
       'scene-1', 'scene-2', 'scene-3', 'scene-mask',
     ]);
   });
@@ -276,7 +281,7 @@ describe('product scene candidates', () => {
     const before = store.getState().doc;
     await expect(applyProductScene({ fetch, store, candidate, variationIds: { [candidate.targets[0].outputId]: 'variation-1' } })).resolves.toBe(false);
     expect(store.getState().doc).toBe(before);
-    expect(fetch.mock.calls.map((call) => JSON.parse(call[1].body).fileId).sort()).toEqual([
+    expect(fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).fileId).sort()).toEqual([
       'scene-1', 'scene-2', 'scene-3', 'scene-mask',
     ]);
   });

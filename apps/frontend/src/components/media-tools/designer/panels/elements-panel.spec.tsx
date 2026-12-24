@@ -54,11 +54,11 @@ describe('ElementsPanel', () => {
     }
 
     fireEvent.change(screen.getByRole('textbox', { name: 'photos query' }), { target: { value: 'mountains' } });
-    fireEvent.click(screen.getAllByRole('tab', { name: 'Videos', exact: true })[0]);
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Videos' })[0]);
     expect(screen.getByRole('button', { name: 'Select videos asset' })).toBeDefined();
     expect(container.querySelector('[data-elements-category="photos"]')).toHaveProperty('hidden', true);
 
-    fireEvent.click(screen.getAllByRole('tab', { name: 'Photos', exact: true })[0]);
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Photos' })[0]);
     expect(screen.getByRole('textbox', { name: 'photos query' })).toHaveProperty('value', 'mountains');
   });
 
@@ -66,7 +66,7 @@ describe('ElementsPanel', () => {
     render(<ElementsPanel onInsertMedia={vi.fn()} />);
     const names = ['Photos', 'Videos', 'Vectors', 'Icons', 'Stickers', 'Audio'];
     for (const name of names) {
-      expect(screen.getAllByRole('tab', { name, exact: true }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('tab', { name }).length).toBeGreaterThan(0);
     }
 
     const tablist = screen.getByRole('tablist', { name: 'Asset types' });

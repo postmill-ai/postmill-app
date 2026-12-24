@@ -19,7 +19,7 @@ const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response
 const MODEL = {
   id: 'black-forest-labs/flux-dev',
   name: 'Flux Dev',
-  coverImageUrl: null,
+  coverImageUrl: null as null,
   warm: true,
   versionId: 'v1',
   inputSchema: {

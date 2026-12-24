@@ -114,7 +114,7 @@ const renderTree = async (elements: DesignerElement[], geometryNonce: number) =>
   }
   await act(async () => {
     root!.render(
-      <Stage width={400} height={400} ref={(s) => (stageRef = s)}>
+      <Stage width={400} height={400} ref={(s) => { stageRef = s; }}>
         <Layer>
           <CanvasElements
             elements={elements}
@@ -254,7 +254,7 @@ describe('drag-tracking cache refresh', () => {
     } as DesignerElement;
 
     await renderTree([filtered], 0);
-    const group = stageRef!.findOne('#img-1');
+    const group = stageRef!.findOne<Konva.Group>('#img-1');
     const node = group!.findOne<Konva.Image>('Image');
     expect(node).toBeTruthy();
     expect(node!.filters().length).toBeGreaterThan(0);
@@ -320,7 +320,7 @@ const renderWithStore = async (store: Store) => {
       (s) => (s.doc.outputs[s.currentOutput] as DesignerOutput).children
     );
     return (
-      <Stage width={400} height={400} ref={(s) => (stageRef = s)}>
+      <Stage width={400} height={400} ref={(s) => { stageRef = s; }}>
         <Layer>
           <CanvasElements
             elements={children}

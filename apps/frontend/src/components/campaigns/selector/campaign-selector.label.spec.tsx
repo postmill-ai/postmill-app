@@ -19,7 +19,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
   useCampaigns: () => ({ data: campaigns }),
-  useCampaignsForEntity: () => ({ data: [] }),
+  useCampaignsForEntity: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({

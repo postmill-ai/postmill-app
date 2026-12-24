@@ -8,6 +8,8 @@ const autosaveStub = (overrides: Partial<DesignAutosave> = {}): DesignAutosave =
   saveNow: vi.fn().mockResolvedValue('persisted'),
   ensureCreated: vi.fn().mockResolvedValue('design-new'),
   createInFlight: vi.fn().mockReturnValue(null),
+  invalidatePendingWrites: vi.fn(),
+  persistRestored: vi.fn().mockResolvedValue('persisted'),
   ...overrides,
 });
 

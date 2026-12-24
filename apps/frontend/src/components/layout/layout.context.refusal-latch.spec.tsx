@@ -25,7 +25,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
-  useReturnUrl: () => ({ getAndClear: () => null }),
+  useReturnUrl: () => ({ getAndClear: (): null => null }),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -80,7 +80,7 @@ let closeAllModals: (() => void) | null = null;
 
 // Reaches the store-wide close the way completion flows do (`closeAll` from
 // the composer / manage modal), not the dialog's own close path.
-const CaptureCloseAll = () => {
+const CaptureCloseAll = (): null => {
   const { closeAll } = useModals();
   useEffect(() => {
     closeAllModals = closeAll;

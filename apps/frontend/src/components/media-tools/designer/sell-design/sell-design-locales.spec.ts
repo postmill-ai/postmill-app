@@ -45,7 +45,30 @@ describe('Sell Design failure copy catalogs', () => {
       expect(
         [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort(),
         `${locale}:${key} placeholders`,
-      ).toEqual(['days', 'videoDays']);
+      ).toEqual(['retention']);
     }
+  });
+
+  it.each(SUPPORTED_LANGUAGES)('%s catalogs the retention plural forms', (locale) => {
+    const catalog = readCatalog(locale);
+    const pluralKeys = Object.keys(english).filter((key) =>
+      key.startsWith('sell_retention_days_')
+      || key.startsWith('sell_retention_video_days_'),
+    );
+    expect(pluralKeys.length).toBeGreaterThanOrEqual(4);
+    for (const key of pluralKeys) {
+      expect(catalog[key], `${locale}:${key}`).toBeTypeOf('string');
+      expect(catalog[key], `${locale}:${key}`).toContain('{{count}}');
+    }
+  });
+
+  it.each(SUPPORTED_LANGUAGES)('%s catalogs the retention window wrapper', (locale) => {
+    const catalog = readCatalog(locale);
+    expect(catalog.sell_retention_window).toBeTypeOf('string');
+    expect(
+      [...catalog.sell_retention_window.matchAll(/{{([^}]+)}}/g)]
+        .map((match) => match[1])
+        .sort(),
+    ).toEqual(['days', 'videoDays']);
   });
 });

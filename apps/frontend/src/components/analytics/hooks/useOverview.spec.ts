@@ -135,10 +135,10 @@ describe('useOverview', () => {
   it('returns data state from useSWR', () => {
     const mockData = {
       range: { from: '2024-01-01', to: '2024-01-07' },
-      kpis: [],
+      kpis: [] as never[],
       series: {},
-      byChannel: [],
-      breakdown: { byPlatform: [] },
+      byChannel: [] as never[],
+      breakdown: { byPlatform: [] as never[] },
     };
     stubSwr({ data: mockData });
 
@@ -164,7 +164,7 @@ describe('useOverview', () => {
     renderHook(() => useOverview(params));
 
     const fetcher = mockUseSWR.mock.calls[0][1] as (path: string) => Promise<any>;
-    const mockData = { range: { from: '2024-01-01', to: '2024-01-07' }, kpis: [], series: {}, byChannel: [], breakdown: { byPlatform: [] } };
+    const mockData = { range: { from: '2024-01-01', to: '2024-01-07' }, kpis: [] as never[], series: {}, byChannel: [] as never[], breakdown: { byPlatform: [] as never[] } };
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => mockData });
 
     const result = await fetcher('/some-path');
