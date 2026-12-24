@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyClipMagicGrab, applyStaticMagicGrab, uploadMagicGrabSourceMask } from './magic-grab';
 import { removeClipImageBackground } from './clip-media';
@@ -74,7 +75,7 @@ describe('Magic Grab', () => {
       id: 'photo', type: 'image', x: 10, y: 20, width: 300, height: 200,
       rotation: 0, opacity: 1, locked: false, hidden: false, src: '/photo.png',
     });
-    const before = store.getState().doc.outputs[0].children[0];
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const history = store.getState().history;
     const fetch = vi.fn(async () => ({ ok: true }) as Response);
 
@@ -93,7 +94,7 @@ describe('Magic Grab', () => {
 
     expect(applied).toBe(true);
     expect(uploadBackgroundRemovalMask).toHaveBeenCalled();
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children).toHaveLength(2);
     expect(children[0]).toMatchObject({ src: '/background.png', fileId: 'background-file' });
     expect(children[1]).toMatchObject({

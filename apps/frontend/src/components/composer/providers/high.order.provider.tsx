@@ -810,7 +810,9 @@ export const withProvider = function <T extends object>(params: {
             Object.entries(current).filter(([key]) => {
               if (!key.startsWith('plug--')) return false;
               if (!hasOwn(preRecovery, key)) return true;
-              return sameNormalizedValue(preRecovery[key], baseline[key]);
+              return (
+                JSON.stringify(preRecovery[key]) === JSON.stringify(baseline[key])
+              );
             })
           );
           const merged = { ...baseline, ...recoveredPlugs };

@@ -103,6 +103,9 @@ jobs:
         # errors that the backend/frontend build programs never see.
         run: pnpm run typecheck:providers
 
+      - name: Type-check frontend specs
+        run: pnpm run typecheck:frontend-specs
+
   unit:
     # One runner per Vitest root, each root run once. The six covered roots run with
     # --coverage only: a coverage run executes the same specs and also enforces the
@@ -245,6 +248,9 @@ jobs:
 
       - name: Deployment entrypoint unit tests
         run: node --test docker/entrypoint.test.mjs
+
+      - name: Docker PR workflow unit tests
+        run: node --test tools/check-docker-workflow.test.mjs
 
       - name: SDK publish tag contract unit tests
         run: node --test tools/release/publish-sdk-tag-contract.test.mjs

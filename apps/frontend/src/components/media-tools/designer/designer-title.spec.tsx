@@ -84,7 +84,7 @@ describe('DesignerTitle', () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => [{
-        id: 'folder-1', name: 'Campaigns', parentId: null, children: [],
+        id: 'folder-1', name: 'Campaigns', parentId: null as null, children: [] as never[],
         _count: { files: 2, designs: 1, children: 0 },
       }],
     });

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS } from '@postmill-ai/helpers/utils/template.store.submission.retention';
+import { sellDesignRetentionWindow } from './sell-design-retention';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
@@ -96,19 +96,13 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
   store_validation_unknown: t(
     'sell_error_store_validation_unknown',
-    'The store and this install could not agree on the submission format. Your files are preserved for {{days}} days ({{videoDays}} days for video submissions). Update the store or install, then resume this submission, or cancel it to release the files.',
-    {
-      days: TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image,
-      videoDays: TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video,
-    },
+    'The store and this install could not agree on the submission format. Your files are preserved for {{retention}}. Update the store or install, then resume this submission, or cancel it to release the files.',
+    { retention: sellDesignRetentionWindow(t) },
   ),
   store_validation_expired: t(
     'sell_error_store_validation_expired',
-    'This submission was kept for {{days}} days ({{videoDays}} days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.',
-    {
-      days: TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image,
-      videoDays: TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video,
-    },
+    'This submission was kept for {{retention}} waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.',
+    { retention: sellDesignRetentionWindow(t) },
   ),
 } as Record<string, string>)[errorCode || ''];
 

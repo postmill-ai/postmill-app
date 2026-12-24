@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('./calendar-share-dialog', () => ({ CalendarShareDialog: () => <div>Share dialog</div> }));
 vi.mock('./context', () => ({
   useCalendar: () => ({
-    campaigns: [{ id: 'campaign-1', name: 'Launch', color: null }],
+    campaigns: [{ id: 'campaign-1', name: 'Launch', color: null as null }],
   }),
 }));
 

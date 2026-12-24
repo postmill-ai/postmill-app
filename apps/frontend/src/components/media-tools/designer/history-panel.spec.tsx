@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import React from 'react';
@@ -32,7 +33,7 @@ const shape = (name: string): DesignerElement =>
 
 // A history entry is a changed document, so every fixture edit writes first.
 const edit = (store: ReturnType<typeof createDesignerStore>, x: number) =>
-  store.getState().updateElement(store.getState().doc.outputs[0].children[0].id, { x });
+  store.getState().updateElement((store.getState().doc.outputs[0] as DesignerOutput).children[0].id, { x });
 
 describe('history labels', () => {
   it('starts with the document being opened', () => {
@@ -86,9 +87,9 @@ describe('jumpToHistory', () => {
     const afterFirst = store.getState().historyIndex;
     store.getState().addElement(shape('second'));
 
-    expect(store.getState().doc.outputs[0].children).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(2);
     store.getState().jumpToHistory(afterFirst);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
   });
 
   it('goes forwards as readily as backwards', () => {
@@ -99,7 +100,7 @@ describe('jumpToHistory', () => {
 
     store.getState().jumpToHistory(0);
     store.getState().jumpToHistory(end);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(2);
   });
 
   it('ignores an index that is not there', () => {
@@ -113,7 +114,7 @@ describe('jumpToHistory', () => {
   it('clears the selection, since the selected layer may not exist there', () => {
     const store = createDesignerStore();
     store.getState().addElement(shape('a'));
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().setSelectedIds([id]);
 
     store.getState().jumpToHistory(0);
@@ -125,7 +126,7 @@ describe('HistoryPanel', () => {
   const withHistory = () => {
     const store = createDesignerStore();
     store.getState().addElement(shape('first'));
-    store.getState().updateElement(store.getState().doc.outputs[0].children[0].id, { x: 40 });
+    store.getState().updateElement((store.getState().doc.outputs[0] as DesignerOutput).children[0].id, { x: 40 });
     store.getState().pushHistory('Move');
     return store;
   };

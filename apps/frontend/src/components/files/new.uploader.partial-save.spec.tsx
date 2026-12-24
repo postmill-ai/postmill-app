@@ -21,7 +21,7 @@ vi.mock('@uppy/core', () => {
     getState() {
       return { files: {} };
     }
-    getFiles() {
+    getFiles(): never[] {
       return [];
     }
     iteratePlugins() {}
@@ -45,7 +45,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({

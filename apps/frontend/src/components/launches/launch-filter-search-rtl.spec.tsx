@@ -16,7 +16,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mocks.openModal }),
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: undefined, isLoading: false, error: undefined }),
+  default: () => ({ data: undefined as undefined, isLoading: false, error: undefined as undefined }),
 }));
 
 import { CampaignFilterSelect } from './campaign-filter-select';
@@ -39,7 +39,7 @@ const integration = {
   changeProfilePicture: false,
   changeNickName: false,
   additionalSettings: '',
-  time: [],
+  time: [] as never[],
 };
 
 // The search icon is absolutely positioned inside the field, so assert the

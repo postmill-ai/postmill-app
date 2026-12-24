@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ describe('SelectionToolbar Crop', () => {
     store.getState().addElement(image());
     render(<SelectionToolbar store={store} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Crop', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Crop' }));
 
     expect(store.getState().activeTool).toBe('crop');
     expect(store.getState().selectedIds).toEqual(['selected-image']);
@@ -47,18 +48,18 @@ describe('SelectionToolbar Crop', () => {
     store.getState().setSelectedIds(['selected-image', 'other-image']);
     render(<SelectionToolbar store={store} />);
 
-    expect(screen.queryByRole('button', { name: 'Crop', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Crop' })).toBeNull();
   });
 
   it('offers guided Object Selection only for an eligible AI-enabled image', () => {
     const store = createDesignerStore();
     store.getState().addElement(image());
     const { unmount } = render(<SelectionToolbar store={store} aiActive={false} />);
-    expect(screen.queryByRole('button', { name: 'Object Selection', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Object Selection' })).toBeNull();
     unmount();
 
     render(<SelectionToolbar store={store} aiActive />);
-    const button = screen.getByRole('button', { name: 'Object Selection', exact: true });
+    const button = screen.getByRole('button', { name: 'Object Selection' });
     expect(button.getAttribute('data-tooltip-content')).toContain('Click an image');
     fireEvent.click(button);
     expect(store.getState().activeTool).toBe('object-select');
@@ -74,7 +75,7 @@ describe('SelectionToolbar Crop', () => {
       if (scenario === 'frozen') store.getState().setOutputFrozen(0, true);
       const { unmount } = render(<SelectionToolbar store={store} />);
 
-      expect(screen.queryByRole('button', { name: 'Crop', exact: true })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Crop' })).toBeNull();
       unmount();
     }
   });
@@ -94,7 +95,7 @@ describe('SelectionToolbar layout', () => {
     expect(toolbar.className).toContain('flex-wrap');
     expect(toolbar.className).toContain('max-w-');
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(store.getState().doc.outputs[0].children).toEqual([]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual([]);
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
   });
 });

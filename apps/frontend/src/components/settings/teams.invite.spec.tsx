@@ -17,10 +17,10 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 vi.mock('copy-to-clipboard', () => ({ default: (...args: unknown[]) => mockCopy(...args) }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useRoles: () => ({ data: [] }),
+  useRoles: () => ({ data: [] as never[] }),
 }));
 vi.mock('@hookform/resolvers/class-validator', () => ({
-  classValidatorResolver: () => undefined,
+  classValidatorResolver: (): undefined => undefined,
 }));
 
 import { InviteMemberForm } from './teams.component';

@@ -58,7 +58,7 @@ describe('useCampaigns (KAN-1708)', () => {
 
   it('returns the campaign array on 200', async () => {
     const { useCampaigns } = await import('./campaign.hooks');
-    const campaigns = [{ id: 'c1', name: 'Launch', startDate: null }];
+    const campaigns = [{ id: 'c1', name: 'Launch', startDate: null as null }];
     mockFetch.mockResolvedValueOnce(jsonResponse(campaigns));
 
     const { result } = renderHook(() => useCampaigns(), { wrapper });

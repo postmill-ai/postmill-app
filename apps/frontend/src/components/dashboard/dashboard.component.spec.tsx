@@ -61,7 +61,7 @@ vi.mock('next/navigation', () => ({
 
 let mockUser = {
   profile: { name: 'Rick', timezone: 'UTC' },
-  streakSince: null,
+  streakSince: null as null,
   setupCompleted: undefined as boolean | undefined,
 };
 
@@ -74,7 +74,7 @@ const mockPermissions = {
   isSuperAdmin: false,
   isOwner: false,
   isAdmin: false,
-  hasPermission: vi.fn(() => true),
+  hasPermission: vi.fn((_resource: string, _action: string) => true),
 };
 
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
@@ -82,7 +82,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('./hooks/useDashboardSummary', () => ({
@@ -93,7 +93,7 @@ vi.mock('./hooks/useDashboardSummary', () => ({
       publishedNext7: 5,
       channelsConnected: 2,
       commentUnreadCount: 0,
-      upcomingPosts: [],
+      upcomingPosts: [] as never[],
     },
     isLoading: false,
   }),
@@ -101,21 +101,21 @@ vi.mock('./hooks/useDashboardSummary', () => ({
 
 vi.mock('./hooks/useSchedule', () => ({
   useSchedule: () => ({
-    data: { days: [], gaps: [] },
+    data: { days: [] as never[], gaps: [] as never[] },
     isLoading: false,
   }),
 }));
 
 vi.mock('./hooks/useDashboardCampaigns', () => ({
-  useDashboardCampaigns: () => ({ data: [], isLoading: false }),
+  useDashboardCampaigns: () => ({ data: [] as never[], isLoading: false }),
 }));
 
 vi.mock('./hooks/useInboxPreview', () => ({
-  useInboxPreview: () => ({ data: { comments: [] }, isLoading: false }),
+  useInboxPreview: () => ({ data: { comments: [] as never[] }, isLoading: false }),
 }));
 
 vi.mock('./hooks/useMediaJobs', () => ({
-  useMediaJobs: () => ({ data: { jobs: [], counts: { pending: 0, processing: 0, failed7d: 0 } }, isLoading: false }),
+  useMediaJobs: () => ({ data: { jobs: [] as never[], counts: { pending: 0, processing: 0, failed7d: 0 } }, isLoading: false }),
 }));
 
 vi.mock('./hooks/useUsage', () => ({
@@ -123,11 +123,11 @@ vi.mock('./hooks/useUsage', () => ({
 }));
 
 vi.mock('./hooks/useAiUsage', () => ({
-  useAiUsage: () => ({ data: undefined, error: new Error('ignored'), isLoading: false }),
+  useAiUsage: () => ({ data: undefined as undefined, error: new Error('ignored'), isLoading: false }),
 }));
 
 vi.mock('./hooks/useAttention', () => ({
-  useAttention: () => ({ data: { items: [] }, isLoading: false, retryPost: vi.fn(), dismissAnomaly: vi.fn() }),
+  useAttention: () => ({ data: { items: [] as never[] }, isLoading: false, retryPost: vi.fn(), dismissAnomaly: vi.fn() }),
 }));
 
 const mockBriefGenerate = vi.hoisted(() => vi.fn());
@@ -157,7 +157,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
-  useRecommendations: () => ({ data: { recommendations: [] }, isLoading: false }),
+  useRecommendations: () => ({ data: { recommendations: [] as never[] }, isLoading: false }),
 }));
 
 let homeChartDateFormatter: ((date: string, compact: boolean) => string) | undefined;

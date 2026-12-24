@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
@@ -65,13 +66,13 @@ describe('LayersActions', () => {
 
   it('adds a mask that reveals everything and arms it for painting', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([element.id]);
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Mask'));
 
-    const after = store.getState().doc.outputs[0].children[0];
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(after.maskSrc).toBeTruthy();
     expect(after.maskEnabled).toBe(true);
     expect(store.getState().maskTargetId).toBe(element.id);
@@ -79,14 +80,14 @@ describe('LayersActions', () => {
 
   it('does not replace a mask that already exists', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().updateElement(element.id, { maskSrc: 'https://x/mine.png' });
     store.getState().setSelectedIds([element.id]);
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Mask'));
 
-    expect(store.getState().doc.outputs[0].children[0].maskSrc).toBe('https://x/mine.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].maskSrc).toBe('https://x/mine.png');
   });
 
   it('keeps creation available and explains selection-dependent disabled actions', () => {
@@ -100,14 +101,14 @@ describe('LayersActions', () => {
     }
     expectDisabled('New', false);
     expectDisabled('Adjust', false);
-    const before = store.getState().doc.outputs[0].children;
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children;
     fireEvent.click(button('Delete'));
-    expect(store.getState().doc.outputs[0].children).toEqual(before);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(before);
   });
 
   it('enables group and delete once a layer is selected', () => {
     const store = withLayers(2);
-    const [first] = store.getState().doc.outputs[0].children;
+    const [first] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([first.id]);
     render(<LayersActions store={store} />);
 
@@ -117,26 +118,26 @@ describe('LayersActions', () => {
 
   it('deletes the whole selection in one edit', () => {
     const store = withLayers(3);
-    const ids = store.getState().doc.outputs[0].children.map((child) => child.id);
+    const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.id);
     store.getState().setSelectedIds([ids[0], ids[2]]);
     const historyLength = store.getState().history.length;
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Delete'));
 
-    expect(store.getState().doc.outputs[0].children.map((child) => child.id)).toEqual([ids[1]]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.id)).toEqual([ids[1]]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
 
   it('groups the selection through the Layer menu action', () => {
     const store = withLayers(2);
-    const ids = store.getState().doc.outputs[0].children.map((child) => child.id);
+    const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.id);
     store.getState().setSelectedIds(ids);
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Group'));
 
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const group = children.find((child) => child.type === 'group');
     expect(group).toBeTruthy();
     expect(children.filter((child) => child.parentId === group?.id)).toHaveLength(2);
@@ -149,13 +150,13 @@ describe('LayersActions', () => {
     fireEvent.click(button('Adjust'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Invertieren' }));
 
-    const adjustment = store.getState().doc.outputs[0].children.find((child) => child.type === 'adjustment');
+    const adjustment = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'adjustment');
     expect(adjustment?.adjustment?.type).toBe('invert');
   });
 
   it('translates Effects and Adjust menu items through their action-label keys', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([element.id]);
     render(<LayersActions store={store} />);
 
@@ -171,22 +172,22 @@ describe('LayersActions', () => {
 
   it('toggles the cross-format link on the selection', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(element.originId).toBeTruthy();
     store.getState().setSelectedIds([element.id]);
     const view = render(<LayersActions store={store} />);
 
     fireEvent.click(button('Unlink'));
-    expect(store.getState().doc.outputs[0].children[0].originId).toBeFalsy();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].originId).toBeFalsy();
 
     view.rerender(<LayersActions store={store} />);
     fireEvent.click(button('Link'));
-    expect(store.getState().doc.outputs[0].children[0].originId).toBeTruthy();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].originId).toBeTruthy();
   });
 
   it('blocks selection-wide mutations when a selected layer is locked', () => {
     const store = withLayers(2);
-    const [first, second] = store.getState().doc.outputs[0].children;
+    const [first, second] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().updateElement(first.id, { locked: true });
     store.getState().setSelectedIds([first.id, second.id]);
     render(<LayersActions store={store} />);
@@ -195,15 +196,15 @@ describe('LayersActions', () => {
       expectDisabled(label);
       expect(button(label).getAttribute('data-tooltip-content')).toContain('Unlock');
     }
-    const before = store.getState().doc.outputs[0].children;
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children;
     fireEvent.click(button('Group'));
     fireEvent.click(button('Delete'));
-    expect(store.getState().doc.outputs[0].children).toEqual(before);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(before);
   });
 
   it('blocks every mutation for a frozen output', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([element.id]);
     store.getState().setOutputFrozen(0, true);
     render(<LayersActions store={store} />);
@@ -229,7 +230,7 @@ describe('LayersActions', () => {
 
   it('normalizes a mixed-opacity selection even when the primary already matches', () => {
     const store = withLayers(2);
-    const [first, second] = store.getState().doc.outputs[0].children;
+    const [first, second] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().updateElement(first.id, { opacity: 0.5 });
     store.getState().setSelectedIds([first.id, second.id]);
     const historyLength = store.getState().history.length;
@@ -240,7 +241,7 @@ describe('LayersActions', () => {
     fireEvent.change(opacity, { target: { value: '50' } });
     fireEvent.blur(opacity);
 
-    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 0.5]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.opacity)).toEqual([0.5, 0.5]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     fireEvent.blur(opacity);
     expect(store.getState().history).toHaveLength(historyLength + 1);
@@ -248,7 +249,7 @@ describe('LayersActions', () => {
 
   it('leaves a mixed-opacity selection unchanged when the field is focused and blurred without an edit', () => {
     const store = withLayers(2);
-    const [first, second] = store.getState().doc.outputs[0].children;
+    const [first, second] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().updateElement(first.id, { opacity: 0.5 });
     store.getState().setSelectedIds([first.id, second.id]);
     const historyLength = store.getState().history.length;
@@ -259,13 +260,13 @@ describe('LayersActions', () => {
     fireEvent.blur(opacity);
     fireEvent.keyDown(opacity, { key: 'Enter' });
 
-    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 1]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.opacity)).toEqual([0.5, 1]);
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
   it('commits opacity on blur without stacking no-op history', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([element.id]);
     render(<LayersActions store={store} />);
     const historyLength = store.getState().history.length;
@@ -273,7 +274,7 @@ describe('LayersActions', () => {
 
     fireEvent.change(opacity, { target: { value: '45' } });
     fireEvent.blur(opacity);
-    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.45);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].opacity).toBe(0.45);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     fireEvent.blur(opacity);
     expect(store.getState().history).toHaveLength(historyLength + 1);
@@ -281,7 +282,7 @@ describe('LayersActions', () => {
 
   it('synchronizes opacity after Inspector edits and Undo without recommitting stale values', () => {
     const store = withLayers(1);
-    const [element] = store.getState().doc.outputs[0].children;
+    const [element] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     store.getState().setSelectedIds([element.id]);
     render(<LayersActions store={store} />);
     const opacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
@@ -295,7 +296,7 @@ describe('LayersActions', () => {
 
     fireEvent.focus(opacity);
     fireEvent.blur(opacity);
-    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.35);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].opacity).toBe(0.35);
     expect(store.getState().history).toHaveLength(historyLength + 1);
 
     act(() => store.getState().undo());
@@ -307,7 +308,7 @@ describe('LayersActions', () => {
     expect(restoredOpacity.value).toBe('100');
     fireEvent.focus(restoredOpacity);
     fireEvent.blur(restoredOpacity);
-    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].opacity).toBe(1);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
 });

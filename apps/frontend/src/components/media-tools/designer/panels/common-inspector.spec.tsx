@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ const element = (type: DesignerElement['type']): DesignerElement =>
   }) as DesignerElement;
 
 const children = (store: ReturnType<typeof createDesignerStore>) =>
-  store.getState().doc.outputs[0].children!;
+  (store.getState().doc.outputs[0] as DesignerOutput).children!;
 
 describe('CommonInspector blend modes', () => {
   it('uses the shared mode list and applies every mode to a mixed multi-selection with undoable edits', () => {
@@ -185,9 +186,9 @@ describe('CommonInspector group geometry', () => {
     store.getState().addPage();
     store.getState().addElement({ ...element('shape'), x: 25, y: 35, width: 50, height: 60 });
     store.getState().addElement({ ...element('text'), x: 100, y: 120, width: 80, height: 30 });
-    const page = store.getState().doc.outputs[0].pages![0].children;
+    const page = (store.getState().doc.outputs[0] as DesignerOutput).pages![0].children;
     store.getState().groupSelection(page.map((el) => el.id));
-    const groupedPage = store.getState().doc.outputs[0].pages![0].children;
+    const groupedPage = (store.getState().doc.outputs[0] as DesignerOutput).pages![0].children;
     const group = groupedPage.find((el) => el.type === 'group')!;
     render(<CommonInspector selected={[group]} ids={[group.id]} store={store} />);
 

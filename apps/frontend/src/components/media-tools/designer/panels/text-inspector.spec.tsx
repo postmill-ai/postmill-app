@@ -24,14 +24,14 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 vi.mock('./use-brand-fonts', async (importOriginal) => ({
   ...(await importOriginal()),
-  useBrandFonts: () => [],
+  useBrandFonts: (): never[] => [],
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => async () => ({ ok: true, json: async () => [] }),
+  useFetch: () => async () => ({ ok: true, json: async (): Promise<never[]> => [] }),
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -59,7 +59,7 @@ vi.mock('../measure-text', () => ({
 }));
 
 vi.mock('./designer-assistant-panel', () => ({
-  DesignerAssistantPanel: () => null,
+  DesignerAssistantPanel: (): null => null,
 }));
 
 type Store = ReturnType<typeof createDesignerStore>;
@@ -126,7 +126,7 @@ describe('TextInspector type tool', () => {
     const before = store.getState().doc;
     await renderInspector(store);
 
-    const vertical = screen.getByRole('radio', { name: 'Vertical', exact: true });
+    const vertical = screen.getByRole('radio', { name: 'Vertical' });
     expect(vertical.compareDocumentPosition(screen.getByText('Text Styles'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.click(vertical);
 
@@ -414,7 +414,7 @@ describe('TextInspector paged text', () => {
     const depth = store.getState().history.length;
 
     fireEvent.click(screen.getByRole('button', { name: /Heading 1/ }));
-    expect(store.getState().doc.outputs[0].children[0].fontSize).toBe(16);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].fontSize).toBe(16);
     expect(store.getState().history).toHaveLength(depth);
 
     resolveFont();

@@ -51,7 +51,7 @@ vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/guided-tour/registration', () => ({
-  useGuidedTourRegistration: () => undefined,
+  useGuidedTourRegistration: (): undefined => undefined,
 }));
 
 vi.mock(

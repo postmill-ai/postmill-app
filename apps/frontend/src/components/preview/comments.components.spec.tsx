@@ -54,7 +54,7 @@ describe('internal post comments', () => {
   it('posts a new internal comment and revalidates the list', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ comments: [] }),
+      json: async () => ({ comments: [] as never[] }),
     });
 
     renderComments();

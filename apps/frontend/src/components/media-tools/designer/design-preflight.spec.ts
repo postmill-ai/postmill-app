@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { analyzeDesignerPreflight, rotatedBox } from './design-preflight';
+import { analyzeDesignerPreflight as analyzeDesignerPreflightDocument, rotatedBox } from './design-preflight';
 import { getContrastRatio } from './contrast';
+import type { DesignerDoc } from './designer.store';
+import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 
 const { measureForElement, measureForRichText } = vi.hoisted(() => ({
   measureForElement: vi.fn(),
@@ -10,7 +12,7 @@ vi.mock('./measure-text', () => ({ measureForElement, measureForRichText }));
 
 const text = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
-  type: 'text',
+  type: 'text' as const,
   text: 'Hello',
   x: 100,
   y: 100,
@@ -37,7 +39,12 @@ const output = (children: any[], overrides: Record<string, unknown> = {}) => ({
 });
 
 const doc = (outputs: any[]) => ({ mode: 'image' as const, outputs });
-const analyze = (fixture: any, pages = [0]) => analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages }]);
+const analyzeDesignerPreflight = (
+  fixture: Omit<DesignerDoc, 'version'>,
+  selections: Parameters<typeof analyzeDesignerPreflightDocument>[1]
+) => analyzeDesignerPreflightDocument({ ...fixture, version: DESIGNER_DOC_VERSION }, selections);
+const analyze = (fixture: Omit<DesignerDoc, 'version'>, pages = [0]) =>
+  analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages }]);
 
 describe('getContrastRatio', () => {
   it('computes WCAG contrast and rejects unsupported colors', () => {
@@ -215,7 +222,7 @@ describe('analyzeDesignerPreflight', () => {
     ]);
     expect(assessed.unassessed.contrast).toBe(0);
 
-    const complex = { ...solid, fillGradient: { stops: [] } };
+    const complex = { ...solid, fillGradient: { stops: [] as never[] } };
     const unassessed = analyze(doc([output([complex, text('one')])]));
     expect(unassessed.unassessedItems).toEqual([
       expect.objectContaining({
@@ -260,12 +267,12 @@ describe('analyzeDesignerPreflight', () => {
 
   it('measures vertical text as projected grapheme lines instead of horizontal source', () => {
     const fitting = analyze(doc([output([text('v', {
-      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 400, fontSize: 20,
+      text: 'SALE NOW', textOrientation: 'vertical' as const, width: 24, height: 400, fontSize: 20,
     })])]));
     expect(fitting.findings).toEqual([]);
 
     const tooShort = analyze(doc([output([text('v', {
-      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 40, fontSize: 20,
+      text: 'SALE NOW', textOrientation: 'vertical' as const, width: 24, height: 40, fontSize: 20,
     })])]));
     expect(tooShort.findings).toEqual([
       expect.objectContaining({ rule: 'text-overflow', elementId: 'v' }),
@@ -308,7 +315,7 @@ describe('analyzeDesignerPreflight', () => {
 
   it('uses measured static line extents instead of a full-width centered text box', () => {
     const result = analyze(doc([output([text('one', {
-      x: 0, y: 0, width: 1000, height: 1000, align: 'center', verticalAlign: 'middle',
+      x: 0, y: 0, width: 1000, height: 1000, align: 'center' as const, verticalAlign: 'middle' as const,
     })])]));
     expect(result.findings).toEqual([]);
     expect(result.unassessed.geometry).toBe(0);
@@ -320,9 +327,9 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'text-track', type: 'text', clips: [{
-          id: 'text-clip', text: 'Hello', x: 0, y: 100, width: 1000, height: 1000,
-          align: 'center', fontSize: 16, fill: '#ffffff', opacity: 1,
+        tracks: [{ id: 'text-track', type: 'text' as const, clips: [{
+          id: 'text-clip', startMs: 0, endMs: 5000, text: 'Hello', x: 0, y: 100, width: 1000, height: 1000,
+          align: 'center' as const, fontSize: 16, fill: '#ffffff', opacity: 1,
         }] }],
       }],
     };
@@ -354,9 +361,9 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
         tracks: [
-          { id: 'media-track', type: 'video', clips: [{ id: 'media-clip', opacity: 1 }] },
-          { id: 'text-track', type: 'text', clips: [{
-            id: 'text-clip', text: 'one two three four five six seven eight nine ten',
+          { id: 'media-track', type: 'video' as const, clips: [{ id: 'media-clip', startMs: 0, endMs: 5000, opacity: 1 }] },
+          { id: 'text-track', type: 'text' as const, clips: [{
+            id: 'text-clip', startMs: 0, endMs: 5000, text: 'one two three four five six seven eight nine ten',
             x: 100, y: 100, width: 100, height: 20, fontSize: 10, fill: '#ffffff', opacity: 1,
           }] },
         ],
@@ -375,8 +382,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'text-track', type: 'text', clips: [{
-          id: 'text-clip', text: 'ABCD', textOrientation: 'vertical',
+        tracks: [{ id: 'text-track', type: 'text' as const, clips: [{
+          id: 'text-clip', startMs: 0, endMs: 5000, text: 'ABCD', textOrientation: 'vertical' as const,
           x: 100, y: 100, width: 24, height, fontSize: 20, fill: '#ffffff', opacity: 1,
         }] }],
       }],
@@ -400,8 +407,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: word, words: [{ word, startMs: 0, endMs: 1000 }],
           x: 100, y: 100, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
         }] }],
       }],
@@ -422,8 +429,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: 'one two',
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: 'one two',
           words: [{ word: 'one', startMs: 0, endMs: 500 }, { word: 'two', startMs: 500, endMs: 1000 }],
           x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
         }] }],
@@ -440,8 +447,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: '', words: [],
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: '', words: [] as never[],
           x: 500, y: 400, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
         }] }],
       }],
@@ -457,8 +464,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: 'a very long caption without word timings',
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: 'a very long caption without word timings',
           x: 500, y: 400, width: 40, height: 200, fontSize: 10, fill: '#ffffff', opacity: 1,
         }] }],
       }],
@@ -474,8 +481,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: '123456789',
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: '123456789',
           words: [{ word: '123456789', startMs: 0, endMs: 1000 }],
           captionStyle: { preset: 'word-pop' as const },
           x: 500, y: 400, width: 50, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
@@ -494,8 +501,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: 'hello',
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: 'hello',
           words: [{ word: 'hello', startMs: 0, endMs: 1000 }],
           captionStyle: { preset: 'word-pop' as const },
           x: 500, y: 400, width: 300, height: 100, fontSize: 100, fill: '#ffffff', opacity: 1,
@@ -519,12 +526,12 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
         tracks: [
-          { id: 'text-track', type: 'text', clips: [{
-            id: 'text-clip', text: 'B', x: 103, y: 100, width: 50, height: 50,
+          { id: 'text-track', type: 'text' as const, clips: [{
+            id: 'text-clip', startMs: 0, endMs: 5000, text: 'B', x: 103, y: 100, width: 50, height: 50,
             fontSize: 10, fill: '#ffffff', opacity: 1,
           }] },
-          { id: 'caption-track', type: 'caption', clips: [{
-            id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+          { id: 'caption-track', type: 'caption' as const, clips: [{
+            id: 'caption-clip', startMs: 0, endMs: 5000, text: word, words: [{ word, startMs: 0, endMs: 1000 }],
             x: 0, y: 100, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
             textStroke: { color: '#000000', width: 8 },
           }] },
@@ -552,8 +559,8 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
-          id: 'caption-clip', text: 'a bbbbbbbbbb',
+        tracks: [{ id: 'caption-track', type: 'caption' as const, clips: [{
+          id: 'caption-clip', startMs: 0, endMs: 5000, text: 'a bbbbbbbbbb',
           words: [
             { word: 'a', startMs: 0, endMs: 1000 },
             { word: 'bbbbbbbbbb', startMs: 500, endMs: 1500 },
@@ -578,7 +585,7 @@ describe('analyzeDesignerPreflight', () => {
       outputs: [{
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
-        tracks: [{ id: 'hidden-track', type: 'text', hidden: true, clips: [{ id: 'text-clip', text: 'Hidden', fill: '#777777' }] }],
+        tracks: [{ id: 'hidden-track', type: 'text' as const, hidden: true, clips: [{ id: 'text-clip', startMs: 0, endMs: 5000, text: 'Hidden', fill: '#777777' }] }],
       }],
     };
     const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
@@ -620,8 +627,8 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
         tracks: [
-          { id: 'track-one', type: 'text', clips: [clip('clip-one')] },
-          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye')] },
+          { id: 'track-one', type: 'text' as const, clips: [clip('clip-one')] },
+          { id: 'track-two', type: 'text' as const, clips: [clip('clip-two', 'Goodbye')] },
         ],
       }],
     };
@@ -649,8 +656,8 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 5000,
         tracks: [
-          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Hello', 0, 1000)] },
-          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye', 1000, 2000)] },
+          { id: 'track-one', type: 'text' as const, clips: [clip('clip-one', 'Hello', 0, 1000)] },
+          { id: 'track-two', type: 'text' as const, clips: [clip('clip-two', 'Goodbye', 1000, 2000)] },
         ],
       }],
     };
@@ -678,9 +685,9 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 12000,
         tracks: [
-          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Welcome', 0, 5000)] },
-          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
-          { id: 'track-three', type: 'caption', clips: [clip('clip-three', 'Later', 11000, 12000)] },
+          { id: 'track-one', type: 'text' as const, clips: [clip('clip-one', 'Welcome', 0, 5000)] },
+          { id: 'track-two', type: 'text' as const, clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
+          { id: 'track-three', type: 'caption' as const, clips: [clip('clip-three', 'Later', 11000, 12000)] },
         ],
       }],
     };
@@ -700,8 +707,8 @@ describe('analyzeDesignerPreflight', () => {
         id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
         fps: 30, durationMs: 10000,
         tracks: [
-          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Welcome', 0, 5000, 2000)] },
-          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
+          { id: 'track-one', type: 'text' as const, clips: [clip('clip-one', 'Welcome', 0, 5000, 2000)] },
+          { id: 'track-two', type: 'text' as const, clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
         ],
       }],
     };
@@ -720,17 +727,17 @@ describe('analyzeDesignerPreflight', () => {
         fps: 30, durationMs: 10000,
         tracks: [{
           id: 'track-one',
-          type: 'text',
+          type: 'text' as const,
           clips: [
             {
               id: 'clip-one', text: 'Welcome', x: 100, y: 100, width: 200, height: 100,
               fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 0, endMs: 5000,
-              transitionOut: { type: 'dissolve', durationMs: 500 },
+              transitionOut: { type: 'dissolve' as const, durationMs: 500 },
             },
             {
               id: 'clip-two', text: 'Buy now', x: 100, y: 100, width: 200, height: 100,
               fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 5000, endMs: 10000,
-              transitionIn: { type: 'dissolve', durationMs: 500 },
+              transitionIn: { type: 'dissolve' as const, durationMs: 500 },
             },
           ],
         }],

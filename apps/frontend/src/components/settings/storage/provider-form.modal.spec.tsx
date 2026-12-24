@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/selector/campaign-selector', () => ({
-  CampaignSelector: () => null,
+  CampaignSelector: (): null => null,
 }));
 
 import { ProviderFormModal } from './provider-form.modal';

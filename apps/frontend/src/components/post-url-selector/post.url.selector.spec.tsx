@@ -190,7 +190,7 @@ describe('Canonical post selector', () => {
       <CanonicalHarness pickerDate={date} cache={cache} />,
     );
 
-    await openPicker(container);
+    await openPicker();
     expect(
       await screen.findByRole('button', { name: /First date blog/ }),
     ).toBeTruthy();
@@ -200,7 +200,7 @@ describe('Canonical post selector', () => {
     });
     rerender(<CanonicalHarness pickerDate={nextDate} cache={cache} />);
 
-    await openPicker(container);
+    await openPicker();
 
     expect(await screen.findByText('Loading…')).toBeTruthy();
     expect(mocks.fetch).toHaveBeenCalledWith(
@@ -225,7 +225,7 @@ describe('Canonical post selector', () => {
     mocks.fetch.mockRejectedValueOnce(new Error('Network unavailable'));
     const { container } = render(<CanonicalHarness />);
 
-    await openPicker(container);
+    await openPicker();
     expect((await screen.findByRole('alert')).textContent).toBe(
       "Couldn't load earlier posts",
     );
@@ -235,7 +235,7 @@ describe('Canonical post selector', () => {
     });
     mocks.fetch.mockImplementation(() => new Promise(() => {}));
 
-    await openPicker(container);
+    await openPicker();
 
     expect(await screen.findByText('Loading…')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -266,7 +266,7 @@ describe('Canonical post selector', () => {
     });
     const { container } = render(<CanonicalHarness />);
 
-    await openPicker(container);
+    await openPicker();
     expect((await screen.findByRole('alert')).textContent).toBe(
       "Couldn't load earlier posts",
     );
@@ -276,7 +276,7 @@ describe('Canonical post selector', () => {
     });
     mocks.fetch.mockImplementation(() => new Promise(() => {}));
 
-    await openPicker(container);
+    await openPicker();
 
     expect(await screen.findByText('Loading…')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();

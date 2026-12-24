@@ -82,21 +82,21 @@ vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () =
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 vi.mock('./context', () => ({
   useCalendar: () => ({
     integrations: mocks.integrations,
     platformNames: {},
-    campaigns: [],
+    campaigns: [] as never[],
     posts: mocks.posts,
     changeDate: mocks.changeDate,
     clearDateOverride: mocks.clearDateOverride,
     display: mocks.display,
     reloadCalendarView: mocks.reloadCalendarView,
     sets: mocks.sets,
-    signature: undefined,
+    signature: undefined as undefined,
     loading: false,
     timezone: 'UTC',
   }),
@@ -115,12 +115,12 @@ vi.mock('./helpers', () => ({
     changeColor: () => vi.fn(),
     retryPost: mocks.retryPost,
     reconnectChannel: mocks.reconnectChannel,
-    postAnalyticsDrawer: null,
+    postAnalyticsDrawer: null as null,
   }),
 }));
 
 vi.mock('./card', () => ({
-  CalendarItem: (props: any) => {
+  CalendarItem: (props: any): null => {
     mocks.cardProps = props;
     return null;
   },
@@ -142,9 +142,9 @@ function post(overrides: Record<string, any> = {}) {
     group: 'group-1',
     state: 'PUBLISHED',
     publishDate: new Date('2026-01-01T09:30:00.000Z'),
-    intervalInDays: null,
+    intervalInDays: null as null,
     integration: { id: 'integration-1', providerIdentifier: 'x' },
-    tags: [],
+    tags: [] as never[],
     ...overrides,
   };
 }
@@ -235,9 +235,9 @@ const first = {
   group: 'group-1',
   state: 'QUEUE',
   publishDate: '2030-01-02T10:15:00.000Z',
-  intervalInDays: null,
+  intervalInDays: null as null,
   integration: { id: 'integration-1', providerIdentifier: 'instagram' },
-  tags: [],
+  tags: [] as never[],
 };
 const second = {
   ...first,
@@ -429,7 +429,7 @@ describe('CalendarColumn set selection', () => {
     id: 'channel-1',
     identifier: 'x',
     name: 'Test channel',
-    picture: null,
+    picture: null as null,
   };
   const slotDate = dayjs('2030-01-02T10:00:00.000Z');
 

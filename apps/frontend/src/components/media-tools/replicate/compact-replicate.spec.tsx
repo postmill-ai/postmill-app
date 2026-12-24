@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 const fetchMock = vi.fn();
@@ -51,7 +51,7 @@ const MODELS = [
     id: 'acme/sdxl',
     name: 'SDXL',
     description: '',
-    coverImageUrl: null,
+    coverImageUrl: null as null,
     runCount: 5,
     warm: true,
     pricing: 'output',
@@ -61,7 +61,7 @@ const MODELS = [
     id: 'google/veo-3.1',
     name: 'Veo 3.1',
     description: '',
-    coverImageUrl: null,
+    coverImageUrl: null as null,
     runCount: 5,
     warm: true,
     pricing: 'output',
@@ -71,7 +71,7 @@ const MODELS = [
     id: 'bytedance/seedance-1-pro',
     name: 'Seedance 1 Pro',
     description: '',
-    coverImageUrl: null,
+    coverImageUrl: null as null,
     runCount: 5,
     warm: true,
     pricing: 'output',
@@ -82,7 +82,7 @@ const MODELS = [
 const MODEL_DETAIL = {
   id: 'acme/sdxl',
   name: 'SDXL',
-  coverImageUrl: null,
+  coverImageUrl: null as null,
   warm: true,
   versionId: 'v1',
   inputSchema: {
@@ -95,7 +95,19 @@ const MODEL_DETAIL = {
 };
 
 // Per-test override for the model detail (prompt_a/prompt_b schemas etc.).
-let modelDetail: typeof MODEL_DETAIL = MODEL_DETAIL;
+let modelDetail: Omit<typeof MODEL_DETAIL, 'inputSchema'> & {
+  inputSchema: {
+    required?: string[];
+    properties: Record<string, {
+      type: string;
+      title?: string;
+      default?: unknown;
+      enum?: unknown[];
+      format?: string;
+      items?: unknown;
+    }>;
+  };
+} = MODEL_DETAIL;
 // Per-test override for the sync run payload.
 let syncPayload: unknown = {
   status: 'succeeded',

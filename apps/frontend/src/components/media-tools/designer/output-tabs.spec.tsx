@@ -1,3 +1,5 @@
+import type { VideoOutput } from './designer.store';
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
@@ -261,7 +263,7 @@ describe('OutputTabs repeated dimensions', () => {
       const output = state.doc.outputs[0];
       state.setDoc({
         ...state.doc,
-        outputs: [{ ...output, children: output.children.map((element) => ({ ...element, productSceneProductId: undefined })) }],
+        outputs: [{ ...output, children: (output as DesignerOutput).children.map((element) => ({ ...element, productSceneProductId: undefined })) }],
       });
     });
     expect(screen.queryByText("Generated backgrounds are copied as-is. Regenerate each new format's product scene to align its cutout.")).toBeNull();
@@ -292,7 +294,7 @@ describe('OutputTabs repeated dimensions', () => {
     });
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     store.getState().setEditFormatOnly(true);
-    const secondaryId = store.getState().doc.outputs[1].children[0].id;
+    const secondaryId = (store.getState().doc.outputs[1] as DesignerOutput).children[0].id;
     store.getState().updateElement(secondaryId, { text: 'Secondary' });
     store.getState().setEditFormatOnly(false);
     render(<OutputTabs store={store} />);
@@ -302,7 +304,7 @@ describe('OutputTabs repeated dimensions', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /LinkedIn Post/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add 2 format' }));
 
-    expect(store.getState().doc.outputs.map((output) => output.children[0].text)).toEqual([
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children[0].text)).toEqual([
       'Primary', 'Secondary', 'Secondary', 'Secondary',
     ]);
   });
@@ -502,8 +504,8 @@ describe('OutputTabs duplication actions', () => {
 
     expect(store.getState().doc.outputs).toHaveLength(2);
     expect(store.getState().currentOutput).toBe(1);
-    expect(store.getState().doc.outputs[1].children[0].originId)
-      .toBe(store.getState().doc.outputs[0].children[0].originId);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].originId)
+      .toBe((store.getState().doc.outputs[0] as DesignerOutput).children[0].originId);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(onPagesContentAdded).toHaveBeenCalledTimes(1);
     act(() => store.getState().undo());
@@ -513,7 +515,7 @@ describe('OutputTabs duplication actions', () => {
   it('duplicates a video format independently from right-click without reflow', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const track = store.getState().doc.outputs[0].tracks[0];
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks[0];
     store.getState().addClip(0, track.id, {
       id: 'clip', startMs: 100, endMs: 2000, src: '/movie.mp4', x: 12, y: 24, width: 320, height: 180,
     } as never);
@@ -527,8 +529,8 @@ describe('OutputTabs duplication actions', () => {
 
     const outputs = store.getState().doc.outputs;
     expect(outputs).toHaveLength(2);
-    const sourceClip = outputs[0].tracks[0].clips[0];
-    const copyClip = outputs[1].tracks[0].clips[0];
+    const sourceClip = (outputs[0] as VideoOutput).tracks[0].clips[0];
+    const copyClip = (outputs[1] as VideoOutput).tracks[0].clips[0];
     expect(copyClip).toMatchObject({ x: 12, y: 24, width: 320, height: 180, startMs: 100, endMs: 2000 });
     expect(copyClip.id).not.toBe(sourceClip.id);
     expect(copyClip.originId).toBeUndefined();
@@ -652,7 +654,7 @@ describe('OutputTabs safe format actions', () => {
     expect(store.getState().doc.outputs).toHaveLength(1);
     expect(screen.getByRole('status').textContent).toContain('Format “X” removed');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(store.getState().doc.outputs).toHaveLength(2);
     expect(store.getState().doc.outputs[1]).toMatchObject({ formatId: 'x-post', name: 'X' });
     expect(screen.queryByRole('status')).toBeNull();
@@ -670,7 +672,7 @@ describe('OutputTabs safe format actions', () => {
     });
 
     expect(screen.queryByRole('status')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Undo', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(store.getState().doc.outputs.map((output) => output.name)).toEqual([
       'Instagram Post', 'Later edit',
     ]);
@@ -771,7 +773,7 @@ describe('OutputTabs follow-up regressions', () => {
     expect(store.getState().doc).not.toBe(sentDoc);
     expect(store.getState().history).toBe(removalHistory);
     expect(screen.getByRole('status')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(store.getState().doc.outputs).toHaveLength(2);
     expect(store.getState().doc.outputs[1].name).toBe('X');
   });
@@ -800,7 +802,7 @@ describe('OutputTabs follow-up regressions', () => {
     expect(store.getState().historyIndex).toBe(removalHistoryIndex);
     expect(store.getState().doc).toBe(store.getState().history[removalHistoryIndex]);
     expect(screen.getByRole('status')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(store.getState().doc.outputs).toHaveLength(2);
     expect(store.getState().doc.outputs[1].name).toBe('X');
   });
@@ -866,7 +868,7 @@ describe('OutputTabs capped removal history', () => {
     expect(store.getState().historyIndex).toBe(49);
     expect(store.getState().history).not.toBe(removalHistory);
     expect(screen.queryByRole('status')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Undo', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(store.getState().doc.outputs).toHaveLength(1);
     expect((store.getState().doc.outputs[0] as any).children[0].x).toBe(999);
   });
@@ -1076,12 +1078,12 @@ describe('OutputTabs KAN-111 scope and missing elements', () => {
     toasterShow.mockClear();
     act(() => { store.getState().addElement(sourceElement('local')); });
     await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Added to this format only', 'success'));
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([2, 1]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Resume linked editing' }));
     act(() => { store.getState().addElement(sourceElement('linked')); });
     await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Added to 2 linked formats', 'success'));
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([3, 2]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([3, 2]);
   });
 
   it('restores a missing QR from the marked format menu and clears the warning', async () => {

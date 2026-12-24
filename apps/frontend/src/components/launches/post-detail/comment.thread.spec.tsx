@@ -101,7 +101,7 @@ describe('CommentThread', () => {
     });
     mockFetchFn.mockResolvedValue({
       ok: true,
-      json: async () => ({ comments: [], nextCursor: undefined }),
+      json: async () => ({ comments: [] as never[], nextCursor: undefined as undefined }),
     });
     render(
       <CommentThread postId="p1" integrationId="i1" releaseId="r1" integrationName="Twitter" />
@@ -371,7 +371,7 @@ describe('CommentThread', () => {
             content: 'Parent from a later page',
           }),
         ],
-        nextCursor: undefined,
+        nextCursor: undefined as undefined,
       }),
     });
     render(

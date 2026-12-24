@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { createDesignerStore, type VideoOutput } from '../designer.store';
@@ -38,8 +39,8 @@ describe('Brand actions', () => {
     expect(applyBrandFont(store, 'Georgia')).toBe(true);
 
     const output = store.getState().doc.outputs[0];
-    expect(output.children).toHaveLength(0);
-    expect(output.pages![0].children[0]).toMatchObject({
+    expect((output as DesignerOutput).children).toHaveLength(0);
+    expect((output as DesignerOutput).pages![0].children[0]).toMatchObject({
       id: 'page-2-text', fill: '#ff0000', fontFamily: 'Georgia',
     });
   });

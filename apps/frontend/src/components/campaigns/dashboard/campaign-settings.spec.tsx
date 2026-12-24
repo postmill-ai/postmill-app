@@ -31,13 +31,13 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: openModalMock, closeAll: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
-  useOrgEntities: () => ({ data: [], isLoading: false, error: undefined }),
+  useOrgEntities: () => ({ data: [] as never[], isLoading: false, error: undefined as undefined }),
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toastShow }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('swr', () => ({ default: () => ({ data: [] }) }));
-vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({ Composer: () => null }));
+vi.mock('swr', () => ({ default: () => ({ data: [] as never[] }) }));
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({ Composer: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: Object.assign(
     (selector: any) => selector({ setCampaignId: vi.fn() }),
@@ -51,7 +51,7 @@ import { CampaignTemplatesSection } from './campaign-templates-section';
 
 const items = {
   brand: [{ id: 'b1', name: 'Brand', entityType: 'brand' as const }],
-  signature: [],
+  signature: [] as never[],
   vpn: [{ id: 'v1', name: 'VPN', entityType: 'vpn' as const }],
   llm: [{ id: 'a1', name: 'AI', entityType: 'llm' as const }],
   storage: [{ id: 's1', name: 'Storage', entityType: 'storage' as const }],
@@ -143,7 +143,7 @@ describe('campaign Settings sections', () => {
     expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Channel actions' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add items' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
     expect(screen.getByText('Launch template')).toBeTruthy();
@@ -164,7 +164,7 @@ describe('campaign Settings sections', () => {
     );
 
     expect(screen.getByRole('button', { name: /Launch template/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 
     permissionMap = { 'posts:create': false, 'posts:update': true };
@@ -173,7 +173,7 @@ describe('campaign Settings sections', () => {
     );
 
     expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Add', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   });
 

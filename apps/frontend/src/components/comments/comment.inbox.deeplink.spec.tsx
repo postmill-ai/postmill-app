@@ -28,10 +28,10 @@ vi.mock('swr', () => {
       return inboxData;
     },
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     mutate: vi.fn(),
   };
-  const empty = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
+  const empty = { data: [] as never[], isLoading: false, error: undefined as undefined, mutate: vi.fn() };
   return {
     default: (key: string) => {
       swrKeys.push(key);
@@ -55,11 +55,11 @@ vi.mock('./filters/replies.filter.bar', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 import { CommentInbox } from './comment.inbox';
@@ -115,7 +115,7 @@ describe('CommentInbox deep links', () => {
     inboxData.nextCursorId = 'c2';
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ comments: [], nextCursor: undefined }),
+      json: async () => ({ comments: [] as never[], nextCursor: undefined as undefined }),
     });
     render(<CommentInbox />);
 

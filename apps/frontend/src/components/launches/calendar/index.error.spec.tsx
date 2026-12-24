@@ -21,24 +21,24 @@ vi.mock('./month.view', () => ({ MonthView: () => <div data-testid="month-view" 
 vi.mock('./list.view', () => ({ ListView: () => <div data-testid="list-view" /> }));
 vi.mock('./range.view', () => ({ RangeView: () => <div data-testid="range-view" /> }));
 vi.mock('./mobile.view', () => ({ MobileView: () => <div data-testid="mobile-view" /> }));
-vi.mock('./legend', () => ({ CalendarLegend: () => null }));
+vi.mock('./legend', () => ({ CalendarLegend: (): null => null }));
 vi.mock('./posts-empty-state', () => ({ PostsEmptyState: () => <div data-testid="posts-empty-state" /> }));
 
 // index.tsx re-exports these leaf modules (which pull heavy deps like @mui through
 // the sidebar/header); stub them so importing `Calendar` stays light.
-vi.mock('./grid', () => ({ CalendarColumn: () => null, SetSelectionModal: () => null }));
-vi.mock('./card', () => ({ CalendarItem: () => null }));
+vi.mock('./grid', () => ({ CalendarColumn: (): null => null, SetSelectionModal: (): null => null }));
+vi.mock('./card', () => ({ CalendarItem: (): null => null }));
 vi.mock('./helpers', () => ({
-  IconButton: () => null,
-  EditSettings: () => null,
-  CopyDebug: () => null,
-  Duplicate: () => null,
-  Preview: () => null,
-  Statistics: () => null,
-  DeletePost: () => null,
+  IconButton: (): null => null,
+  EditSettings: (): null => null,
+  CopyDebug: (): null => null,
+  Duplicate: (): null => null,
+  Preview: (): null => null,
+  Statistics: (): null => null,
+  DeletePost: (): null => null,
 }));
-vi.mock('./header', () => ({ CalendarHeader: () => null }));
-vi.mock('./sidebar', () => ({ CalendarSidebar: () => null }));
+vi.mock('./header', () => ({ CalendarHeader: (): null => null }));
+vi.mock('./sidebar', () => ({ CalendarSidebar: (): null => null }));
 
 import { Calendar } from './index';
 
@@ -46,7 +46,7 @@ function ctx(overrides?: Record<string, any>) {
   return {
     display: 'week',
     customRange: false,
-    error: null,
+    error: null as null,
     loading: false,
     posts: [{ id: 'post-1' }],
     reloadCalendarView,

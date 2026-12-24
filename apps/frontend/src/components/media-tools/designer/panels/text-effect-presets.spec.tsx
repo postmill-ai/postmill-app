@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -21,7 +22,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 
 const element = {
   id: 'text-1',
@@ -69,7 +70,7 @@ describe('text effect presets', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Wave text' }));
 
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children[0].textPath).toContain('Q 100');
     expect(children[1].textPath).toContain('Q 200');
     expect(store.getState().history.length).toBe(history + 1);
@@ -95,10 +96,10 @@ describe('text effect presets', () => {
     fireEvent.mouseEnter(screen.getByRole('button', { name: 'Text shadow' }));
     fireEvent.click(screen.getByRole('button', { name: 'Text shadow' }));
     expect(store.getState().history.length).toBe(history + 1);
-    expect(store.getState().doc.outputs[0].children[0].textShadow?.blur).toBe(8);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textShadow?.blur).toBe(8);
     expect(store.getState().previewPatches).toBeNull();
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children[0].textShadow).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textShadow).toBeUndefined();
   });
 
   it('clears only the projection when the previewing inspector unmounts', () => {
@@ -118,12 +119,12 @@ describe('text effect presets', () => {
   it('restores the preview baseline before a real store edit', () => {
     const store = createDesignerStore();
     store.getState().addElement({ ...element, fontSize: 32 });
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().previewElements({ [id]: { fontSize: 72 } });
 
     store.getState().updateElement(id, { fill: '#abcdef' });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       fontSize: 32,
       fill: '#abcdef',
     });
@@ -137,13 +138,13 @@ describe('text effect presets', () => {
     for (const name of ['Arc text', 'Wave text', 'Circle text', 'Text shadow']) {
       fireEvent.click(screen.getByRole('button', { name }));
     }
-    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
-    expect(store.getState().doc.outputs[0].children[0].type).toBe('text');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].type).toBe('text');
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children[0].textShadow).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textShadow).toBeUndefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Circle text' }));
-    const current = store.getState().doc.outputs[0].children[0];
+    const current = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(current.textPath).toBeUndefined();
     expect(current.curve).toBe(0);
     expect(current.styles).toEqual(element.styles);
@@ -167,7 +168,7 @@ describe('text effect presets', () => {
     fireEvent.click(shadow);
     fireEvent.click(outline);
 
-    let current = store.getState().doc.outputs[0].children[0];
+    let current = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(wave.getAttribute('aria-pressed')).toBe('true');
     expect(shadow.getAttribute('aria-pressed')).toBe('true');
     expect(outline.getAttribute('aria-pressed')).toBe('true');
@@ -176,7 +177,7 @@ describe('text effect presets', () => {
     expect(current.styles).toEqual(element.styles);
 
     fireEvent.click(wave);
-    current = store.getState().doc.outputs[0].children[0];
+    current = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(current.textPath).toBeUndefined();
     expect(current.curve).toBe(0);
     expect(current.textShadow).toBeDefined();
@@ -192,15 +193,15 @@ describe('text effect presets', () => {
     const second = { ...element, id: 'text-2', width: 800, height: 200 };
     store.getState().addElement({ ...element, ...textEffectPatch('wave', element) });
     store.getState().addElement(second);
-    const selected = store.getState().doc.outputs[0].children;
+    const selected = (store.getState().doc.outputs[0] as DesignerOutput).children;
     render(<TextEffectPresets store={store} textElements={selected} />);
 
     const wave = screen.getByRole('button', { name: 'Wave text' });
     expect(wave.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(wave);
-    expect(store.getState().doc.outputs[0].children.every((child) => isTextEffectActive('wave', child))).toBe(true);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.every((child) => isTextEffectActive('wave', child))).toBe(true);
     fireEvent.click(wave);
-    expect(store.getState().doc.outputs[0].children.every((child) => child.textPath === undefined)).toBe(true);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.every((child) => child.textPath === undefined)).toBe(true);
   });
 
   it('previews and clears every effect in one undoable commit without changing text formatting', () => {
@@ -231,7 +232,7 @@ describe('text effect presets', () => {
     expect(store.getState().previewPatches).toBeNull();
 
     fireEvent.click(clear);
-    const current = store.getState().doc.outputs[0].children[0];
+    const current = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(current).toMatchObject({ curve: 0, fill: '#123456', richText: [{ text: 'Effect', fontWeight: 700 }] });
     expect(current.textPath).toBeUndefined();
     expect(current.fillGradient).toBeUndefined();
@@ -242,7 +243,7 @@ describe('text effect presets', () => {
     expect(clear).toHaveProperty('disabled', true);
 
     store.getState().undo();
-    const restored = store.getState().doc.outputs[0].children[0];
+    const restored = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(restored.curve).toBe(30);
     expect(restored.fillGradient).toBeDefined();
     expect(restored.textStroke).toBeDefined();
@@ -260,14 +261,14 @@ describe('text effect presets', () => {
     fireEvent.click(custom);
     const input = screen.getByRole('textbox', { name: 'Custom' });
     fireEvent.change(input, { target: { value: 'M 0,0 L 20,20' } });
-    expect(store.getState().doc.outputs[0].children[0].textPath).toBe('M 0,0 L 20,20');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textPath).toBe('M 0,0 L 20,20');
     expect(custom.getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.mouseEnter(custom);
     expect(store.getState().previewPatches?.[element.id].textPath).toBeUndefined();
     fireEvent.mouseLeave(custom);
     fireEvent.click(custom);
-    expect(store.getState().doc.outputs[0].children[0].textPath).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textPath).toBeUndefined();
   });
 
   it('labels effect commits, including slider releases, as edit_text_effects', () => {
@@ -294,11 +295,11 @@ describe('text effect presets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Text shadow' }));
     fireEvent.change(screen.getByRole('slider', { name: 'Blur' }), { target: { value: '12' } });
     fireEvent.blur(screen.getByRole('slider', { name: 'Blur' }));
-    expect(store.getState().doc.outputs[0].children[0].textShadow?.blur).toBe(12);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textShadow?.blur).toBe(12);
 
     fireEvent.click(screen.getByRole('switch', { name: 'Outline' }));
-    expect(store.getState().doc.outputs[0].children[0].textStroke).toEqual({ color: '#000000', width: 2 });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textStroke).toEqual({ color: '#000000', width: 2 });
     fireEvent.click(screen.getByRole('switch', { name: 'Outline' }));
-    expect(store.getState().doc.outputs[0].children[0].textStroke).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].textStroke).toBeUndefined();
   });
 });

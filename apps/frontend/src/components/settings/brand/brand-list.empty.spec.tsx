@@ -16,7 +16,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => allowed }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [], isLoading: false, mutate: vi.fn() }),
+  useBrands: () => ({ data: [] as never[], isLoading: false, mutate: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal }),

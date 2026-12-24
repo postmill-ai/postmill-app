@@ -520,7 +520,7 @@ describe('proxy invite join', () => {
 
 describe('proxy NOT_SECURED cookie hardening', () => {
   const setEnv = (nodeEnv: string, notSecured: string) => {
-    process.env.NODE_ENV = nodeEnv;
+    Reflect.set(process.env, 'NODE_ENV', nodeEnv);
     process.env.NOT_SECURED = notSecured;
   };
 

@@ -40,7 +40,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/redirect', () => ({
-  Redirect: () => null,
+  Redirect: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({

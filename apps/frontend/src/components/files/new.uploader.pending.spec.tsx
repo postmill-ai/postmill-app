@@ -84,7 +84,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({
     plugin: class {},
@@ -130,7 +130,7 @@ const file = (name: string) => ({
 // Shape Uppy hands to the `complete` handler after a Transloadit batch.
 const transloaditComplete = (id: string, name: string, order = 0) => ({
   successful: [{ id, meta: { addedOrder: String(order) }, response: { body: {} } }],
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -151,7 +151,7 @@ const savedMedia = (id: string, name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
 });
 

@@ -20,7 +20,7 @@ const videoDoc = {
   mode: 'video' as const,
   outputs: [{
     id: 'output-1', formatId: 'custom', name: 'Square', width: 400, height: 400,
-    fps: 30, durationMs: 2000, tracks: [],
+    fps: 30, durationMs: 2000, tracks: [] as never[],
   }],
 };
 const conversionResult = {
@@ -58,9 +58,11 @@ const makeStore = () => {
 
 const makeAutosave = () => ({
   save: vi.fn(),
-  saveNow: vi.fn(async () => 'persisted' as const),
+  saveNow: vi.fn(async (): Promise<'persisted' | 'skipped' | 'failed'> => 'persisted'),
   ensureCreated: vi.fn(async () => 'source-1'),
   createInFlight: vi.fn(() => null),
+  invalidatePendingWrites: vi.fn(),
+  persistRestored: vi.fn(async () => 'persisted' as const),
 });
 
 describe('EditAsVideoDialog', () => {

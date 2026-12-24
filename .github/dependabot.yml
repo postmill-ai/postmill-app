@@ -6,7 +6,10 @@
 version: 2
 updates:
   - package-ecosystem: "npm" # See documentation for possible values
-    directory: "/" # Location of package manifests
+    directories: # Locations of package manifests
+      - "/"
+      - "/e2e"
+      - "/docs"
     cooldown:
       default-days: 1
     schedule:

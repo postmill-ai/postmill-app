@@ -23,13 +23,13 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }));
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [] }),
+  useBrands: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: ({ onConfirm }: { onConfirm: (items: unknown[]) => void }) => ({
     open: () => onConfirm([reference]),
     close: vi.fn(),
-    element: null,
+    element: null as null,
   }),
 }));
 vi.mock('./ai-designer-attachments', async (importOriginal) => ({
@@ -64,7 +64,7 @@ describe('AI Designer reference roles', () => {
   it('passes directly attached document IDs in the start payload', async () => {
     render(<AiDesignerStart onStart={onStart} isConnected />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Prompt', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt' }));
     fireEvent.change(screen.getByLabelText('Attach files'), {
       target: { files: [new File(['brief'], 'brief.pdf', { type: 'application/pdf' })] },
     });

@@ -16,7 +16,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: undefined, error: undefined, isLoading: true, mutate: vi.fn() }),
+  default: () => ({ data: undefined as undefined, error: undefined as undefined, isLoading: true, mutate: vi.fn() }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -48,7 +48,7 @@ const makeJobs = (overrides: Partial<any>[] = []) => ({
       operation: 'video',
       status: 'completed',
       artifactUrl: 'https://example.com/result.png',
-      error: null,
+      error: null as null,
       createdAt: new Date(Date.now() - 1000 * 60 * 5).toISOString(),
       ...overrides[0],
     },
@@ -67,7 +67,7 @@ const makeJobs = (overrides: Partial<any>[] = []) => ({
       provider: 'pika',
       operation: 'video',
       status: 'failed',
-      artifactUrl: null,
+      artifactUrl: null as null,
       error: 'Generation failed',
       createdAt: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(),
       ...overrides[2],

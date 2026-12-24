@@ -51,7 +51,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useRoles: () => ({ data: [] }),
+  useRoles: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
@@ -63,7 +63,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/manage-roles.modal', () => ({
-  ManageRolesModal: () => null,
+  ManageRolesModal: (): null => null,
 }));
 
 vi.mock('copy-to-clipboard', () => ({ default: mocks.copy }));

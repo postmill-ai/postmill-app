@@ -45,7 +45,7 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
     data: {
       org: {
         checkoutMode: 'embedded',
-        manageUrl: null,
+        manageUrl: null as null,
         capabilities: {
           periodEndCancel: true,
           planChange: true,
@@ -74,9 +74,9 @@ const rawUser = (tier: string) => ({
   allowTrial: false,
   impersonate: false,
   isTrailing: false,
-  streakSince: null,
+  streakSince: null as null,
   setupCompleted: true,
-  profile: null,
+  profile: null as null,
 });
 
 let rawTier = 'TEAM';
@@ -90,7 +90,7 @@ const currentSubscription = () => ({
   period: 'MONTHLY',
   totalChannels: 10,
   isLifetime: false,
-  cancelAt: null,
+  cancelAt: null as null,
   provider: 'stripe',
   pendingTier,
 });

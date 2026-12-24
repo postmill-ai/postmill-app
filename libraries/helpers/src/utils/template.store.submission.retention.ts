@@ -1,5 +1,3 @@
-// Locale noun forms (notably ar/ru/pl) match these values; re-check every
-// retention translation if either number changes.
 export const TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS = {
   image: 7,
   video: 35,
@@ -12,3 +10,11 @@ export const templateStoreSubmissionExpiryMs = (mode: string) =>
   24 *
   3600 *
   1000;
+
+export const templateStoreSubmissionRetentionLabel = (
+  days: number = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image,
+  videoDays: number = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video,
+) =>
+  `${days} ${days === 1 ? 'day' : 'days'} (${videoDays} ${
+    videoDays === 1 ? 'day' : 'days'
+  } for video submissions)`;

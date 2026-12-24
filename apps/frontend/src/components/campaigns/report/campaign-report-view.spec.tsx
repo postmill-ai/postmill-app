@@ -23,10 +23,10 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
-  LineChart: () => null,
+  LineChart: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/analytics/charts/bar.chart', () => ({
-  BarChart: () => null,
+  BarChart: (): null => null,
 }));
 
 import { CampaignReportView } from './campaign-report-view';
@@ -42,10 +42,10 @@ const report = {
     avgComments: 0,
     clickTotal: 0,
   },
-  posts: [],
+  posts: [] as never[],
   channelBreakdown: {},
   itemInventory: {},
-  goals: [],
+  goals: [] as never[],
 };
 
 const manualCopyWarning =

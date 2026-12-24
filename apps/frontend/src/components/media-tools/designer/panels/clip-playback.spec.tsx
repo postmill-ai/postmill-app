@@ -1,3 +1,5 @@
+import type { VideoOutput } from '../designer.store';
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -25,9 +27,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null as null }),
 }));
-vi.mock('./font-family-picker', () => ({ FontFamilyPicker: () => null }));
+vi.mock('./font-family-picker', () => ({ FontFamilyPicker: (): null => null }));
 
 const makeStore = (trackType: 'video' | 'audio' | 'text' = 'video') => {
   const store = createDesignerStore();
@@ -73,12 +75,12 @@ describe('ClipInspector playback controls', () => {
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
 
     fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].reverse).toBe(true);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].reverse).toBe(true);
 
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].volume).toBe(0);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].volume).toBe(0);
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].volume).toBe(0.4);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].volume).toBe(0.4);
   });
 
   it('restores the selected clip volume rather than the previously edited clip volume', () => {
@@ -86,13 +88,13 @@ describe('ClipInspector playback controls', () => {
     const second = render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-2" />);
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[1].volume).toBe(0.8);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[1].volume).toBe(0.8);
     second.unmount();
 
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].volume).toBe(0.4);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].volume).toBe(0.4);
   });
 
   it('removes volume keyframes when muting so playback cannot continue audibly', () => {
@@ -104,7 +106,7 @@ describe('ClipInspector playback controls', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
 
-    const clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.volume).toBe(0);
     expect(clip.keyframes).toEqual([]);
   });
@@ -115,7 +117,7 @@ describe('ClipInspector playback controls', () => {
 
     expect(screen.queryByRole('switch', { name: 'Original audio' })).toBeNull();
     fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].reverse).toBe(true);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].reverse).toBe(true);
   });
 
   it('leaves Inspector values untouched on a locked track and restores editing after unlock', () => {
@@ -126,15 +128,15 @@ describe('ClipInspector playback controls', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'X', exact: true }), { target: { value: '120' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'X' }), { target: { value: '120' } });
 
-    const lockedClip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const lockedClip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(lockedClip).toMatchObject({ reverse: false, volume: 0.4, x: 100 });
     expect(store.getState().history).toHaveLength(historyBefore);
 
     act(() => store.getState().setTrackLocked(0, 'track-1', false));
     fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].reverse).toBe(true);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].reverse).toBe(true);
   });
 
   it('keeps entrance, emphasis, and exit presets independently selected', () => {
@@ -142,14 +144,14 @@ describe('ClipInspector playback controls', () => {
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
     const initialHistory = store.getState().history.length;
 
-    fireEvent.click(screen.getByRole('button', { name: 'Fade Up', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Pulse', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Fade Out', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pulse' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Out' }));
 
     for (const name of ['Fade Up', 'Pulse', 'Fade Out']) {
-      expect(screen.getByRole('button', { name, exact: true }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('true');
     }
-    const clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(matchTextAnimationPresets(clip, true)).toEqual({
       entrance: 'Fade Up',
       emphasis: 'Pulse',
@@ -157,11 +159,11 @@ describe('ClipInspector playback controls', () => {
     });
     expect(store.getState().history.length).toBe(initialHistory + 3);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pulse', exact: true }));
-    expect(screen.getByRole('button', { name: 'Pulse', exact: true }).getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByRole('button', { name: 'Fade Up', exact: true }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Fade Out', exact: true }).getAttribute('aria-pressed')).toBe('true');
-    const cleared = store.getState().doc.outputs[0].tracks[0].clips[0];
+    fireEvent.click(screen.getByRole('button', { name: 'Pulse' }));
+    expect(screen.getByRole('button', { name: 'Pulse' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Fade Up' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Fade Out' }).getAttribute('aria-pressed')).toBe('true');
+    const cleared = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(matchTextAnimationPresets(cleared, true)).toEqual({
       entrance: 'Fade Up',
       exit: 'Fade Out',
@@ -172,21 +174,21 @@ describe('ClipInspector playback controls', () => {
   it('switches a newly applied continuous effect to one-shot and back with one history entry each', () => {
     const store = makeStore('text');
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Fade Up', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Pulse', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pulse' }));
     const initialHistory = store.getState().history.length;
     const repeat = screen.getByRole('checkbox', { name: 'Repeat animation' });
     expect(repeat).toHaveProperty('checked', true);
 
     fireEvent.click(repeat);
-    let frames = store.getState().doc.outputs[0].tracks[0].clips[0].keyframes ?? [];
+    let frames = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes ?? [];
     expect(frames.filter((frame) => frame.animationPreset?.category === 'emphasis')
       .every((frame) => frame.animationPreset?.loop === undefined)).toBe(true);
     expect(frames.find((frame) => frame.animationPreset?.category === 'entrance')?.animationPreset?.loop).toBeUndefined();
     expect(store.getState().history.length).toBe(initialHistory + 1);
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Repeat animation' }));
-    frames = store.getState().doc.outputs[0].tracks[0].clips[0].keyframes ?? [];
+    frames = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes ?? [];
     expect(frames.filter((frame) => frame.animationPreset?.category === 'emphasis')
       .every((frame) => frame.animationPreset?.loop === true)).toBe(true);
     expect(store.getState().history.length).toBe(initialHistory + 2);
@@ -205,11 +207,11 @@ describe('ClipInspector playback controls', () => {
     });
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
 
-    const swing = screen.getByRole('button', { name: 'Swing', exact: true });
+    const swing = screen.getByRole('button', { name: 'Swing' });
     expect(swing.getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByRole('checkbox', { name: 'Repeat animation' })).toBeNull();
     fireEvent.click(swing);
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].keyframes).toEqual([]);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes).toEqual([]);
   });
 });
 
@@ -217,12 +219,12 @@ describe('ClipInspector combined keyframe editing', () => {
   const renderCombined = () => {
     const store = makeStore('text');
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Fade Up', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Pulse', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pulse' }));
     return store;
   };
   const frames = (store: ReturnType<typeof makeStore>) =>
-    store.getState().doc.outputs[0].tracks[0].clips[0].keyframes ?? [];
+    (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes ?? [];
 
   it('adds a property without dropping the existing preset tag', () => {
     const store = renderCombined();
@@ -230,7 +232,7 @@ describe('ClipInspector combined keyframe editing', () => {
 
     const updated = frames(store);
     expect(updated.every((frame) => frame.animationPreset)).toBe(true);
-    const clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(interpolateKeyframes(clip, 3000).opacity).toBe(1);
     expect(interpolateKeyframes(clip, 3000).y).toBe(200);
   });
@@ -272,19 +274,19 @@ describe('ClipInspector combined keyframe editing', () => {
 
   it('moves the composed result exactly once when Inspector base X/Y changes', () => {
     const store = renderCombined();
-    fireEvent.click(screen.getByRole('button', { name: 'Fade Out', exact: true }));
-    const beforeClip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    fireEvent.click(screen.getByRole('button', { name: 'Fade Out' }));
+    const beforeClip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     const before = interpolateKeyframes(beforeClip, 3000);
 
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'X', exact: true }), { target: { value: '105' } });
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Y', exact: true }), { target: { value: '205' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'X' }), { target: { value: '105' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Y' }), { target: { value: '205' } });
 
-    const updated = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const updated = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     const after = interpolateKeyframes(updated, 3000);
     expect(after.x).toBeCloseTo(before.x + 5, 6);
     expect(after.y).toBeCloseTo(before.y + 5, 6);
     for (const name of ['Fade Up', 'Pulse', 'Fade Out']) {
-      expect(screen.getByRole('button', { name, exact: true }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('true');
     }
   });
 

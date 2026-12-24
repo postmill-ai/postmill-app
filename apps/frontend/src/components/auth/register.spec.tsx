@@ -17,7 +17,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
 }));
 vi.mock('@postmill-ai/frontend/components/auth/login', () => ({
-  useAuthProviders: () => ({ data: { providers: [] }, error: undefined }),
+  useAuthProviders: () => ({ data: { providers: [] as never[] }, error: undefined as undefined }),
   providerComponents: {},
 }));
 vi.mock('@postmill-ai/helpers/utils/use.fire.events', () => ({
@@ -26,7 +26,7 @@ vi.mock('@postmill-ai/helpers/utils/use.fire.events', () => ({
 vi.mock('@postmill-ai/react/helpers/use.track', () => ({
   useTrack: () => mocks.track,
 }));
-vi.mock('react-use-cookie', () => ({ default: () => [undefined] }));
+vi.mock('react-use-cookie', () => ({ default: (): undefined[] => [undefined] }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: { error?: string }) =>
     fallback.replace('{{error}}', String(params?.error)),
@@ -50,7 +50,7 @@ describe('RegisterAfter', () => {
     mocks.track.mockReset();
     mocks.fetch.mockResolvedValue({
       status: 200,
-      headers: { get: () => null },
+      headers: { get: (): null => null },
     });
     mocks.track.mockResolvedValue(undefined);
   });

@@ -351,7 +351,7 @@ describe('MediaMessage Edit in Designer', () => {
       kind: 'media',
       content: { kind: 'media', items },
       createdAt: new Date().toISOString(),
-    }) as AiDesignerMessagePayload;
+    }) as unknown as AiDesignerMessagePayload;
 
   const renderMedia = (items: Record<string, unknown>[]) =>
     render(

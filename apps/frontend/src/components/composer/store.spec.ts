@@ -120,7 +120,7 @@ describe('useLaunchStore', () => {
           key: 'post-key-1',
           content: 'Existing post',
           delay: 0,
-          media: [],
+          media: [] as never[],
         },
       ];
 
@@ -482,8 +482,8 @@ describe('useLaunchStore Designer assignments', () => {
   it('carries catalogs and manual choices with their media when thread items reorder', () => {
     const store = useLaunchStore;
     store.getState().setGlobalValue([
-      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
-      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+      { id: 'value-1', key: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-2', key: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
     ]);
     const attachmentKey = designAttachmentKey('value-1', 'file-ig');
     store.getState().setDesignAttachment(attachmentKey, catalog as any);
@@ -520,9 +520,9 @@ describe('useLaunchStore Designer assignments', () => {
   it('carries catalogs and manual choices with surviving media when an earlier thread item is deleted', () => {
     const store = useLaunchStore;
     store.getState().setGlobalValue([
-      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
-      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
-      { id: 'value-3', content: 'Third', delay: 0, media: [{ id: 'other', path: '/other.png' }] },
+      { id: 'value-1', key: 'value-1', content: 'First', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+      { id: 'value-2', key: 'value-2', content: 'Second', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-3', key: 'value-3', content: 'Third', delay: 0, media: [{ id: 'other', path: '/other.png' }] },
     ]);
     const attachmentKey = designAttachmentKey('value-2', 'file-ig');
     store.getState().setDesignAttachment(attachmentKey, catalog as any);
@@ -555,8 +555,8 @@ describe('useLaunchStore Designer assignments', () => {
   it('drops a deleted thread item\'s catalogs and manual choices', () => {
     const store = useLaunchStore;
     store.getState().setGlobalValue([
-      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
-      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+      { id: 'value-1', key: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-2', key: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
     ]);
     const attachmentKey = designAttachmentKey('value-1', 'file-ig');
     store.getState().setDesignAttachment(attachmentKey, catalog as any);
@@ -574,9 +574,9 @@ describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
   it('keeps ids pinned to slot position while content shifts up', () => {
     const store = useLaunchStore;
     store.getState().setGlobalValue([
-      { id: 'id-1', content: 'A', delay: 0, media: [] },
-      { id: 'id-2', content: 'B', delay: 0, media: [] },
-      { id: 'id-3', content: 'C', delay: 0, media: [] },
+      { id: 'id-1', key: 'id-1', content: 'A', delay: 0, media: [] },
+      { id: 'id-2', key: 'id-2', content: 'B', delay: 0, media: [] },
+      { id: 'id-3', key: 'id-3', content: 'C', delay: 0, media: [] },
     ]);
 
     store.getState().deleteGlobalValue(1);

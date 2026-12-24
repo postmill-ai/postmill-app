@@ -39,19 +39,19 @@ vi.mock('swr', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/manage.modal', () => ({
-  ManageModal: () => null,
+  ManageModal: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
-  LoadingComponent: () => null,
+  LoadingComponent: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/guided-tour/registration', () => ({
-  useGuidedTourRegistration: () => undefined,
+  useGuidedTourRegistration: (): undefined => undefined,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/no-channels-banner', () => ({
-  ComposerNoChannelsBanner: () => null,
+  ComposerNoChannelsBanner: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({

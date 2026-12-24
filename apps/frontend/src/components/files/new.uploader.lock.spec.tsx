@@ -94,7 +94,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], currentUploads: this.currentUploads };
+      return { files: this.files, info: [] as never[], currentUploads: this.currentUploads };
     }
 
     addFile(file: any) {
@@ -140,7 +140,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -202,7 +202,7 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
     }),
 }));
 vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
-  useUppyDashboardA11y: () => undefined,
+  useUppyDashboardA11y: (): undefined => undefined,
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -222,7 +222,7 @@ const savedMedia = (name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
 });
 
@@ -255,7 +255,7 @@ const transloaditComplete = (
     meta: { addedOrder: String(order ?? index) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       ok: 'ASSEMBLY_COMPLETE',
@@ -276,11 +276,11 @@ const localComplete = (entries: Array<{ id: string; name: string }>) => ({
     meta: { addedOrder: '0' },
     response: { body: savedMedia(name) },
   })),
-  failed: [],
+  failed: [] as never[],
 });
 
 const failedComplete = (id: string) => ({
-  successful: [],
+  successful: [] as never[],
   failed: [{ id, meta: { addedOrder: '0' }, error: 'rejected' }],
 });
 

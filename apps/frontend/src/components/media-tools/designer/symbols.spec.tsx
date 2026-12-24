@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import React from 'react';
@@ -25,7 +26,7 @@ vi.mock('../use-media-picker', () => ({
     openWith: () => {},
     close: () => {},
     isOpen: false,
-    element: null,
+    element: null as null,
   }),
 }));
 
@@ -42,7 +43,7 @@ const el = (over: Partial<DesignerElement>): DesignerElement =>
   }) as DesignerElement;
 
 const children = (store: ReturnType<typeof createDesignerStore>) =>
-  store.getState().doc.outputs[0].children as DesignerElement[];
+  (store.getState().doc.outputs[0] as DesignerOutput).children as DesignerElement[];
 
 describe('createSymbol', () => {
   const withTwo = () => {

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
@@ -160,8 +161,7 @@ describe('collaboration Yjs contract', () => {
     sendUpdate(ydoc, doc, last);
 
     const docMap = ydoc.getMap(Y_DOC);
-    const yClip = docMap
-      .get('outputs')
+    const yClip = (docMap.get('outputs') as Y.Array<Y.Map<any>>)
       ?.toArray()[0]
       ?.get('tracks')
       ?.toArray()[0]
@@ -189,7 +189,7 @@ describe('collaboration Yjs contract', () => {
       name: 'Pulse',
       category: 'emphasis' as const,
       loop: true,
-      base: { x: 0, y: 0, width: 400, height: 300, rotation: 0 },
+      base: { x: 0, y: 0, width: 400, height: 300, rotation: 0, fontSize: 16 },
     };
     (doc.outputs[0] as VideoOutput).tracks[0].clips[0].keyframes = [
       { tMs: 0, props: { width: 400 }, animationPreset },
@@ -223,8 +223,7 @@ describe('collaboration Yjs contract', () => {
     sendUpdate(ydoc, doc, last);
 
     const docMap = ydoc.getMap(Y_DOC);
-    const yKeyframe = () => docMap
-      .get('outputs')
+    const yKeyframe = () => (docMap.get('outputs') as Y.Array<Y.Map<any>>)
       ?.toArray()[0]
       ?.get('tracks')
       ?.toArray()[0]
@@ -447,8 +446,7 @@ describe('collaboration Yjs contract', () => {
     sendUpdate(ydoc, doc, last);
 
     const docMap = ydoc.getMap(Y_DOC);
-    const yClip = () => docMap
-      .get('outputs')
+    const yClip = () => (docMap.get('outputs') as Y.Array<Y.Map<any>>)
       ?.toArray()[0]
       ?.get('tracks')
       ?.toArray()[0]
@@ -504,21 +502,21 @@ describe('collaboration Yjs contract', () => {
     store.getState().beginGesture();
     store.getState().updateElementsEphemeral([{ id: 'moving', updates: { x: 65 } }]);
     const remote = deepClone(before);
-    remote.outputs[0].children[1].x = 350;
+    (remote.outputs[0] as DesignerOutput).children[1].x = 350;
     remote.outputs[0].name = 'Remote output name';
 
     applyRemoteDoc(store, remote);
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(65);
-    expect(store.getState().doc.outputs[0].children[1].x).toBe(350);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(65);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[1].x).toBe(350);
     expect(store.getState().doc.outputs[0].name).toBe('Remote output name');
-    expect(before.outputs[0].children[0].x).toBe(10);
+    expect((before.outputs[0] as DesignerOutput).children[0].x).toBe(10);
 
     store.getState().commitElementGesture([{ id: 'moving', updates: { x: 65 } }]);
     store.getState().endGesture();
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(65);
-    expect(store.getState().doc.outputs[0].children[1].x).toBe(350);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(65);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[1].x).toBe(350);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(10);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(10);
   });
 
   it('holds selected clip geometry and keyframes without discarding other remote clip edits', () => {
@@ -658,7 +656,7 @@ describe('collaboration Yjs contract', () => {
     Y.applyUpdate(peer, sendUpdate(source, doc, last));
     const rebuilt = rebuildDocFromY(peer.getMap(Y_DOC))!;
     expect((rebuilt.outputs[0] as VideoOutput).frozen).toBeUndefined();
-    expect(peer.getMap(Y_DOC).get('outputs')?.toArray()[0].has('frozen')).toBe(false);
+    expect((peer.getMap(Y_DOC).get('outputs') as Y.Array<Y.Map<any>>)?.toArray()[0].has('frozen')).toBe(false);
   });
 
   it('round-trips track, output and document fields', () => {
@@ -752,7 +750,7 @@ describe('collaboration Yjs contract', () => {
     doc.outputs[0] = { ...output, markers: undefined, bg: undefined };
     (doc.outputs[0] as VideoOutput).tracks[0].name = undefined;
     sendUpdate(ydoc, doc, last);
-    const yOutput = docMap.get('outputs')?.toArray()[0];
+    const yOutput = (docMap.get('outputs') as Y.Array<Y.Map<any>>)?.toArray()[0];
     expect(yOutput.has('markers')).toBe(false);
     expect(yOutput.has('bg')).toBe(false);
     expect(yOutput.get('tracks').toArray()[0].has('name')).toBe(false);

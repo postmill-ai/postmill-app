@@ -42,7 +42,7 @@ let inboxResult: {
   mutate: ReturnType<typeof vi.fn>;
 };
 const swrKeys: string[] = [];
-const emptyResult = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
+const emptyResult = { data: [] as never[], isLoading: false, error: undefined as undefined, mutate: vi.fn() };
 
 vi.mock('swr', () => ({
   default: (key: string | null, fetcher: (key: string) => Promise<unknown>) => {
@@ -80,7 +80,7 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 import { CommentInbox } from './comment.inbox';

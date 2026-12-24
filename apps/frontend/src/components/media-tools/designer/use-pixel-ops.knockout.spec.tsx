@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type DesignerElement } from './designer.store';
@@ -70,16 +71,16 @@ describe('first smart filter after a subject knockout', () => {
     const store = createDesignerStore();
     const knockedOut = await postKnockoutElement();
     store.getState().addElement({ ...knockedOut, id: '' });
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().setSelectedIds([id]);
     const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
 
     await act(async () => result.current.onFilter('blur'));
     await waitFor(() =>
-      expect(store.getState().doc.outputs[0].children[0].src).toBe('/baked.png')
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/baked.png')
     );
 
-    const element = store.getState().doc.outputs[0].children[0] as DesignerElement;
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0] as DesignerElement;
     expect(element.smartFilters).toEqual([{ id: 'blur', params: {} }]);
     expect(element.originalSrc).toBe('/uploads/cut.png');
     expect(element.originalFileId).toBe('cut-file');

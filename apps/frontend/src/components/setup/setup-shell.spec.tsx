@@ -65,11 +65,11 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/top.tip', () => ({
-  ToolTip: () => null,
+  ToolTip: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  Toaster: () => null,
+  Toaster: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/mantine.wrapper', () => ({

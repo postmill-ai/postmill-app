@@ -190,7 +190,7 @@ describe('DesignPreviewView', () => {
         publicMode
       />,
     );
-    expect(await screen.findByRole('img', { name: 'Smith & Co — Page 1', exact: true })).toBeTruthy();
+    expect(await screen.findByRole('img', { name: 'Smith & Co — Page 1' })).toBeTruthy();
     expect(screen.getByText(/^Approved by O'Brien & Co on .+\.$/)).toBeTruthy();
   });
 

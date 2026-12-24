@@ -18,16 +18,16 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.f
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
-const inboxData = { comments: [] };
+const inboxData = { comments: [] as never[] };
 const emptyData: any[] = [];
 vi.mock('swr', () => ({
   default: (key: string | null) =>
     key?.startsWith('/posts/inbox')
-      ? { data: inboxData, isLoading: false, error: undefined, mutate: vi.fn() }
-      : { data: emptyData, isLoading: false, error: undefined, mutate: vi.fn() },
+      ? { data: inboxData, isLoading: false, error: undefined as undefined, mutate: vi.fn() }
+      : { data: emptyData, isLoading: false, error: undefined as undefined, mutate: vi.fn() },
 }));
-vi.mock('./comment.card', () => ({ CommentCard: () => null }));
-vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: () => null }));
+vi.mock('./comment.card', () => ({ CommentCard: (): null => null }));
+vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: (): null => null }));
 const customFields = [
   {
     key: 'service',
@@ -63,7 +63,7 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
   useIntegrationList: () => ({ data: channels }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 const reconnectProps = vi.hoisted(
   () => [] as Array<{
