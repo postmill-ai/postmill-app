@@ -1,3 +1,6 @@
+// Vendored in postmill-app and postmill-templates: keep this file byte-identical in both
+// repositories, port every change to both in the same change set, and run
+// `node --test tools/check-lockfile-policy.test.mjs` in each (see AGENTS.md).
 const flowParts = (value) => {
   const parts = [];
   let start = 0;
