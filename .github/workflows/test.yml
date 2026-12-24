@@ -240,6 +240,9 @@ jobs:
             --to-schema-datamodel libraries/nestjs-libraries/src/database/prisma/schema.prisma \
             --exit-code
 
+      - name: Vendored lockfile sync unit tests
+        run: node --test tools/check-vendored-lockfile-sync.test.mjs
+
       - name: Database tooling unit tests
         run: node --test tools/db/schema-destructive-guard.test.mjs tools/db/entrypoint-migrations.test.mjs tools/db/migration-timestamp-guard.test.mjs
 
