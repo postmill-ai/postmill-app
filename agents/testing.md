@@ -404,9 +404,11 @@ explicit authorization and no automatic retries.
   (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
   code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
   before upload.
-  The Docker workflow builds and smoke-tests the production image for pull requests touching its
-  Dockerfile, build context configuration, or pnpm lockfiles. It loads the image locally and never
-  logs into or pushes to a registry; newer PR commits cancel the previous run.
+  The Docker workflow detects changes to the production, development, development-live, and render
+  Dockerfiles and builds each affected image. Shared build inputs select all four; production also
+  runs the entrypoint smoke test. Images are loaded locally without a registry login or push. This
+  check is advisory because it is path-filtered and not required. Newer PR commits cancel the
+  previous run.
 
 ### Generated-artifact drift gates
 

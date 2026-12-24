@@ -10,18 +10,42 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/docker.yml'
+      - 'tools/docker-image-plan.mjs'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Select changed images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Select changed images
+        id: plan
+        run: |
+          git diff --name-only "${{ github.event.pull_request.base.sha }}" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files"
+          node tools/docker-image-plan.mjs "$RUNNER_TEMP/changed-files" >> "$GITHUB_OUTPUT"
+
   build:
-    name: production-image
+    name: ${{ matrix.name }}-image
+    needs: plan
+    if: needs.plan.outputs.images != '' && needs.plan.outputs.images != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -34,14 +58,14 @@ jobs:
       - name: Check lockfile release policy
         uses: ./.github/actions/check-lockfile-policy
 
-      - name: Build production image
+      - name: Build ${{ matrix.name }} image
         env:
-          CONTAINER_TAG: postmill-app:pr-${{ github.event.pull_request.number }}
+          CONTAINER_TAG: postmill-app:${{ matrix.name }}-pr-${{ github.event.pull_request.number }}
           NEXT_PUBLIC_VERSION: pr-${{ github.event.pull_request.number }}
         run: |
           docker buildx build --platform linux/amd64 \
             --load \
-            -f Dockerfile \
+            -f "${{ matrix.file }}" \
             -t "$CONTAINER_TAG" \
             --build-arg NEXT_PUBLIC_VERSION="$NEXT_PUBLIC_VERSION" \
             --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
@@ -52,9 +76,10 @@ jobs:
             --provenance=false --sbom=false \
             .
 
-      - name: Smoke-test the image entrypoint
+      - name: Smoke-test the production image entrypoint
+        if: matrix.smoke
         env:
-          CONTAINER_TAG: postmill-app:pr-${{ github.event.pull_request.number }}
+          CONTAINER_TAG: postmill-app:${{ matrix.name }}-pr-${{ github.event.pull_request.number }}
         run: |
           docker run --rm --entrypoint bash "$CONTAINER_TAG" -c '
             set -e
