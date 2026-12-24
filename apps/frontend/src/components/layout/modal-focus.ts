@@ -34,11 +34,19 @@ export function useModalFocusTrap(enabled: boolean) {
 
     const handler = (e: KeyboardEvent) => {
       const focusable = focusableRef.current;
-      if (e.key !== 'Tab' || focusable.length === 0) return;
+      if (e.key !== 'Tab') return;
+      if (focusable.length === 0) {
+        e.preventDefault();
+        container.focus();
+        return;
+      }
 
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+      if (document.activeElement === container) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {

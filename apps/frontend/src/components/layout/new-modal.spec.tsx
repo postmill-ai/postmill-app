@@ -208,4 +208,54 @@ describe('modal dismissal', () => {
       expect(screen.getAllByRole('dialog')).toHaveLength(1)
     );
   });
+
+  it('keeps Tab on a dialog with no focusable controls', () => {
+    const dialog = renderModal({ withCloseButton: false });
+    expect(document.activeElement).toBe(dialog);
+
+    expect(fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+    expect(fireEvent.keyDown(dialog, { key: 'Tab' })).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it('wraps Tab from the focused dialog container in both directions', () => {
+    const offsetParent = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetParent'
+    );
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get() {
+        return this.parentElement;
+      },
+    });
+
+    try {
+      render(
+        <ModalManager>
+          <Harness body={<button type="button">Approve</button>} />
+        </ModalManager>
+      );
+      fireEvent.click(screen.getByText('close-all'));
+      fireEvent.click(screen.getByText('open'));
+      const dialog = screen.getByRole('dialog');
+      const close = screen.getByRole('button', { name: 'Close' });
+      const approve = screen.getByRole('button', { name: 'Approve' });
+      expect(document.activeElement).toBe(close);
+
+      fireEvent.click(screen.getByText('Test modal'));
+      dialog.focus();
+      fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(approve);
+
+      dialog.focus();
+      fireEvent.keyDown(dialog, { key: 'Tab' });
+      expect(document.activeElement).toBe(close);
+    } finally {
+      if (offsetParent) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent);
+      }
+    }
+  });
 });
