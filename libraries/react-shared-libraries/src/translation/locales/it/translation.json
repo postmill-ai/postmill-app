@@ -9187,5 +9187,7 @@
   "billing_subscription_ended_title": "Abbonamento terminato",
   "billing_subscription_ended_description": "Il tuo abbonamento è terminato. Aggiorna il metodo di pagamento o scegli un nuovo piano per continuare.",
   "composer_close_current_before_stacking": "Chiudi il post corrente prima di aprire un altro editor.",
-  "billing_update_payment_method": "Aggiorna metodo di pagamento"
+  "billing_update_payment_method": "Aggiorna metodo di pagamento",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

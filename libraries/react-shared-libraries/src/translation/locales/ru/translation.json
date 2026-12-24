@@ -9351,5 +9351,7 @@
   "billing_subscription_ended_title": "Подписка завершена",
   "billing_subscription_ended_description": "Ваша подписка завершена. Обновите способ оплаты или выберите новый план, чтобы продолжить.",
   "composer_close_current_before_stacking": "Закройте текущую публикацию перед открытием другого редактора.",
-  "billing_update_payment_method": "Обновить способ оплаты"
+  "billing_update_payment_method": "Обновить способ оплаты",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

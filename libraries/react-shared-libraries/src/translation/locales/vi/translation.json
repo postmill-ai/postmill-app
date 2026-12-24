@@ -9179,5 +9179,7 @@
   "billing_subscription_ended_title": "Gói đăng ký đã kết thúc",
   "billing_subscription_ended_description": "Gói đăng ký của bạn đã kết thúc. Hãy cập nhật phương thức thanh toán hoặc chọn gói mới để tiếp tục.",
   "composer_close_current_before_stacking": "Đóng bài đăng hiện tại trước khi mở trình chỉnh sửa khác.",
-  "billing_update_payment_method": "Cập nhật phương thức thanh toán"
+  "billing_update_payment_method": "Cập nhật phương thức thanh toán",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

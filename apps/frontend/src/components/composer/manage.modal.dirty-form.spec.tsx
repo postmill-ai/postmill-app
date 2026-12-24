@@ -235,7 +235,7 @@ vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', (
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    InternalChannels: ({ plugs, onReady }: any) => {
+    InternalChannels: ({ plugs, onReady, omittedSavedPlugs = [], onRemoveSavedPlug }: any) => {
       const form = useFormContext();
       const [loaded, setLoaded] = React.useState(false);
       React.useEffect(() => {
@@ -257,25 +257,38 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
         if (loaded && !h.holdReady) onReady?.();
       }, [loaded, onReady]);
       if (!loaded) return null;
-      return plugs.map((plug: any) => (
-        <React.Fragment key={plug.identifier}>
-          <select {...form.register(`plug--${plug.identifier}--delay`)}>
-            <option value="0">Immediately</option>
-            <option value="3600000">1 hour</option>
-          </select>
-          <button
-            type="button"
-            aria-label={`Toggle ${plug.identifier}`}
-            onClick={() =>
-              form.setValue(`plug--${plug.identifier}--active`, true, {
-                shouldDirty: true,
-              })
-            }
-          >
-            Toggle
-          </button>
-        </React.Fragment>
-      ));
+      return (
+        <>
+          {plugs.map((plug: any) => (
+            <div key={plug.identifier} data-plug-identifier={plug.identifier}>
+              <select {...form.register(`plug--${plug.identifier}--delay`)}>
+                <option value="0">Immediately</option>
+                <option value="3600000">1 hour</option>
+              </select>
+              <button
+                type="button"
+                aria-label={`Toggle ${plug.identifier}`}
+                onClick={() =>
+                  form.setValue(`plug--${plug.identifier}--active`, true, {
+                    shouldDirty: true,
+                  })
+                }
+              >
+                Toggle
+              </button>
+            </div>
+          ))}
+          {omittedSavedPlugs.map((plug: any) => (
+            <button
+              key={plug.identifier}
+              type="button"
+              onClick={() => onRemoveSavedPlug(plug.identifier)}
+            >
+              Remove from post
+            </button>
+          ))}
+        </>
+      );
     },
   };
 });
@@ -1551,6 +1564,361 @@ describe('ManageModal provider-form dirty baseline', () => {
       useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
         .settings['plug--saved--delay']
     ).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('keeps a saved plug removal dirty and omits it from submitted settings', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+    const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
+    expect(provider.getValues().settings).not.toHaveProperty('plug--saved--delay');
+  });
+
+  it('keeps a saved plug removal dirty after an unrelated catalog omission', async () => {
+    h.internalPlugs = [{ identifier: 'other' }, { identifier: 'third' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'other' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('keeps a deliberately removed saved plug dirty when the catalog returns it', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings['plug--saved--delay']
+    ).toBe('0');
+  });
+
+  it('keeps a removed saved plug removed when the catalog returns and omits it again', async () => {
+    h.internalPlugs = [{ identifier: 'saved' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+    expect(
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings
+    ).not.toHaveProperty('plug--saved--delay');
+    expect(screen.queryByRole('button', { name: 'Remove from post' })).toBeNull();
+  });
+
+  it('keeps a returned plug removed after tabbing through it', async () => {
+    h.internalPlugs = [{ identifier: 'saved', delay: '3600000' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--active': true,
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    await screen.findByRole('button', { name: 'Toggle saved' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    fireEvent.keyDown(
+      document.querySelector('select[name="plug--saved--delay"]')!,
+      { key: 'Tab' }
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    const settings =
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings;
+    expect(settings).not.toHaveProperty('plug--saved--active');
+    expect(settings).not.toHaveProperty('plug--saved--delay');
+    expect(screen.queryByRole('button', { name: 'Remove from post' })).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('keeps a returned plug removed after a click that changes nothing', async () => {
+    h.internalPlugs = [{ identifier: 'saved', delay: '3600000' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--active': true,
+          'plug--saved--delay': '3600000',
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    await screen.findByRole('button', { name: 'Toggle saved' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    fireEvent.click(document.querySelector('select[name="plug--saved--delay"]')!);
+    h.internalPlugs = [];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    const settings =
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings;
+    expect(settings).not.toHaveProperty('plug--saved--active');
+    expect(settings).not.toHaveProperty('plug--saved--delay');
+    expect(screen.queryByRole('button', { name: 'Remove from post' })).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      false
+    );
+  });
+
+  it('restores every saved field when a returned plug is edited', async () => {
+    h.internalPlugs = [{ identifier: 'saved', delay: '3600000' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--active': true,
+          'plug--saved--delay': '3600000',
+          'plug--saved--integrations': [],
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved' }];
+    view.rerender(composer());
+    await screen.findByRole('button', { name: 'Toggle saved' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    fireEvent.change(
+      document.querySelector('select[name="plug--saved--delay"]')!,
+      { target: { value: '0' } }
+    );
+    await waitFor(() => {
+      const settings =
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+          .settings;
+      expect(settings['plug--saved--active']).toBe(true);
+      expect(settings['plug--saved--delay']).toBe('0');
+    });
+
+    h.internalPlugs = [{ identifier: 'saved' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    h.internalPlugs = [];
+    view.rerender(composer());
+    expect(await screen.findByRole('button', { name: 'Remove from post' })).toBeTruthy();
+    const settings =
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings;
+    expect(settings['plug--saved--active']).toBe(true);
+    expect(settings['plug--saved--delay']).toBe('3600000');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+  });
+
+  it('treats a returned saved plug as restored after the user edits it', async () => {
+    h.internalPlugs = [{ identifier: 'saved', delay: '3600000' }];
+    useLaunchStore.getState().setSelectedIntegrations([
+      {
+        selectedIntegrations: channel,
+        settings: {
+          __type: 'facebook',
+          'plug--saved--active': true,
+          'plug--saved--delay': '3600000',
+          'plug--saved--integrations': [],
+        },
+      },
+    ]);
+    useLaunchStore.getState().setCurrent(channel.id);
+    const view = render(composer());
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
+    h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
+    view.rerender(composer());
+    fireEvent.click(await screen.findByRole('button', { name: 'Toggle saved' }));
+    fireEvent.change(
+      document.querySelector('select[name="plug--saved--delay"]')!,
+      { target: { value: '3600000' } }
+    );
+    await waitFor(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
+    );
+
+    h.internalPlugs = [{ identifier: 'saved' }];
+    view.rerender(composer());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
+      true
+    );
+
+    h.internalPlugs = [];
+    view.rerender(composer());
+    expect(await screen.findByRole('button', { name: 'Remove from post' })).toBeTruthy();
+    const settings =
+      useLaunchStore.getState().selectedIntegrations[0].ref?.current.getValues()
+        .settings;
+    expect(settings['plug--saved--active']).toBe(true);
+    expect(settings['plug--saved--delay']).toBe('3600000');
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
       true
     );

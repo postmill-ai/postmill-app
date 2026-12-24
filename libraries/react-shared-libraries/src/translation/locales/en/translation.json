@@ -9179,5 +9179,7 @@
   "billing_subscription_ended_title": "Subscription ended",
   "billing_subscription_ended_description": "Your subscription has ended. Update your payment method or choose a new plan to continue.",
   "composer_close_current_before_stacking": "Close the current post before opening another composer.",
-  "billing_update_payment_method": "Update Payment Method"
+  "billing_update_payment_method": "Update Payment Method",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

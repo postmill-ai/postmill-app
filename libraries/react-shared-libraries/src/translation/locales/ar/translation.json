@@ -9523,5 +9523,7 @@
   "billing_subscription_ended_title": "انتهى الاشتراك",
   "billing_subscription_ended_description": "انتهى اشتراكك. حدّث طريقة الدفع أو اختر خطة جديدة للمتابعة.",
   "composer_close_current_before_stacking": "أغلق المنشور الحالي قبل فتح محرر آخر.",
-  "billing_update_payment_method": "تحديث طريقة الدفع"
+  "billing_update_payment_method": "تحديث طريقة الدفع",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

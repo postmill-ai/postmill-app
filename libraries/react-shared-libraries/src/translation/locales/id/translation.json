@@ -9179,5 +9179,7 @@
   "billing_subscription_ended_title": "Langganan berakhir",
   "billing_subscription_ended_description": "Langganan Anda telah berakhir. Perbarui metode pembayaran Anda atau pilih paket baru untuk melanjutkan.",
   "composer_close_current_before_stacking": "Tutup postingan saat ini sebelum membuka editor lain.",
-  "billing_update_payment_method": "Perbarui Metode Pembayaran"
+  "billing_update_payment_method": "Perbarui Metode Pembayaran",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }
