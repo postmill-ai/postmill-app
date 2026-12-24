@@ -37,4 +37,7 @@ packages:
   'git-package@git+ssh://git@github.com/example/repo.git':
     resolution: {integrity: sha512-git}
 
+  resolution-details@1.0.0:
+    resolution: {integrity: sha512-details, os: [linux]}
+
 snapshots: {}

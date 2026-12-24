@@ -1121,6 +1121,8 @@
   "cli_step_install_skill": "Installa la skill Postmill per il tuo agente AI",
   "cli_step_set_env_var": "Imposta la tua chiave API come variabile d'ambiente",
   "select_post_before": "Seleziona post prima del {{date}}",
+  "no_posts_before": "Nessun post prima del {{date}}",
+  "could_not_load_earlier_posts": "Impossibile caricare i post precedenti",
   "add_signature_title": "Aggiungi firma",
   "UGC": "UGC",
   "account_menu": "Menu account",
@@ -6082,8 +6084,8 @@
   "sell_error_upload_unknown": "Il negozio non ha mai confermato l'esito del caricamento. Controlla nella dashboard di vendita se esiste un duplicato prima di avviare un altro invio.",
   "sell_error_handler_unavailable": "L'invio non ha iniziato l'elaborazione. Scegli «Riprendi l'invio» per riprovare; se continua a fallire, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_error_destination_mismatch": "Questo invio appartiene a un altro negozio Postmill Templates o account venditore. Ricollega quell'account nelle Impostazioni e riprova, oppure annulla e avvia un nuovo invio.",
-  "sell_error_store_validation_unknown": "Il negozio e questa installazione non hanno concordato il formato di invio. I tuoi file sono conservati per 7 giorni (35 giorni per gli invii video). Aggiorna il negozio o l’installazione e riprendi l’invio, oppure annullalo per liberare i file.",
-  "sell_error_store_validation_expired": "Questo invio è stato conservato per 7 giorni (35 giorni per gli invii video) in attesa dell’aggiornamento del negozio o dell’installazione. I suoi file sono stati ora liberati. Avvia un nuovo invio quando saranno compatibili.",
+  "sell_error_store_validation_unknown": "Il negozio e questa installazione non hanno concordato il formato di invio. I tuoi file sono conservati per {{days}} giorni ({{videoDays}} giorni per gli invii video). Aggiorna il negozio o l’installazione e riprendi l’invio, oppure annullalo per liberare i file.",
+  "sell_error_store_validation_expired": "Questo invio è stato conservato per {{days}} giorni ({{videoDays}} giorni per gli invii video) in attesa dell’aggiornamento del negozio o dell’installazione. I suoi file sono stati ora liberati. Avvia un nuovo invio quando saranno compatibili.",
   "sell_cancelled_title": "L'invio è stato annullato",
   "sell_cancelled_description": "Questo tentativo non ha creato alcuna inserzione. I file temporanei dell'invio sono in fase di rimozione. Puoi avviare un nuovo invio quando vuoi.",
   "sell_moderated_title": "Il negozio ha moderato questa inserzione",
@@ -9185,5 +9187,7 @@
   "billing_subscription_ended_title": "Abbonamento terminato",
   "billing_subscription_ended_description": "Il tuo abbonamento è terminato. Aggiorna il metodo di pagamento o scegli un nuovo piano per continuare.",
   "composer_close_current_before_stacking": "Chiudi il post corrente prima di aprire un altro editor.",
-  "billing_update_payment_method": "Aggiorna metodo di pagamento"
+  "billing_update_payment_method": "Aggiorna metodo di pagamento",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

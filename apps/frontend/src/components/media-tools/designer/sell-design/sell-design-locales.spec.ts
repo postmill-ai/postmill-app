@@ -17,6 +17,10 @@ const readCatalog = (locale: string) => JSON.parse(
 
 describe('Sell Design failure copy catalogs', () => {
   const english = readCatalog('en');
+  const retentionKeys = [
+    'sell_error_store_validation_unknown',
+    'sell_error_store_validation_expired',
+  ];
 
   it('extracts every failure copy key used by the dialog', () => {
     expect(failureKeys).toContain('sell_error_handler_unavailable');
@@ -31,6 +35,17 @@ describe('Sell Design failure copy catalogs', () => {
       if (locale !== 'en') {
         expect(catalog[key], `${locale}:${key} is untranslated`).not.toBe(english[key]);
       }
+    }
+  });
+
+  it.each(SUPPORTED_LANGUAGES)('%s interpolates the shared retention window', (locale) => {
+    const catalog = readCatalog(locale);
+    for (const key of retentionKeys) {
+      const value = catalog[key];
+      expect(
+        [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort(),
+        `${locale}:${key} placeholders`,
+      ).toEqual(['days', 'videoDays']);
     }
   });
 });

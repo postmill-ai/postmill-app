@@ -1121,6 +1121,8 @@
   "cli_step_install_skill": "Instala la skill de Postmill para tu agente de IA",
   "cli_step_set_env_var": "Configura tu clave de API como variable de entorno",
   "select_post_before": "Selecciona una publicación antes del {{date}}",
+  "no_posts_before": "No hay publicaciones antes del {{date}}",
+  "could_not_load_earlier_posts": "No se pudieron cargar las publicaciones anteriores",
   "add_signature_title": "Añadir firma",
   "UGC": "UGC",
   "account_menu": "Menú de la cuenta",
@@ -6082,8 +6084,8 @@
   "sell_error_upload_unknown": "La tienda nunca confirmó el resultado de la carga. Comprueba si ya hay una publicación duplicada en el panel de ventas antes de iniciar otro envío.",
   "sell_error_handler_unavailable": "El envío no empezó a procesarse. Elige «Reanudar envío» para intentarlo de nuevo; si sigue fallando, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_error_destination_mismatch": "Este envío pertenece a otra tienda de Postmill Templates u otra cuenta de vendedor. Vuelve a conectar esa cuenta en Configuración y reinténtalo, o cancela y comienza un nuevo envío.",
-  "sell_error_store_validation_unknown": "La tienda y esta instalación no pudieron acordar el formato de envío. Tus archivos se conservan durante 7 días (35 días para envíos de video). Actualiza la tienda o la instalación y reanuda el envío, o cancélalo para liberar los archivos.",
-  "sell_error_store_validation_expired": "Este envío se conservó durante 7 días (35 días para envíos de video) mientras se esperaba una actualización de la tienda o la instalación. Sus archivos ya se han liberado. Inicia un nuevo envío cuando sean compatibles.",
+  "sell_error_store_validation_unknown": "La tienda y esta instalación no pudieron acordar el formato de envío. Tus archivos se conservan durante {{days}} días ({{videoDays}} días para envíos de video). Actualiza la tienda o la instalación y reanuda el envío, o cancélalo para liberar los archivos.",
+  "sell_error_store_validation_expired": "Este envío se conservó durante {{days}} días ({{videoDays}} días para envíos de video) mientras se esperaba una actualización de la tienda o la instalación. Sus archivos ya se han liberado. Inicia un nuevo envío cuando sean compatibles.",
   "sell_cancelled_title": "El envío fue cancelado",
   "sell_cancelled_description": "Este intento no creó ninguna publicación. Los archivos temporales del envío se están eliminando. Puedes iniciar un nuevo envío cuando quieras.",
   "sell_moderated_title": "La tienda moderó esta publicación",
@@ -9185,5 +9187,7 @@
   "billing_subscription_ended_title": "Suscripción finalizada",
   "billing_subscription_ended_description": "Tu suscripción ha finalizado. Actualiza tu método de pago o elige un plan nuevo para continuar.",
   "composer_close_current_before_stacking": "Cierra la publicación actual antes de abrir otro editor.",
-  "billing_update_payment_method": "Actualizar método de pago"
+  "billing_update_payment_method": "Actualizar método de pago",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

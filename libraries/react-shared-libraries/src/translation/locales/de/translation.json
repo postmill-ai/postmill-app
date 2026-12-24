@@ -1118,6 +1118,8 @@
   "cli_step_install_skill": "Installieren Sie den Postmill-Skill für Ihren KI-Agenten",
   "cli_step_set_env_var": "Legen Sie Ihren API-Schlüssel als Umgebungsvariable fest",
   "select_post_before": "Beitrag vor {{date}} auswählen",
+  "no_posts_before": "Keine Beiträge vor {{date}}",
+  "could_not_load_earlier_posts": "Frühere Beiträge konnten nicht geladen werden",
   "add_signature_title": "Signatur hinzufügen",
   "UGC": "UGC",
   "account_menu": "Kontomenü",
@@ -6075,8 +6077,8 @@
   "sell_error_upload_unknown": "Der Store hat das Ergebnis des Uploads nie bestätigt. Prüfen Sie im Verkaufs-Dashboard, ob bereits ein Duplikat vorhanden ist, bevor Sie eine weitere Einreichung starten.",
   "sell_error_handler_unavailable": "Die Einreichung wurde nicht verarbeitet. Wählen Sie „Einreichung fortsetzen“, um es erneut zu versuchen; wenn es weiterhin fehlschlägt, bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen.",
   "sell_error_destination_mismatch": "Diese Einreichung gehört zu einem anderen Postmill Templates Store oder Verkäuferkonto. Verbinden Sie dieses Konto in den Einstellungen erneut und wiederholen Sie den Vorgang, oder brechen Sie ab und starten Sie eine neue Einreichung.",
-  "sell_error_store_validation_unknown": "Shop und Installation konnten sich nicht auf das Übermittlungsformat einigen. Deine Dateien bleiben 7 Tage (35 Tage bei Videoübermittlungen) erhalten. Aktualisiere Shop oder Installation und setze die Übermittlung fort oder brich sie ab, um die Dateien freizugeben.",
-  "sell_error_store_validation_expired": "Diese Übermittlung wurde 7 Tage (35 Tage bei Videoübermittlungen) aufbewahrt, während auf ein Update des Shops oder der Installation gewartet wurde. Ihre Dateien wurden jetzt freigegeben. Starte eine neue Übermittlung, sobald beide kompatibel sind.",
+  "sell_error_store_validation_unknown": "Shop und Installation konnten sich nicht auf das Übermittlungsformat einigen. Deine Dateien bleiben {{days}} Tage ({{videoDays}} Tage bei Videoübermittlungen) erhalten. Aktualisiere Shop oder Installation und setze die Übermittlung fort oder brich sie ab, um die Dateien freizugeben.",
+  "sell_error_store_validation_expired": "Diese Übermittlung wurde {{days}} Tage ({{videoDays}} Tage bei Videoübermittlungen) aufbewahrt, während auf ein Update des Shops oder der Installation gewartet wurde. Ihre Dateien wurden jetzt freigegeben. Starte eine neue Übermittlung, sobald beide kompatibel sind.",
   "sell_cancelled_title": "Die Einreichung wurde abgebrochen",
   "sell_cancelled_description": "Aus diesem Versuch wurde kein Angebot erstellt. Temporäre Dateien der Einreichung werden entfernt. Sie können jederzeit eine neue Einreichung starten.",
   "sell_moderated_title": "Der Store hat dieses Angebot moderiert",
@@ -9177,5 +9179,7 @@
   "billing_subscription_ended_title": "Abonnement beendet",
   "billing_subscription_ended_description": "Ihr Abonnement ist beendet. Aktualisieren Sie Ihre Zahlungsmethode oder wählen Sie einen neuen Plan, um fortzufahren.",
   "composer_close_current_before_stacking": "Schließe den aktuellen Beitrag, bevor du einen anderen Editor öffnest.",
-  "billing_update_payment_method": "Zahlungsmethode aktualisieren"
+  "billing_update_payment_method": "Zahlungsmethode aktualisieren",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

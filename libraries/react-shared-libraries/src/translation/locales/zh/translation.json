@@ -1118,6 +1118,8 @@
   "cli_step_install_skill": "为您的 AI 代理安装 Postmill 技能",
   "cli_step_set_env_var": "将您的 API 密钥设置为环境变量",
   "select_post_before": "选择 {{date}} 之前的帖子",
+  "no_posts_before": "{{date}} 之前没有帖子",
+  "could_not_load_earlier_posts": "无法加载较早的帖子",
   "add_signature_title": "添加签名",
   "UGC": "UGC",
   "account_menu": "账户菜单",
@@ -6075,8 +6077,8 @@
   "sell_error_upload_unknown": "商店始终未确认上传结果。再次提交前，请在销售控制面板中检查是否已存在重复商品。",
   "sell_error_handler_unavailable": "提交尚未开始处理。请选择“继续此次提交”重试；如果仍反复失败，请联系管理员检查后台任务系统。",
   "sell_error_destination_mismatch": "此提交属于另一个 Postmill Templates 商店或卖家账户。请在“设置”中重新连接该账户并重试，或取消并开始新的提交。",
-  "sell_error_store_validation_unknown": "商店与此安装实例无法就提交格式达成一致。您的文件将保留 7 天（视频提交为 35 天）。请更新商店或安装实例，然后恢复此提交；也可以取消提交以释放文件。",
-  "sell_error_store_validation_expired": "此提交在等待商店或安装实例更新期间保留了 7 天（视频提交为 35 天）。其文件现已释放。请在两者兼容后开始新的提交。",
+  "sell_error_store_validation_unknown": "商店与此安装实例无法就提交格式达成一致。您的文件将保留 {{days}} 天（视频提交为 {{videoDays}} 天）。请更新商店或安装实例，然后恢复此提交；也可以取消提交以释放文件。",
+  "sell_error_store_validation_expired": "此提交在等待商店或安装实例更新期间保留了 {{days}} 天（视频提交为 {{videoDays}} 天）。其文件现已释放。请在两者兼容后开始新的提交。",
   "sell_cancelled_title": "提交已取消",
   "sell_cancelled_description": "此次尝试未创建任何商品。临时提交文件正在删除。您可以随时发起新提交。",
   "sell_moderated_title": "商店已审核处置此商品",
@@ -9177,5 +9179,7 @@
   "billing_subscription_ended_title": "订阅已结束",
   "billing_subscription_ended_description": "您的订阅已结束。请更新付款方式或选择新方案以继续。",
   "composer_close_current_before_stacking": "请先关闭当前帖子，再打开另一个编辑器。",
-  "billing_update_payment_method": "更新付款方式"
+  "billing_update_payment_method": "更新付款方式",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

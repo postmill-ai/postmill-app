@@ -12,6 +12,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v6
 
@@ -19,6 +21,9 @@ jobs:
         with:
           node-version: 24
           cache: 'pnpm'
+
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
 
       - name: Install dependencies
         run: pnpm install

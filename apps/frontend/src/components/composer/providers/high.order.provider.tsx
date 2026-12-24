@@ -265,6 +265,11 @@ export const withProvider = function <T extends object>(params: {
       { shouldRetryOnError: shouldRetryReadError }
     );
     const [internalPlugsReady, setInternalPlugsReady] = useState(false);
+    const [removedSavedPlugs, setRemovedSavedPlugs] = useState<Set<string>>(
+      new Set()
+    );
+    const removedSavedPlugIdentifiers = useRef(new Set<string>());
+    const knownPlugTitles = useRef(new Map<string, string>());
 
     const sourceValue = useMemo(() => {
       if (internal?.integrationValue?.length) {
@@ -310,6 +315,7 @@ export const withProvider = function <T extends object>(params: {
         )
       )
     );
+    const originalSavedSettings = useRef(structuredClone(initialSettings.current));
     const earlyEditedSettings = useRef(new Set<string>());
     const editedBaselineValues = useRef<Record<string, any>>({});
     const capturedBaselineSettings = useRef<Record<string, any> | null>(null);
@@ -324,6 +330,8 @@ export const withProvider = function <T extends object>(params: {
         number,
         {
           name: string | null;
+          plugIdentifier: string | null;
+          eventType: string;
           registered: boolean;
           claimed: boolean;
           timeout: ReturnType<typeof setTimeout>;
@@ -368,8 +376,13 @@ export const withProvider = function <T extends object>(params: {
           key.startsWith(`plug--${identifier}--`)
         )
       );
+      const isDeliberatelyRemovedKey = (key: string) => {
+        const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+        return !!identifier && removedSavedPlugIdentifiers.current.has(identifier);
+      };
       const removedKeys = removedFormKeys.filter(
         (key) =>
+          isDeliberatelyRemovedKey(key) ||
           !Object.prototype.hasOwnProperty.call(
             selectedIntegration.settings,
             key
@@ -377,6 +390,7 @@ export const withProvider = function <T extends object>(params: {
       );
       const restoredSavedKeys = removedFormKeys.filter(
         (key) =>
+          !isDeliberatelyRemovedKey(key) &&
           Object.prototype.hasOwnProperty.call(
             selectedIntegration.settings,
             key
@@ -452,6 +466,9 @@ export const withProvider = function <T extends object>(params: {
         const control = target?.closest(
           'button, input, select, textarea, a[href], [role="button"], [role="option"], [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
         );
+        const plugIdentifier = target
+          ?.closest('[data-plug-identifier]')
+          ?.getAttribute('data-plug-identifier');
         const tabOnNonInput =
           event.type === 'keydown' &&
           (event as React.KeyboardEvent).key === 'Tab' &&
@@ -468,6 +485,8 @@ export const withProvider = function <T extends object>(params: {
         }, deferred ? USER_INTERACTION_WINDOW_MS : 0);
         pendingUserInteractions.current.set(id, {
           name,
+          plugIdentifier,
+          eventType: event.type,
           registered,
           claimed: false,
           timeout,
@@ -522,6 +541,10 @@ export const withProvider = function <T extends object>(params: {
       selectedIntegration.settings,
       clearPendingUserInteractions,
     ]);
+    useEffect(() => {
+      removedSavedPlugIdentifiers.current.clear();
+      setRemovedSavedPlugs(new Set());
+    }, [selectedIntegration.integration.identifier]);
 
     useEffect(() => {
       bumpSettingsRevision();
@@ -573,7 +596,8 @@ export const withProvider = function <T extends object>(params: {
 
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
-        if (name && (!baselineCaptured.current || !settingsReady)) {
+        if (name) {
+          const key = name.split('.')[0];
           const pending = [...pendingUserInteractions.current].map(
             ([id, interaction]) => ({
               id,
@@ -590,36 +614,64 @@ export const withProvider = function <T extends object>(params: {
           ) =>
             !interaction.name ||
             !registered ||
-            interaction.name.split('.')[0] === name.split('.')[0];
+            interaction.name.split('.')[0] === key;
           const hasNamedInteraction = pending.some(
             ({ interaction, registered }) =>
               registered && matchesInteraction(interaction, registered)
           );
-          for (const { id, interaction, registered } of pending) {
-            if (
-              (!registered && hasNamedInteraction) ||
-              !matchesInteraction(interaction, registered)
-            ) {
-              continue;
-            }
-            const key = name.split('.')[0];
-            if (!earlyEditedSettings.current.has(key)) {
-              const previousValues = previousFormValues.current;
-              editedBaselineValues.current[key] = structuredClone(
-                Object.prototype.hasOwnProperty.call(previousValues, key)
-                  ? previousValues[key]
-                  : get(form.control._defaultValues, key)
-              );
-            }
-            earlyEditedSettings.current.add(key);
-            if (!registered) {
-              interaction.claimed = true;
-              clearTimeout(interaction.timeout);
-              if (pendingInteractionEvent.current?.id === id) {
-                pendingInteractionEvent.current = null;
+          const attributed = pending.filter(
+            ({ interaction, registered }) =>
+              !(!registered && hasNamedInteraction) &&
+              matchesInteraction(interaction, registered)
+          );
+          const removedIdentifier = /^plug--(.+?)--/.exec(key)?.[1];
+          if (
+            removedIdentifier &&
+            attributed.some(
+              ({ id, interaction }) =>
+                interaction.plugIdentifier === removedIdentifier &&
+                (interaction.eventType === 'input' ||
+                  interaction.eventType === 'change' ||
+                  browserInteractionId.current === id)
+            ) &&
+            removedSavedPlugIdentifiers.current.has(removedIdentifier)
+          ) {
+            removedSavedPlugIdentifiers.current.delete(removedIdentifier);
+            const liveSettings = form.getValues();
+            for (const [savedKey, savedValue] of Object.entries(
+              originalSavedSettings.current
+            )) {
+              if (
+                savedKey.startsWith(`plug--${removedIdentifier}--`) &&
+                !Object.prototype.hasOwnProperty.call(liveSettings, savedKey)
+              ) {
+                form.register(savedKey);
+                form.setValue(savedKey, structuredClone(savedValue), {
+                  shouldValidate: true,
+                });
               }
-              queueMicrotask(() => pendingUserInteractions.current.delete(id));
-              break;
+            }
+          }
+          if (!baselineCaptured.current || !settingsReady) {
+            for (const { id, interaction, registered } of attributed) {
+              if (!earlyEditedSettings.current.has(key)) {
+                const previousValues = previousFormValues.current;
+                editedBaselineValues.current[key] = structuredClone(
+                  Object.prototype.hasOwnProperty.call(previousValues, key)
+                    ? previousValues[key]
+                    : get(form.control._defaultValues, key)
+                );
+              }
+              earlyEditedSettings.current.add(key);
+              if (!registered) {
+                interaction.claimed = true;
+                clearTimeout(interaction.timeout);
+                if (pendingInteractionEvent.current?.id === id) {
+                  pendingInteractionEvent.current = null;
+                }
+                queueMicrotask(() => pendingUserInteractions.current.delete(id));
+                break;
+              }
             }
           }
         }
@@ -656,6 +708,16 @@ export const withProvider = function <T extends object>(params: {
         )
       );
       for (const key of earlyEditedSettings.current) {
+        const removedIdentifier = /^plug--(.+?)--/.exec(key)?.[1];
+        if (removedIdentifier && removedSavedPlugIdentifiers.current.has(removedIdentifier)) {
+          const savedValue = originalSavedSettings.current[key];
+          if (savedValue === undefined) {
+            delete settings[key];
+          } else {
+            settings[key] = structuredClone(savedValue);
+          }
+          continue;
+        }
         const captured = capturedBaselineSettings.current;
         const hasCaptured =
           !!captured && Object.prototype.hasOwnProperty.call(captured, key);
@@ -672,6 +734,12 @@ export const withProvider = function <T extends object>(params: {
           delete settings[key];
         } else {
           settings[key] = structuredClone(baselineValue);
+        }
+      }
+      for (const [key, value] of Object.entries(originalSavedSettings.current)) {
+        const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+        if (identifier && removedSavedPlugIdentifiers.current.has(identifier)) {
+          settings[key] = structuredClone(value);
         }
       }
       return structuredClone(
@@ -747,7 +815,12 @@ export const withProvider = function <T extends object>(params: {
           );
           const merged = { ...baseline, ...recoveredPlugs };
           for (const key of Object.keys(merged)) {
-            if (key.startsWith('plug--') && !hasOwn(liveSettings, key)) {
+            const identifier = /^plug--(.+?)--/.exec(key)?.[1];
+            if (
+              key.startsWith('plug--') &&
+              !hasOwn(liveSettings, key) &&
+              !(identifier && removedSavedPlugIdentifiers.current.has(identifier))
+            ) {
               delete merged[key];
             }
           }
@@ -810,6 +883,65 @@ export const withProvider = function <T extends object>(params: {
         clearPendingUserInteractions,
       ]
     );
+    const removeSavedPlug = useCallback(
+      (identifier: string) => {
+        removedSavedPlugIdentifiers.current.add(identifier);
+        setRemovedSavedPlugs((current) => new Set(current).add(identifier));
+        for (const key of Object.keys(form.getValues())) {
+          if (key.startsWith(`plug--${identifier}--`)) {
+            form.unregister(key);
+          }
+        }
+        bumpSettingsRevision();
+      },
+      [form, bumpSettingsRevision]
+    );
+    const catalogPlugs = useMemo(
+      () => (Array.isArray(data?.internalPlugs) ? data.internalPlugs : []),
+      [data?.internalPlugs]
+    );
+    useEffect(() => {
+      setRemovedSavedPlugs((current) => {
+        const next = new Set(current);
+        for (const plug of catalogPlugs) next.delete(plug.identifier);
+        return next.size === current.size ? current : next;
+      });
+    }, [catalogPlugs]);
+    useEffect(() => {
+      for (const plug of catalogPlugs) {
+        knownPlugTitles.current.set(plug.identifier, plug.title);
+      }
+    }, [catalogPlugs]);
+    const visibleInternalPlugs = catalogPlugs.filter(
+      (plug: { identifier: string }) => !removedSavedPlugs.has(plug.identifier)
+    );
+    const savedSettings = selectedIntegration.settings || {};
+    const savedIdentifiers = new Set(
+      Object.keys(savedSettings).flatMap((key) => {
+        const match = /^plug--(.+?)--/.exec(key);
+        return match ? [match[1]] : [];
+      })
+    );
+    const omittedSavedPlugs = (
+      Array.isArray(data?.internalPlugs) ? [...savedIdentifiers] : []
+    )
+      .filter(
+        (identifier) =>
+          !removedSavedPlugs.has(identifier) &&
+          !removedSavedPlugIdentifiers.current.has(identifier) &&
+          !catalogPlugs.some(
+            (plug: { identifier: string }) => plug.identifier === identifier
+          )
+      )
+      .map((identifier) => ({
+        identifier,
+        title: knownPlugTitles.current.get(identifier) ?? identifier,
+        values: Object.fromEntries(
+          Object.entries(savedSettings).filter(([key]) =>
+            key.startsWith(`plug--${identifier}--`)
+          )
+        ),
+      }));
 
     return (
       <IntegrationContext.Provider
@@ -875,7 +1007,9 @@ export const withProvider = function <T extends object>(params: {
                     }
                   />
                 ))}
-              {(SettingsComponent || !!data?.internalPlugs?.length) &&
+              {(SettingsComponent ||
+                !!visibleInternalPlugs.length ||
+                !!omittedSavedPlugs.length) &&
                 settingsTarget &&
                 createPortal(
                   <section
@@ -919,12 +1053,16 @@ export const withProvider = function <T extends object>(params: {
                         integration={selectedIntegration.integration}
                       />
                     )}
-                    {!!data?.internalPlugs?.length && !dummy && (
-                      <InternalChannels
-                        plugs={data.internalPlugs}
-                        onReady={() => setInternalPlugsReady(true)}
-                      />
-                    )}
+                    {(!!visibleInternalPlugs.length ||
+                      !!omittedSavedPlugs.length) &&
+                      !dummy && (
+                        <InternalChannels
+                          plugs={visibleInternalPlugs}
+                          omittedSavedPlugs={omittedSavedPlugs}
+                          onRemoveSavedPlug={removeSavedPlug}
+                          onReady={() => setInternalPlugsReady(true)}
+                        />
+                      )}
                   </section>,
                   settingsTarget
                 )}

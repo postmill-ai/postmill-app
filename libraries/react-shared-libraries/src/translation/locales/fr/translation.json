@@ -1121,6 +1121,8 @@
   "cli_step_install_skill": "Installez la compétence Postmill pour votre agent IA",
   "cli_step_set_env_var": "Définissez votre clé API comme variable d'environnement",
   "select_post_before": "Sélectionner une publication avant le {{date}}",
+  "no_posts_before": "Aucune publication avant le {{date}}",
+  "could_not_load_earlier_posts": "Impossible de charger les publications précédentes",
   "add_signature_title": "Ajouter une signature",
   "UGC": "UGC",
   "account_menu": "Menu du compte",
@@ -6082,8 +6084,8 @@
   "sell_error_upload_unknown": "La boutique n’a jamais confirmé le résultat du téléversement. Vérifiez dans le tableau de bord des ventes qu’aucune fiche en double n’existe avant de lancer une autre soumission.",
   "sell_error_handler_unavailable": "La soumission n’a pas commencé à être traitée. Choisissez « Reprendre la soumission » pour réessayer ; si l’échec persiste, demandez à un administrateur de vérifier le système de tâches en arrière-plan.",
   "sell_error_destination_mismatch": "Cette soumission appartient à une autre boutique Postmill Templates ou à un autre compte de vendeur. Reconnectez ce compte dans les paramètres et réessayez, ou annulez et lancez une nouvelle soumission.",
-  "sell_error_store_validation_unknown": "Le magasin et cette installation ne sont pas d’accord sur le format de soumission. Vos fichiers sont conservés pendant 7 jours (35 jours pour les soumissions vidéo). Mettez à jour le magasin ou l’installation, puis reprenez la soumission, ou annulez-la pour libérer les fichiers.",
-  "sell_error_store_validation_expired": "Cette soumission a été conservée pendant 7 jours (35 jours pour les soumissions vidéo) en attendant la mise à jour du magasin ou de l’installation. Ses fichiers ont maintenant été libérés. Lancez une nouvelle soumission lorsqu’ils seront compatibles.",
+  "sell_error_store_validation_unknown": "Le magasin et cette installation ne sont pas d’accord sur le format de soumission. Vos fichiers sont conservés pendant {{days}} jours ({{videoDays}} jours pour les soumissions vidéo). Mettez à jour le magasin ou l’installation, puis reprenez la soumission, ou annulez-la pour libérer les fichiers.",
+  "sell_error_store_validation_expired": "Cette soumission a été conservée pendant {{days}} jours ({{videoDays}} jours pour les soumissions vidéo) en attendant la mise à jour du magasin ou de l’installation. Ses fichiers ont maintenant été libérés. Lancez une nouvelle soumission lorsqu’ils seront compatibles.",
   "sell_cancelled_title": "La soumission a été annulée",
   "sell_cancelled_description": "Aucune fiche n’a été créée à partir de cette tentative. Les fichiers temporaires de la soumission sont en cours de suppression. Vous pouvez lancer une nouvelle soumission quand vous le souhaitez.",
   "sell_moderated_title": "La boutique a modéré cette fiche",
@@ -9185,5 +9187,7 @@
   "billing_subscription_ended_title": "Abonnement terminé",
   "billing_subscription_ended_description": "Votre abonnement est terminé. Mettez à jour votre moyen de paiement ou choisissez un nouveau forfait pour continuer.",
   "composer_close_current_before_stacking": "Fermez la publication actuelle avant d’ouvrir un autre éditeur.",
-  "billing_update_payment_method": "Mettre à jour le moyen de paiement"
+  "billing_update_payment_method": "Mettre à jour le moyen de paiement",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

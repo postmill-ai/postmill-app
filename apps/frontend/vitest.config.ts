@@ -139,6 +139,7 @@ export default defineConfig({
       'src/app/(app)/integrations/social/meta/meta-callbacks.route.spec.{ts,tsx}',
       'src/components/notifications/*.spec.{ts,tsx}',
       'src/components/settings/roles/**/*.spec.{ts,tsx}',
+      'src/components/post-url-selector/*.spec.{ts,tsx}',
       'src/components/new-layout/layout.component.spec.{ts,tsx}',
       'src/components/new-layout/change.dir.spec.{ts,tsx}',
       'src/components/new-layout/sentry.feedback.component.spec.{ts,tsx}',

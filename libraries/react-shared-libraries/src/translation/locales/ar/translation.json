@@ -1130,6 +1130,8 @@
   "cli_step_install_skill": "قم بتثبيت مهارة Postmill لوكيل الذكاء الاصطناعي الخاص بك",
   "cli_step_set_env_var": "اضبط مفتاح API الخاص بك كمتغير بيئة",
   "select_post_before": "اختر منشورًا قبل {{date}}",
+  "no_posts_before": "لا توجد منشورات قبل {{date}}",
+  "could_not_load_earlier_posts": "تعذر تحميل المنشورات السابقة",
   "add_signature_title": "إضافة توقيع",
   "UGC": "محتوى من إنشاء المستخدمين",
   "account_menu": "قائمة الحساب",
@@ -6203,8 +6205,8 @@
   "sell_error_upload_unknown": "لم يؤكد المتجر نتيجة الرفع مطلقًا. تحقق في لوحة تحكم البيع من عدم وجود بطاقة بيع مكررة قبل بدء عملية إرسال أخرى.",
   "sell_error_handler_unavailable": "لم تبدأ معالجة الإرسال. اختر «استئناف الإرسال» للمحاولة مرة أخرى؛ وإذا استمر الفشل، فاطلب من أحد المشرفين التحقق من نظام المهام الخلفية.",
   "sell_error_destination_mismatch": "هذا الإرسال يخص متجر Postmill Templates أو حساب بائع آخر. أعد اتصال ذلك الحساب في الإعدادات وأعد المحاولة، أو ألغِ الأمر وابدأ إرسالًا جديدًا.",
-  "sell_error_store_validation_unknown": "تعذر على المتجر وهذا التثبيت الاتفاق على تنسيق الإرسال. تم الاحتفاظ بملفاتك لمدة 7 أيام (35 يومًا لعمليات إرسال الفيديو). حدّث المتجر أو التثبيت ثم استأنف الإرسال، أو ألغِه لتحرير الملفات.",
-  "sell_error_store_validation_expired": "تم الاحتفاظ بعملية الإرسال هذه لمدة 7 أيام (35 يومًا لعمليات إرسال الفيديو) في انتظار تحديث المتجر أو التثبيت. تم الآن تحرير ملفاتها. ابدأ عملية إرسال جديدة بعد أن يصبحا متوافقين.",
+  "sell_error_store_validation_unknown": "تعذر على المتجر وهذا التثبيت الاتفاق على تنسيق الإرسال. تم الاحتفاظ بملفاتك لمدة {{days}} أيام ({{videoDays}} يومًا لعمليات إرسال الفيديو). حدّث المتجر أو التثبيت ثم استأنف الإرسال، أو ألغِه لتحرير الملفات.",
+  "sell_error_store_validation_expired": "تم الاحتفاظ بعملية الإرسال هذه لمدة {{days}} أيام ({{videoDays}} يومًا لعمليات إرسال الفيديو) في انتظار تحديث المتجر أو التثبيت. تم الآن تحرير ملفاتها. ابدأ عملية إرسال جديدة بعد أن يصبحا متوافقين.",
   "sell_cancelled_title": "أُلغيت عملية الإرسال",
   "sell_cancelled_description": "لم تُنشأ بطاقة بيع من هذه المحاولة. تُزال ملفات الإرسال المؤقتة الآن. يمكنك بدء عملية إرسال جديدة متى شئت.",
   "sell_moderated_title": "اتخذ المتجر إجراءً إشرافيًا بشأن بطاقة البيع هذه",
@@ -9521,5 +9523,7 @@
   "billing_subscription_ended_title": "انتهى الاشتراك",
   "billing_subscription_ended_description": "انتهى اشتراكك. حدّث طريقة الدفع أو اختر خطة جديدة للمتابعة.",
   "composer_close_current_before_stacking": "أغلق المنشور الحالي قبل فتح محرر آخر.",
-  "billing_update_payment_method": "تحديث طريقة الدفع"
+  "billing_update_payment_method": "تحديث طريقة الدفع",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

@@ -1121,6 +1121,8 @@
   "cli_step_install_skill": "Instale a skill do Postmill para seu agente de IA",
   "cli_step_set_env_var": "Defina sua chave de API como uma variável de ambiente",
   "select_post_before": "Selecionar publicação antes de {{date}}",
+  "no_posts_before": "Nenhuma publicação antes de {{date}}",
+  "could_not_load_earlier_posts": "Não foi possível carregar publicações anteriores",
   "add_signature_title": "Adicionar assinatura",
   "UGC": "UGC",
   "account_menu": "Menu da conta",
@@ -6082,8 +6084,8 @@
   "sell_error_upload_unknown": "A loja nunca confirmou o resultado do upload. Verifique no painel de vendas se há um anúncio duplicado antes de iniciar outro envio.",
   "sell_error_handler_unavailable": "O envio não começou a ser processado. Escolha “Retomar envio” para tentar novamente; se continuar falhando, peça a um administrador que verifique o sistema de tarefas em segundo plano.",
   "sell_error_destination_mismatch": "Este envio pertence a outra loja do Postmill Templates ou conta de vendedor. Reconecte essa conta em Configurações e tente novamente, ou cancele e inicie um novo envio.",
-  "sell_error_store_validation_unknown": "A loja e esta instalação não concordaram com o formato de envio. Seus arquivos são preservados por 7 dias (35 dias para envios de vídeo). Atualize a loja ou a instalação e retome o envio, ou cancele-o para liberar os arquivos.",
-  "sell_error_store_validation_expired": "Este envio foi mantido por 7 dias (35 dias para envios de vídeo) enquanto se aguardava a atualização da loja ou da instalação. Seus arquivos foram liberados. Inicie um novo envio quando forem compatíveis.",
+  "sell_error_store_validation_unknown": "A loja e esta instalação não concordaram com o formato de envio. Seus arquivos são preservados por {{days}} dias ({{videoDays}} dias para envios de vídeo). Atualize a loja ou a instalação e retome o envio, ou cancele-o para liberar os arquivos.",
+  "sell_error_store_validation_expired": "Este envio foi mantido por {{days}} dias ({{videoDays}} dias para envios de vídeo) enquanto se aguardava a atualização da loja ou da instalação. Seus arquivos foram liberados. Inicie um novo envio quando forem compatíveis.",
   "sell_cancelled_title": "O envio foi cancelado",
   "sell_cancelled_description": "Nenhum anúncio foi criado nesta tentativa. Os arquivos temporários do envio estão sendo removidos. Você pode iniciar um novo envio quando estiver pronto.",
   "sell_moderated_title": "Este anúncio foi moderado pela loja",
@@ -9185,5 +9187,7 @@
   "billing_subscription_ended_title": "Assinatura encerrada",
   "billing_subscription_ended_description": "Sua assinatura foi encerrada. Atualize seu método de pagamento ou escolha um novo plano para continuar.",
   "composer_close_current_before_stacking": "Feche a publicação atual antes de abrir outro editor.",
-  "billing_update_payment_method": "Atualizar método de pagamento"
+  "billing_update_payment_method": "Atualizar método de pagamento",
+  "remove_saved_plug": "Remove from post",
+  "saved_plug_unavailable": "This saved automation is no longer listed. Its settings still apply until you remove it."
 }

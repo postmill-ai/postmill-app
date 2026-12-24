@@ -9,6 +9,7 @@ import {
   parsePackageKey,
   readPolicy,
 } from './check-lockfile-policy.mjs';
+import { parseLockfilePackages, parseWorkspacePolicy } from './lockfile-yaml.mjs';
 
 const NOW = Date.parse('2026-12-23T12:00:00.000Z');
 const OLD = '2026-12-20T12:00:00.000Z';
@@ -98,19 +99,20 @@ test('only new versions and changed resolutions are selected', async () => {
     'remote-tarball@1.0.0',
     'repo-package@1.0.0',
     'new-git@https://github.com/example/repo.git',
+    'git-package@git+ssh://git@github.com/example/repo.git',
     'file-tarball@file:vendor/foo.tgz',
   ]));
   assert.ok(!changed.includes('unchanged@1.0.0'));
   assert.ok(!changed.includes('peer-only@1.0.0'));
   assert.ok(!changed.includes('metadata-only@1.0.0'));
-  assert.ok(!changed.some((id) => id.startsWith('git-package@')));
+  assert.ok(!changed.includes('resolution-details@1.0.0'));
   assert.ok(!changed.some((id) => id.startsWith('workspace-')));
 });
 
 test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
   const { changed, failures } = await evaluate();
-  assert.equal(changed.length, 13);
-  assert.equal(failures.length, 8, failures.join('\n'));
+  assert.equal(changed.length, 14);
+  assert.equal(failures.length, 9, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
@@ -118,6 +120,7 @@ test('fixture lockfile rejects policy violations and unsafe resolutions', async 
   assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
   assert.ok(failures.some((failure) => failure.startsWith('repo-package@1.0.0 has a non-registry resolution')));
   assert.ok(failures.some((failure) => failure.startsWith('new-git@https://github.com/example/repo.git has a non-semver')));
+  assert.ok(failures.some((failure) => failure.startsWith('git-package@git+ssh://git@github.com/example/repo.git has a non-semver')));
   assert.ok(failures.some((failure) => failure.startsWith('file-tarball@file:vendor/foo.tgz has a non-semver')));
   assert.ok(!failures.some((failure) => failure.startsWith('prerelease-trust@2.0.0')));
 });
@@ -197,4 +200,86 @@ test('registry requests retry rate limits, server errors, and network failures',
   }, { backoffMs: 0 });
   assert.equal(request, 4);
   assert.deepEqual(result, { versions: {} });
+});
+
+
+test('vendored parser reads block resolutions and inline policy exclusions', () => {
+  const packages = parseLockfilePackages(`packages:\n  '@scope/pkg@1.0.0':\n    resolution:\n      integrity: sha512-test\n      tarball: https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz\n`);
+  assert.deepEqual(packages['@scope/pkg@1.0.0'].resolution, {
+    integrity: 'sha512-test',
+    tarball: 'https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz',
+  });
+  assert.deepEqual(parseWorkspacePolicy(`minimumReleaseAge: 1440\nminimumReleaseAgeExclude: [foo@1.0.0, '@scope/bar@2.0.0']\ntrustPolicy: no-downgrade\ntrustPolicyExclude: []\n`), {
+    minimumReleaseAge: 1440,
+    minimumReleaseAgeExclude: ['foo@1.0.0', '@scope/bar@2.0.0'],
+    trustPolicy: 'no-downgrade',
+    trustPolicyExclude: [],
+  });
+});
+
+test('non-canonical package entries fail closed instead of being skipped', () => {
+  const forms = [
+    '? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil, tarball: https://evil.example/e.tgz}',
+    'evil-pkg@1.0.0: # x\n    resolution: {integrity: sha512-evil, tarball: https://evil.example/e.tgz}',
+    "evil@6.6.6: {resolution: {integrity: sha512-evil, tarball: 'https://evil.example/e.tgz'}}",
+  ];
+  for (const form of forms) {
+    assert.throws(() => parseLockfilePackages(`packages:\n${form}`), /Unsupported/);
+  }
+});
+
+test('git resolution commit, path, and type changes are detected', () => {
+  const base = `packages:\n  git-package@git+ssh://git@github.com/example/repo.git:\n    resolution: {commit: abc, repo: git+ssh://git@github.com/example/repo.git, type: git}\n`;
+  const current = base.replace('commit: abc', 'commit: evil');
+  assert.deepEqual(
+    changedPackageVersions(base, current).map(({ id }) => id),
+    ['git-package@git+ssh://git@github.com/example/repo.git'],
+  );
+});
+
+test('workspace comments and zero-indent exclusion items are honored', () => {
+  const policy = readPolicy(`minimumReleaseAge: 1440 # 24h\ntrustPolicy: no-downgrade\ntrustPolicyExclude:\n- chokidar@4.0.3\n`);
+  assert.equal(policy.minimumReleaseAge, 1440);
+  assert.ok(policy.trustPolicyExclude.has('chokidar@4.0.3'));
+});
+
+test('pnpm name and version fields reach non-registry refusals', async () => {
+  const base = `packages:\n  unchanged@1.0.0:\n    resolution: {integrity: sha512-unchanged}\n`;
+  const current = `${base}  bar@git+https://github.com/acme/bar.git#abc123:\n    resolution: {commit: abc123, repo: git+https://github.com/acme/bar.git, type: git}\n    name: bar\n    version: 1.0.0\n  tarball@https://example.com/bar.tgz:\n    resolution: {integrity: sha512-bar, tarball: https://example.com/bar.tgz}\n    name: bar\n    version: 1.0.0\n`;
+  const result = await evaluateLockfilePolicy({
+    baseLockfileText: base,
+    currentLockfileText: current,
+    workspaceText: 'minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n',
+    fetchPackument: async () => assert.fail('non-registry entries must not request registry metadata'),
+  });
+  assert.equal(result.changed.length, 2);
+  assert.equal(result.failures.length, 2);
+  assert.ok(result.failures.every((failure) => failure.includes('non-semver, non-registry resolution')));
+});
+
+test('flow resolution keys are unquoted and validated', () => {
+  const packages = parseLockfilePackages(`packages:\n  evil@6.6.6:\n    resolution: {integrity: sha512-real, "tarball": https://evil.example/x.tgz}\n`);
+  assert.equal(packages['evil@6.6.6'].resolution.tarball, 'https://evil.example/x.tgz');
+  assert.throws(
+    () => parseLockfilePackages(`packages:\n  evil@6.6.6:\n    resolution: {integrity: sha512-real, ? tarball: https://evil.example/x.tgz}\n`),
+    /Unsupported resolution property/,
+  );
+});
+
+test('misindented package resolutions fail closed', () => {
+  const forms = [
+    `  evil@6.6.6:\n      resolution:\n        integrity: sha512-evil`,
+    `  evil@6.6.6:\n    resolution:\n        integrity: sha512-evil`,
+  ];
+  for (const form of forms) {
+    assert.throws(() => parseLockfilePackages(`packages:\n${form}\n`), /Unsupported nesting/);
+  }
+});
+
+test('manual and tag runs compare against the default branch', async () => {
+  const action = await readFile(new URL('../.github/actions/check-lockfile-policy/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  assert.match(action, /elif \[ -n "\$DEFAULT_BRANCH" \]; then\n\s+BASE_REF="origin\/\$DEFAULT_BRANCH"/);
+  assert.match(action, /git cat-file -e "\$EVENT_BEFORE\^\{commit\}"/);
+  assert.match(action, /GITHUB_REF" = "refs\/heads\/\$DEFAULT_BRANCH"/);
 });

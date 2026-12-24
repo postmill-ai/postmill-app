@@ -28,6 +28,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24.19.0'
@@ -37,6 +39,9 @@ jobs:
 
       - name: Install native dependencies for node-canvas
         uses: ./.github/actions/install-apt-packages
+
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
 
       - name: Install dependencies
         run: |
@@ -77,6 +82,8 @@ jobs:
       PUPPETEER_CACHE_DIR: ${{ github.workspace }}/.cache/puppeteer
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24.19.0'
@@ -94,6 +101,9 @@ jobs:
 
       - name: Verify ffmpeg is available
         run: ffmpeg -version
+
+      - name: Check lockfile release policy
+        uses: ./.github/actions/check-lockfile-policy
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
