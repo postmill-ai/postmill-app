@@ -82,5 +82,10 @@ test('each Docker image has an independent path-filtered PR build', async () => 
       image.smoke,
       image.workflow,
     );
+    if (image.workflow === 'docker-dev.yml') {
+      assert.ok(
+        workflow.includes('NEXT_PUBLIC_BACKEND_URL: http://localhost:4007/api'),
+      );
+    }
   }
 });

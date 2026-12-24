@@ -32,6 +32,7 @@ jobs:
       - name: Build development image
         env:
           CONTAINER_TAG: postmill-app:development-pr-${{ github.event.pull_request.number }}
+          NEXT_PUBLIC_BACKEND_URL: http://localhost:4007/api
         run: |
           docker buildx build --platform linux/amd64 \
             --load \
