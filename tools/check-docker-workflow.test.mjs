@@ -103,6 +103,19 @@ test('development image receives its required backend URL', async () => {
     'utf8',
   );
   assert.ok(workflow.includes('--build-arg NEXT_PUBLIC_BACKEND_URL="$NEXT_PUBLIC_BACKEND_URL"'));
+
+  const createScript = await readFile(
+    new URL('../docker/docker-create.sh', import.meta.url),
+    'utf8',
+  );
+  assert.ok(createScript.includes('-p 4007:5000'));
+
+  const buildScript = await readFile(
+    new URL('../docker/docker-build.sh', import.meta.url),
+    'utf8',
+  );
+  assert.ok(buildScript.includes('--build-arg NEXT_PUBLIC_BACKEND_URL='));
+  assert.ok(buildScript.includes('${NEXT_PUBLIC_BACKEND_URL:-http://localhost:4007/api}'));
 });
 
 test('render image uses the repository pnpm version', async () => {
