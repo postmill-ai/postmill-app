@@ -97,7 +97,7 @@ describe('Konva text visibility around an edit', () => {
   it('hides the node under the overlay and restores it when editing ends', () => {
     let stage: Konva.Stage | null = null;
     const tree = (editingTextId: string | null) => (
-      <Stage width={400} height={400} ref={(s) => (stage = s)}>
+      <Stage width={400} height={400} ref={(s) => { stage = s; }}>
         <Layer>
           <CanvasElements
             elements={[textEl()]}

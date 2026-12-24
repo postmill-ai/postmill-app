@@ -8,7 +8,7 @@ const captured: Record<string, Fetcher> = {};
 vi.mock('swr', () => ({
   default: (key: string, fetcher: Fetcher) => {
     captured[key] = fetcher;
-    return { data: undefined, isLoading: false, mutate: vi.fn() };
+    return { data: undefined as undefined, isLoading: false, mutate: vi.fn() };
   },
 }));
 

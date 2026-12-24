@@ -20,7 +20,7 @@ vi.mock('next/navigation', () => ({
 const mockManageModal = vi.hoisted(() => vi.fn());
 const mockManageModalUnmount = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/frontend/components/composer/manage.modal', () => ({
-  ManageModal: (props: any) => {
+  ManageModal: (props: any): null => {
     React.useEffect(() => () => mockManageModalUnmount(), []);
     mockManageModal(props);
     return null;
@@ -28,7 +28,7 @@ vi.mock('@postmill-ai/frontend/components/composer/manage.modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
-  LoadingComponent: () => null,
+  LoadingComponent: (): null => null,
 }));
 
 const channel = {
@@ -65,8 +65,8 @@ const existingData = {
       integrationId: channel.id,
       content: 'Loaded existing content',
       delay: 0,
-      image: [],
-      tags: [],
+      image: [] as never[],
+      tags: [] as never[],
     },
   ],
 };
@@ -91,8 +91,8 @@ const mixedGroup = {
       integration: { id: channel.id },
       content: 'Disconnected channel content',
       delay: 0,
-      image: [],
-      tags: [],
+      image: [] as never[],
+      tags: [] as never[],
     },
     {
       id: 'post-2',
@@ -100,8 +100,8 @@ const mixedGroup = {
       integration: { id: healthyChannel.id },
       content: 'Healthy scheduled content',
       delay: 0,
-      image: [],
-      tags: [],
+      image: [] as never[],
+      tags: [] as never[],
       state: 'QUEUE',
       publishDate: '2030-01-01T10:00:00.000Z',
     },
@@ -110,16 +110,16 @@ const mixedGroup = {
       integrationId: channel.id,
       content: 'Disconnected channel reply',
       delay: 10,
-      image: [],
-      tags: [],
+      image: [] as never[],
+      tags: [] as never[],
     },
     {
       id: 'post-2-reply',
       integrationId: healthyChannel.id,
       content: 'Healthy scheduled reply',
       delay: 10,
-      image: [],
-      tags: [],
+      image: [] as never[],
+      tags: [] as never[],
     },
   ],
 };
@@ -243,7 +243,7 @@ describe('Composer existing-data initialization', () => {
     const initialDate = dayjs('2030-06-01T10:00:00Z');
     const initialGroup = {
       ...existingData,
-      integration: undefined,
+      integration: undefined as undefined,
       posts: [
         {
           ...existingData.posts[0],
@@ -645,8 +645,8 @@ describe('Composer existing-data initialization', () => {
   it('blocks overlapping composers without changing the active session', async () => {
     const firstDate = dayjs('2030-06-01T10:00:00Z');
     const secondDate = dayjs('2032-04-04T10:00:00Z');
-    const firstValues = [{ content: '<p>Original composer</p>', image: [] }];
-    const secondValues = [{ content: '<p>Topmost composer</p>', image: [] }];
+    const firstValues = [{ content: '<p>Original composer</p>', image: [] as never[] }];
+    const secondValues = [{ content: '<p>Topmost composer</p>', image: [] as never[] }];
     const emptyExistingData = {} as any;
     const composerTree = (stacked: boolean) => (
       <ExistingDataContextProvider value={emptyExistingData}>
@@ -796,7 +796,7 @@ describe('Composer existing-data initialization', () => {
           onlyValues={[
             {
               content: replacement ? '<p>Replacement</p>' : '<p>Original</p>',
-              image: [],
+              image: [] as never[],
             },
           ]}
           campaignId={replacement ? undefined : 'camp-original'}
@@ -1233,12 +1233,12 @@ describe('Composer existing-data initialization', () => {
   it('loads every channel of a group and opens the requested one', async () => {
     const post = (id: string, overrides: Record<string, unknown> = {}) => ({
       id,
-      parentPostId: null,
+      parentPostId: null as null,
       content: id,
       delay: 0,
-      image: [],
+      image: [] as never[],
       settings: '{}',
-      tags: [],
+      tags: [] as never[],
       ...overrides,
     });
     const groupData = {
@@ -1345,22 +1345,22 @@ describe('Composer existing-data initialization', () => {
       posts: [
         {
           id: 'post-1',
-          parentPostId: null,
+          parentPostId: null as null,
           content: 'First post',
           delay: 0,
-          image: [],
+          image: [] as never[],
           settings: '{}',
-          tags: [],
+          tags: [] as never[],
           integration: { id: channel.id },
         },
         {
           id: 'post-2',
-          parentPostId: null,
+          parentPostId: null as null,
           content: 'Second post',
           delay: 0,
-          image: [],
+          image: [] as never[],
           settings: '{}',
-          tags: [],
+          tags: [] as never[],
           integration: { id: channel.id },
         },
       ],
@@ -1447,7 +1447,7 @@ describe('Composer existing-data initialization', () => {
         {
           integration: { id: channel.id },
           settings: {},
-          value: [{ content: '<p>X only</p>', delay: 0, image: [] }],
+          value: [{ content: '<p>X only</p>', delay: 0, image: [] as never[] }],
         },
         {
           integration: { id: linkedinChannel.id },
@@ -1455,7 +1455,7 @@ describe('Composer existing-data initialization', () => {
           value: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
         },
       ],
-      global: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+      global: [{ content: '<p>Shared</p>', delay: 0, image: [] as never[] }],
       internal: [
         {
           integration: { id: channel.id },

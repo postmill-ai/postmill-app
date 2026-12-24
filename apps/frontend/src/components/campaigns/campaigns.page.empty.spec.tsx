@@ -29,10 +29,10 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar', 
   DEFAULT_CAMPAIGN_FILTERS: { search: '', status: 'active', client: '', tags: [], sort: 'created' },
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal', () => ({
-  CreateEditCampaignModal: () => null,
+  CreateEditCampaignModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
-  CopyCampaignModal: () => null,
+  CopyCampaignModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => ({
   CampaignCard: () => <div data-testid="campaign-card" />,
@@ -41,7 +41,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => 
 import { CampaignsPage } from './campaigns.page';
 
 const archivedCampaign = {
-  id: 'c1', name: 'Old', archived: true, tags: [], _count: { posts: 0 }, createdAt: '2026-01-01',
+  id: 'c1', name: 'Old', archived: true, tags: [] as never[], _count: { posts: 0 }, createdAt: '2026-01-01',
 };
 
 beforeEach(() => {

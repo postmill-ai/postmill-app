@@ -17,18 +17,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock(
   '@postmill-ai/frontend/components/settings/shared/provider-version-select',
   () => ({
-    ProviderVersionSelect: () => null,
+    ProviderVersionSelect: (): null => null,
     useProviderVersionSelection: () => ({
-      versions: [],
+      versions: [] as never[],
       selected: 'v1',
       selectVersion: vi.fn(),
       showSelect: false,
-      credentialFields: undefined,
+      credentialFields: undefined as undefined,
     }),
   }),
 );
 
-vi.mock('./fields', () => ({ ExtraField: () => null }));
+vi.mock('./fields', () => ({ ExtraField: (): null => null }));
 
 import { ProviderConfigForm } from './provider-config-form';
 

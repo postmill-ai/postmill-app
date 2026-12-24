@@ -20,7 +20,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/audio-player', () => ({
-  AudioPlayer: () => null,
+  AudioPlayer: (): null => null,
 }));
 
 import { VoicePicker } from './voice-picker';

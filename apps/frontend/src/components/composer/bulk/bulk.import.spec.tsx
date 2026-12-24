@@ -22,7 +22,7 @@ vi.mock('./useBulkImport', () => ({
   useBulkImport: () => ({
     submit: vi.fn(),
     loading: false,
-    results: null,
+    results: null as null,
     error: '',
     reset: vi.fn(),
   }),

@@ -29,7 +29,7 @@ vi.mock('@uppy/core', () => {
       return this.on(event, callback);
     }
 
-    iteratePlugins(callback: (plugin: any) => void) {
+    iteratePlugins(callback: (plugin: any) => void): undefined {
       return undefined;
     }
 
@@ -58,12 +58,12 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], currentUploads: {} };
+      return { files: this.files, info: [] as never[], currentUploads: {} };
     }
 
     setState() {}
 
-    getPlugin() {
+    getPlugin(): undefined {
       return undefined;
     }
   }
@@ -76,7 +76,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -122,7 +122,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
-  useUppyDashboardA11y: () => undefined,
+  useUppyDashboardA11y: (): undefined => undefined,
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -140,7 +140,7 @@ const savedMedia = (name: string, folderId: string | null) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
   folderId,
 });
@@ -151,7 +151,7 @@ const transloaditComplete = (names: string[], folderId?: string | null) => ({
     meta: { addedOrder: String(order), folderId: folderId ?? '' },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -180,8 +180,8 @@ const localComplete = (
       response: { body: savedMedia(name, savedFolderId) },
     },
   ],
-  failed: [],
-  transloadit: [],
+  failed: [] as never[],
+  transloadit: [] as never[],
 });
 
 const okResponse = (body: unknown) => ({

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderFormState } from '../provider-surface.types';
 import { shortlinksDescriptor } from './shortlinks.descriptor';
 
+type ShortlinkProviderInfo = Parameters<NonNullable<typeof shortlinksDescriptor.form.seedState>>[0];
+
 describe('shortlinksDescriptor custom domain updates', () => {
   it('preserves an explicitly cleared domain when editing an existing config', () => {
     const meta = { customDomain: 'links.example.com' } as any;
@@ -73,9 +75,9 @@ describe('shortlinks descriptor buildBody', () => {
   });
 
   it('seeds only the non-secret custom domain when editing', () => {
-    expect(shortlinksDescriptor.form.seedState?.({ customDomain: 'links.example' })).toEqual({
+    expect(shortlinksDescriptor.form.seedState?.({ customDomain: 'links.example' } as ShortlinkProviderInfo)).toEqual({
       extra: { customDomain: 'links.example' },
     });
-    expect(shortlinksDescriptor.form.seedState?.({ customDomain: '' })).toEqual({});
+    expect(shortlinksDescriptor.form.seedState?.({ customDomain: '' } as ShortlinkProviderInfo)).toEqual({});
   });
 });

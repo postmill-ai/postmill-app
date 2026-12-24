@@ -8,7 +8,7 @@ import {
   matchTextAnimationPreset,
   matchTextAnimationPresets,
 } from './text-animation-presets';
-import { createDesignerStore } from './designer.store';
+import { createDesignerStore, type VideoClip } from './designer.store';
 import { interpolateKeyframes } from './video-preview';
 
 const presetByName = (name: string) => {
@@ -18,7 +18,7 @@ const presetByName = (name: string) => {
 };
 
 const legacySwing = (tagged: boolean) => {
-  const clip = {
+  const clip: VideoClip = { id: 'clip',
     x: 100, y: 200, width: 200, height: 100, rotation: 5,
     text: 'Legacy', fontSize: 24, startMs: 0, endMs: 5000,
   };
@@ -298,15 +298,18 @@ describe('buildTextAnimationUpdate', () => {
 
   it('has no jump at the wrap of any continuously looping preset', () => {
     for (const preset of TEXT_ANIMATION_PRESETS.filter((candidate) => candidate.loop)) {
-      const clip = {
+      const clip: VideoClip = {
+        id: 'clip',
         x: 100, y: 200, width: 200, height: 100, rotation: 5,
-        text: 'Continuous', fontSize: 24, startMs: 0, endMs: 5000, keyframes: [],
+        text: 'Continuous', fontSize: 24, startMs: 0, endMs: 5000, keyframes: [] as never[],
       };
       const animated = { ...clip, ...buildTextAnimationUpdate(preset, clip, true) };
       const cycleMs = Math.max(...animated.keyframes.map((frame) => frame.tMs));
       const before = interpolateKeyframes(animated, cycleMs - 0.001);
       const after = interpolateKeyframes(animated, cycleMs + 0.001);
-      const props = new Set(animated.keyframes.flatMap((frame) => Object.keys(frame.props)));
+      const props = new Set<keyof typeof before>(
+        animated.keyframes.flatMap((frame) => Object.keys(frame.props) as (keyof typeof before)[])
+      );
       for (const prop of props) {
         expect(after[prop], `${preset.name} ${prop}`).toBeCloseTo(before[prop], 5);
       }
@@ -322,11 +325,11 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('composes and matches independent entrance, emphasis, and exit presets', () => {
-    const base = {
+    const base: VideoClip = { id: 'clip',
       x: 100, y: 200, width: 200, height: 100, rotation: 0,
-      text: 'Combined', startMs: 0, endMs: 5000, keyframes: [],
+      text: 'Combined', startMs: 0, endMs: 5000, keyframes: [] as never[],
     };
-    const combined = ['Fade Up', 'Pulse', 'Fade Out'].reduce(
+    const combined = ['Fade Up', 'Pulse', 'Fade Out'].reduce<VideoClip>(
       (clip, name) => ({ ...clip, ...buildTextAnimationUpdate(presetByName(name), clip) }),
       base
     );
@@ -340,8 +343,8 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('replaces only the selected category', () => {
-    const base = { x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] };
-    const original = ['Fade Up', 'Pulse', 'Fade Out'].reduce(
+    const base: VideoClip = { id: 'clip', x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] as never[] };
+    const original = ['Fade Up', 'Pulse', 'Fade Out'].reduce<VideoClip>(
       (clip, name) => ({ ...clip, ...buildTextAnimationUpdate(presetByName(name), clip) }),
       base
     );
@@ -364,8 +367,8 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('clears one category without removing the others', () => {
-    const base = { x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] };
-    const combined = ['Fade Up', 'Pulse', 'Fade Out'].reduce(
+    const base: VideoClip = { id: 'clip', x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] as never[] };
+    const combined = ['Fade Up', 'Pulse', 'Fade Out'].reduce<VideoClip>(
       (clip, name) => ({ ...clip, ...buildTextAnimationUpdate(presetByName(name), clip) }),
       base
     );
@@ -384,8 +387,8 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('keeps emphasis and exit when switching between Typewriter and a keyframe entrance', () => {
-    const base = { x: 0, y: 0, width: 100, height: 50, text: 'Hello', startMs: 0, endMs: 5000, keyframes: [] };
-    const withOtherCategories = ['Pulse', 'Fade Out'].reduce(
+    const base: VideoClip = { id: 'clip', x: 0, y: 0, width: 100, height: 50, text: 'Hello', startMs: 0, endMs: 5000, keyframes: [] as never[] };
+    const withOtherCategories = ['Pulse', 'Fade Out'].reduce<VideoClip>(
       (clip, name) => ({ ...clip, ...buildTextAnimationUpdate(presetByName(name), clip) }),
       base
     );
@@ -414,7 +417,7 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('preserves unrelated manual keyframes while applying and replacing presets', () => {
-    const base = {
+    const base: VideoClip = { id: 'clip',
       x: 0, y: 0, width: 100, height: 50, startMs: 0, endMs: 5000,
       keyframes: [{ tMs: 1200, props: { x: 999 } }],
     };
@@ -426,7 +429,7 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('preserves a legacy untagged preset when adding and replacing another category', () => {
-    const base = { x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] };
+    const base: VideoClip = { id: 'clip', x: 100, y: 200, width: 200, height: 100, startMs: 0, endMs: 5000, keyframes: [] as never[] };
     const generated = buildTextAnimationUpdate(presetByName('Fade Up'), base);
     const legacy = {
       ...base,
@@ -448,7 +451,7 @@ describe('buildTextAnimationUpdate', () => {
       emphasis: 'Shake',
     });
 
-    const replaced = {
+    const replaced: VideoClip = {
       ...combined,
       ...buildTextAnimationUpdate(presetByName('Pop'), combined),
     };
@@ -460,7 +463,7 @@ describe('buildTextAnimationUpdate', () => {
   });
 
   it('keeps manual whole-frame interpolation unchanged through preset add, replace, and remove', () => {
-    const manual = {
+    const manual: VideoClip = { id: 'clip',
       x: 100, y: 200, width: 200, height: 100, opacity: 1,
       startMs: 0, endMs: 5000,
       keyframes: [
@@ -486,7 +489,7 @@ describe('buildTextAnimationUpdate', () => {
     const entrances = TEXT_ANIMATION_PRESETS.filter((preset) => preset.category === 'entrance' && !preset.textReveal);
     const emphases = TEXT_ANIMATION_PRESETS.filter((preset) => preset.category === 'emphasis');
     const exits = TEXT_ANIMATION_PRESETS.filter((preset) => preset.category === 'exit');
-    const animatedProps = (clip: any) => new Set(
+    const animatedProps = (clip: any) => new Set<string>(
       clip.keyframes.flatMap((frame: any) => Object.keys(frame.props))
     );
     const apply = (clip: any, preset: any) => ({
@@ -498,9 +501,9 @@ describe('buildTextAnimationUpdate', () => {
       for (const entrance of entrances) {
         for (const emphasis of emphases) {
           for (const exit of exits) {
-            const base = {
+            const base: VideoClip = { id: 'clip',
               x: 100, y: 200, width: 200, height: 100, rotation: 5,
-              text: 'Combined', fontSize: 24, startMs: 0, endMs: duration, keyframes: [],
+              text: 'Combined', fontSize: 24, startMs: 0, endMs: duration, keyframes: [] as never[],
             };
             const entranceOnly = apply(base, entrance);
             const emphasisOnly = apply(base, emphasis);
@@ -545,7 +548,7 @@ describe('buildTextAnimationUpdate', () => {
     const track = (store.getState().doc.outputs[0] as any).tracks.find((item: any) => item.type === 'text');
     const clip = {
       id: 'clip-combined', startMs: 0, endMs: 5000, text: 'Combined', x: 0, y: 0,
-      width: 200, height: 100, fontSize: 24, keyframes: [],
+      width: 200, height: 100, fontSize: 24, keyframes: [] as never[],
     };
     store.getState().addClip(0, track.id, clip);
     for (const name of ['Fade Up', 'Pulse', 'Fade Out']) {

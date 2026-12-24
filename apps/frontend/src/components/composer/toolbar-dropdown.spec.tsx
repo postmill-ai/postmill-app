@@ -26,7 +26,7 @@ vi.mock(
 );
 
 vi.mock('swr', () => ({
-  default: () => ({ data: [], isLoading: false, mutate: vi.fn() }),
+  default: () => ({ data: [] as never[], isLoading: false, mutate: vi.fn() }),
 }));
 
 afterEach(cleanup);

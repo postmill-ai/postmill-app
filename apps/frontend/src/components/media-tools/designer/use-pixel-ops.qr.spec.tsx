@@ -64,16 +64,16 @@ describe('QR settings through smart-filter rebakes', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false,
       src: '/qr.png', qr,
     });
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().setSelectedIds([id]);
     const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
 
     await act(async () => result.current.onFilter('blur'));
-    await waitFor(() => expect(store.getState().doc.outputs[0].children[0].src).toBe('/baked.png'));
+    await waitFor(() => expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/baked.png'));
 
     expect(rebakeMock).toHaveBeenCalled();
-    expect(store.getState().doc.outputs[0].children[0].qr).toEqual(qr);
-    expect(store.getState().doc.outputs[0].children[0].smartFilters).toEqual([
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].qr).toEqual(qr);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].smartFilters).toEqual([
       { id: 'blur', params: {} },
     ]);
   });
@@ -98,7 +98,7 @@ describe('QR settings through smart-filter rebakes', () => {
     await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
 
     const doc = store.getState().doc;
-    const source = doc.outputs[0] as { frozen?: boolean };
+    const source = doc.outputs[0];
     store.getState().replaceDocTrusted({
       ...doc,
       outputs: [{ ...source, frozen: true }],
@@ -116,7 +116,7 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(store.getState().history).toBe(historyBefore);
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/filter.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/filter.png');
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/baked-file', { method: 'DELETE' });
     expect(toasterShowMock).toHaveBeenCalledWith(
@@ -166,7 +166,7 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(store.getState().history).toBe(historyBefore);
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/baked-file', { method: 'DELETE' });
     expect(toasterShowMock).toHaveBeenCalledWith(
@@ -195,7 +195,7 @@ describe('QR settings through smart-filter rebakes', () => {
     await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
 
     const doc = store.getState().doc;
-    const source = doc.outputs[0] as { frozen?: boolean };
+    const source = doc.outputs[0];
     store.getState().replaceDocTrusted({
       ...doc,
       outputs: [{ ...source, frozen: true }],
@@ -243,7 +243,7 @@ describe('QR settings through smart-filter rebakes', () => {
     await act(async () => {
       pendingBakes[1]({ src: '/second.png', fileId: 'second-bake-file' });
     });
-    await waitFor(() => expect(store.getState().doc.outputs[0].children[0].src).toBe('/second.png'));
+    await waitFor(() => expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/second.png'));
     expect(fetchFn).not.toHaveBeenCalledWith('/files/second-bake-file', { method: 'DELETE' });
   });
 
@@ -318,7 +318,7 @@ describe('QR settings through smart-filter rebakes', () => {
     await waitFor(() => expect(commitBufferMock).toHaveBeenCalled());
 
     const doc = store.getState().doc;
-    const source = doc.outputs[0] as { frozen?: boolean };
+    const source = doc.outputs[0];
     store.getState().replaceDocTrusted({
       ...doc,
       outputs: [{ ...source, frozen: true }],
@@ -332,7 +332,7 @@ describe('QR settings through smart-filter rebakes', () => {
     });
 
     expect(store.getState().history).toBe(historyBefore);
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/old.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/old.png');
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
     expect(fetchFn).toHaveBeenCalledWith('/files/filled-file', { method: 'DELETE' });
   });
@@ -381,8 +381,8 @@ describe('Pixel operations on later pages', () => {
     await act(async () => result.current.onFilter('blur'));
 
     const output = store.getState().doc.outputs[0];
-    expect(output.children).toHaveLength(0);
-    expect(output.pages![0].children[0]).toMatchObject({
+    expect((output as DesignerOutput).children).toHaveLength(0);
+    expect((output as DesignerOutput).pages![0].children[0]).toMatchObject({
       id: 'page-2-image',
       src: '/baked.png',
       smartFilters: [{ id: 'blur', params: {} }],

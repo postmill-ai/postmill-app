@@ -44,7 +44,7 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
-  PostDetailModal: () => null,
+  PostDetailModal: (): null => null,
 }));
 
 describe('CommentCard', () => {

@@ -48,9 +48,9 @@ const activeKey = {
   id: 'key-1',
   name: 'CI key',
   prefix: 'pm_live_abcd',
-  lastUsedAt: null,
-  expiresAt: null,
-  revokedAt: null,
+  lastUsedAt: null as string | null,
+  expiresAt: null as string | null,
+  revokedAt: null as string | null,
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 

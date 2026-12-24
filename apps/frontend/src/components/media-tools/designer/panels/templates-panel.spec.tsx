@@ -47,8 +47,8 @@ const response = (body: unknown, ok = true) => ({ ok, json: async () => body });
 const makeStore = () => {
   const state = {
     designName: 'Current',
-    templateId: null,
-    doc: { mode: 'image', outputs: [{ id: 'out', formatId: 'ig-post', width: 1080, height: 1080, children: [] }] },
+    templateId: null as null,
+    doc: { mode: 'image', outputs: [{ id: 'out', formatId: 'ig-post', width: 1080, height: 1080, children: [] as never[] }] },
     loadDesign: vi.fn(),
     setTemplateId: vi.fn(),
   };
@@ -163,7 +163,7 @@ describe('TemplatesPanel', () => {
       renderPanel();
 
       expect(await screen.findByRole('list')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Size M', exact: true }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Size M' }).getAttribute('aria-pressed')).toBe('true');
     } finally {
       if (storage) Object.defineProperty(window, 'localStorage', storage);
     }

@@ -7,39 +7,39 @@ import { CalendarColumn } from './grid';
 vi.mock('./context', () => ({
   useCalendar: () => ({
     display: 'week',
-    integrations: [],
-    posts: [],
+    integrations: [] as never[],
+    posts: [] as never[],
     changeDate: vi.fn(),
     reloadCalendarView: vi.fn(),
-    sets: [],
-    signature: null,
+    sets: [] as never[],
+    signature: null as null,
     loading: false,
   }),
 }));
 
-vi.mock('./card', () => ({ CalendarItem: () => null }));
+vi.mock('./card', () => ({ CalendarItem: (): null => null }));
 
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
-    editPost: () => undefined,
-    editTags: () => undefined,
-    deletePost: () => undefined,
-    deletePostFromPlatforms: () => undefined,
-    copyDebugJson: () => undefined,
-    openStatistics: () => undefined,
-    openMissingRelease: () => undefined,
-    openPostDetail: () => undefined,
-    changeColor: () => undefined,
-    postAnalyticsDrawer: null,
+    editPost: (): undefined => undefined,
+    editTags: (): undefined => undefined,
+    deletePost: (): undefined => undefined,
+    deletePostFromPlatforms: (): undefined => undefined,
+    copyDebugJson: (): undefined => undefined,
+    openStatistics: (): undefined => undefined,
+    openMissingRelease: (): undefined => undefined,
+    openPostDetail: (): undefined => undefined,
+    changeColor: (): undefined => undefined,
+    postAnalyticsDrawer: null as null,
   }),
 }));
 
 vi.mock('react-dnd', () => ({
-  useDrop: () => [{ canDrop: false }, () => undefined],
+  useDrop: () => [{ canDrop: false }, (): undefined => undefined],
 }));
 
 vi.mock('@mantine/hooks', () => ({
-  useInterval: () => ({ start: () => undefined, stop: () => undefined }),
+  useInterval: () => ({ start: (): undefined => undefined, stop: (): undefined => undefined }),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -67,7 +67,7 @@ vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () =
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({

@@ -1,4 +1,5 @@
 import { StorageProviderType } from '@prisma/client';
+import type {} from 'multer';
 import type { Readable } from 'stream';
 
 export interface StorageFileEntry {

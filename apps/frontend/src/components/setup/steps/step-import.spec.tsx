@@ -167,14 +167,14 @@ describe('StepImport', () => {
   });
 
   it('hides import from a platform super admin without an owner/admin membership', () => {
-    permissions = { isResolved: true, role: null, isSuperAdmin: true };
+    permissions = { isResolved: true, role: null, isSystem: false, isSuperAdmin: true };
     render(<StepImport />);
     expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText(/Only an organization owner or admin can import/)).toBeTruthy();
   });
 
   it('waits for permissions instead of flashing controls or the notice', () => {
-    permissions = { isResolved: false, role: null, isSuperAdmin: false };
+    permissions = { isResolved: false, role: null, isSystem: false, isSuperAdmin: false };
     render(<StepImport />);
     expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByText(/Only an organization owner or admin can import/)).toBeNull();

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, expect, it, vi } from 'vitest';
 import Konva from 'konva';
 import {
@@ -218,7 +219,7 @@ describe('replaceMediaImageAtDropTarget', () => {
       item: { url: '/library.png', fileId: 'library-source', width: 1600, height: 800 },
     })).resolves.toBe(true);
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       src: '/library.png', fileId: 'library-source', width: 200, height: 100,
       naturalWidth: 1600, naturalHeight: 800,
     });
@@ -268,7 +269,7 @@ describe('replaceMediaImageAtDropTarget', () => {
       probe: async () => null,
     })).rejects.toThrow('Image decode failed');
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       src: '/old.png', fileId: 'source-target',
     });
     expect(store.getState().history).toBe(history);
@@ -282,7 +283,7 @@ describe('replaceMediaImageAtDropTarget', () => {
       target: { kind: 'element', elementId: 'missing' },
       item: { url: '/library.png', fileId: 'library-source', width: 100, height: 100 },
     })).resolves.toBe(false);
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/old.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/old.png');
   });
 });
 

@@ -24,9 +24,9 @@ const folders = [
   {
     id: 'brand',
     name: 'Brand assets',
-    color: null,
-    parentId: null,
-    children: [],
+    color: null as null,
+    parentId: null as null,
+    children: [] as never[],
     _count: { files: 0, children: 0 },
   },
 ];

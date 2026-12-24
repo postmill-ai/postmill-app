@@ -15,10 +15,10 @@ vi.mock('@postmill-ai/frontend/lib/safe-storage', async (importOriginal) => ({
   storageSet: mocks.storageSet,
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: { providers: [] }, error: undefined }),
+  default: () => ({ data: { providers: [] as never[] }, error: undefined as undefined }),
 }));
 vi.mock('next/dynamic', () => ({
-  default: () => () => null,
+  default: () => (): null => null,
 }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: any) => (

@@ -40,7 +40,7 @@ describe('the menu bar', () => {
   it('lists the restored layer and format commands in the Edit menu', () => {
     const store = createDesignerStore();
     const { result } = renderHook(() =>
-      useDesignerActions(store, {} as DesignerActionCtx)
+      useDesignerActions(store, {} as unknown as DesignerActionCtx)
     );
     const edit = result.current.filter((action) => action.menu === 'edit');
     expect(edit.map((action) => action.id)).toEqual(
@@ -113,7 +113,7 @@ describe('the menu bar', () => {
       inModal,
       onBackToDesigns,
       returningToDesigns,
-    } as DesignerActionCtx);
+    } as unknown as DesignerActionCtx);
 
     const standalone = renderHook(() => useDesignerActions(store, ctx(false)));
     const action = standalone.result.current.find((item) => item.id === 'back-to-designs')!;
@@ -222,7 +222,7 @@ describe('generate requests', () => {
 describe('video-mode gating', () => {
   it('offers Edit as Video for static documents without changing the reverse action', () => {
     const store = createDesignerStore();
-    const { result } = renderHook(() => useDesignerActions(store, {} as DesignerActionCtx));
+    const { result } = renderHook(() => useDesignerActions(store, {} as unknown as DesignerActionCtx));
     const action = result.current.find((item) => item.id === 'convert-mode')!;
     const label = action.label as () => string;
     expect(label()).toBe('Edit as Video');

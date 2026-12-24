@@ -22,9 +22,9 @@ import { MemberProfile } from './member-profile';
 
 const member = {
   id: 'user-2',
-  name: null,
-  bio: null,
-  avatarUrl: null,
+  name: null as null,
+  bio: null as null,
+  avatarUrl: null as null,
   role: 'Member',
   joinedAt: '2026-01-01T00:00:00.000Z',
   campaignsCreated: 3,

@@ -22,8 +22,8 @@ const makeNotification = (id: string, readAt: string | null = null) => ({
   type: 'channels',
   title: `Notification ${id}`,
   content: `Content ${id}`,
-  link: null,
-  metadata: null,
+  link: null as null,
+  metadata: null as null,
   createdAt: '2026-09-07T12:00:00.000Z',
   readAt,
 });

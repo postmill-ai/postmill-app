@@ -78,8 +78,8 @@ const makePreflight = () => ({
   docVersion: 17,
   mode: 'video',
   outputs: [{ id: 'output-1', name: 'Instagram Story', width: 1080, height: 1920, pageCount: 1 }],
-  rights: { stock: false, customFonts: false, fontFamilies: [], externalHosts: [] },
-  missingAssets: [],
+  rights: { stock: false, customFonts: false, fontFamilies: [] as never[], externalHosts: [] as never[] },
+  missingAssets: [] as never[],
   videoExports: { required: 1, available: 3 },
 });
 
@@ -95,7 +95,7 @@ const connectedStatus = () => ({
   pairing: {
     accountId: 'account-1',
     accountName: 'Seller',
-    scopes: [],
+    scopes: [] as never[],
     needsRepair: false,
     connectedAt: '2026-01-01',
   },
@@ -103,7 +103,7 @@ const connectedStatus = () => ({
 
 const defaultDoc = () => ({
   mode: 'video',
-  outputs: [{ id: 'output-1', name: 'Canvas output', width: 1080, height: 1920, children: [] }],
+  outputs: [{ id: 'output-1', name: 'Canvas output', width: 1080, height: 1920, children: [] as never[] }],
 });
 
 const state = {

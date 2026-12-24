@@ -42,13 +42,13 @@ const createMockCalendar = () => ({
   timezone: 'Pacific/Kiritimati',
   campaignFilter: [] as string[],
   setCampaignFilter: vi.fn(),
-  tags: [],
+  tags: [] as never[],
   tagFilter: [] as string[],
   setTagFilter: vi.fn(),
   metricFilter: {
-    views: { op: 'gte', value: null },
-    likes: { op: 'gte', value: null },
-    comments: { op: 'gte', value: null },
+    views: { op: 'gte', value: null as null },
+    likes: { op: 'gte', value: null as null },
+    comments: { op: 'gte', value: null as null },
   },
   setMetricFilter: vi.fn(),
   contentSearch: '',
@@ -88,17 +88,17 @@ vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   },
 }));
 vi.mock('@postmill-ai/frontend/components/launches/calendar', () => ({
-  UndatedDraftsTray: () => null,
-  useCalendar: () => ({ startDate: '', endDate: '', posts: [] }),
+  UndatedDraftsTray: (): null => null,
+  useCalendar: () => ({ startDate: '', endDate: '', posts: [] as never[] }),
 }));
 // `LaunchesAgentContext` pulls useCalendar from the aliased path, which resolves
 // to this same module — so the mock has to carry it too, or the component throws
 // "No useCalendar export is defined" as soon as this file shares a worker with
 // something that has already loaded the alias.
 vi.mock('./calendar', () => ({
-  Calendar: () => null,
-  UndatedDraftsTray: () => null,
-  useCalendar: () => ({ startDate: null, endDate: null, posts: [] }),
+  Calendar: (): null => null,
+  UndatedDraftsTray: (): null => null,
+  useCalendar: () => ({ startDate: null as null, endDate: null as null, posts: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/agent/agent-context-bridge', () => ({
   pushAgentUiContext: () => () => {},
@@ -139,9 +139,9 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
   useIntegrationList: () => ({
     isLoading: integrationsLoading,
-    data: integrationsLoading ? undefined : [],
+    data: (integrationsLoading ? undefined : []) as undefined | never[],
     mutate: vi.fn(),
-    error: undefined,
+    error: undefined as undefined,
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
@@ -166,7 +166,7 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   default: ({ alt }: any) => <span aria-label={alt} />,
 }));
 vi.mock('@postmill-ai/frontend/components/shared/platform-avatar', () => ({
-  PlatformAvatar: () => null,
+  PlatformAvatar: (): null => null,
 
 }));
 

@@ -124,9 +124,9 @@ describe('useChannelDetail', () => {
 
   it('returns data state from useSWR', () => {
     const mockData = {
-      kpis: [],
+      kpis: [] as never[],
       series: {},
-      topPosts: [],
+      topPosts: [] as never[],
     };
     stubSwr({ data: mockData });
 
@@ -152,7 +152,7 @@ describe('useChannelDetail', () => {
     renderHook(() => useChannelDetail(params));
 
     const fetcher = mockUseSWR.mock.calls[0][1] as (path: string) => Promise<any>;
-    const mockData = { kpis: [], series: {}, topPosts: [] };
+    const mockData = { kpis: [] as never[], series: {}, topPosts: [] as never[] };
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => mockData });
 
     const result = await fetcher('/public/v1/analytics/channel/int-123?from=2024-01-01&to=2024-01-07&compare=true');

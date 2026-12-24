@@ -33,7 +33,7 @@ const selectedFiles = [
 ] as any;
 
 const foldersData = [
-  { id: 'folder-1', name: 'Campaign assets', color: null, parentId: null, children: [], _count: { files: 0, children: 0 } },
+  { id: 'folder-1', name: 'Campaign assets', color: null as null, parentId: null as null, children: [] as never[], _count: { files: 0, children: 0 } },
 ];
 
 const renderToolbar = (
@@ -246,7 +246,7 @@ describe('BulkToolbar — bulk move result reporting', () => {
   it('clears the selection and uses the server count when every file moved', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ count: 2, failedIds: [] }),
+      json: async () => ({ count: 2, failedIds: [] as never[] }),
     });
     const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
 
@@ -348,7 +348,7 @@ describe('BulkToolbar — bulk move result reporting', () => {
     });
     rerender({ selectedFiles: [], folderId: 'folder-1' });
 
-    resolveMove({ ok: true, json: async () => ({ count: 2, failedIds: [] }) });
+    resolveMove({ ok: true, json: async () => ({ count: 2, failedIds: [] as never[] }) });
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith('2 files moved', 'success')

@@ -18,6 +18,7 @@ vi.mock('@uppy/core', () => {
     files: Record<string, any> = {};
     currentUploads: Record<string, any> = {};
     infoState: any[] = [];
+    error: unknown;
     capabilities = { individualCancellation: true };
     counter = 0;
 
@@ -110,7 +111,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -118,7 +119,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -160,7 +161,7 @@ const file = (name: string, started = true) => ({
   progress: {
     percentage: 0,
     uploadStarted: started ? 1 : null,
-    uploadComplete: null,
+    uploadComplete: null as null,
     bytesUploaded: 0,
     bytesTotal: 10,
   },
@@ -196,7 +197,7 @@ const completeBatch = (files: { id: string; name: string }[], order = 0) => ({
     meta: { addedOrder: String(order) },
     response: { body: { id: `media-${f.name}`, name: f.name } },
   })),
-  failed: [],
+  failed: [] as never[],
 });
 
 beforeEach(() => {

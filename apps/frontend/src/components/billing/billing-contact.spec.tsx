@@ -35,7 +35,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({
-  useDubClickId: () => null,
+  useDubClickId: (): null => null,
 }));
 vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({
   useUtmUrl: () => ({}),
@@ -48,7 +48,7 @@ vi.mock('@postmill-ai/helpers/utils/use.fire.events', () => ({
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 vi.mock('swr', () => ({
   useSWRConfig: () => ({ mutate: vi.fn() }),
@@ -64,10 +64,10 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/billing/faq.component', () => ({
-  FAQComponent: () => null,
+  FAQComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/logout.component', () => ({
-  LogoutComponent: () => null,
+  LogoutComponent: (): null => null,
 }));
 
 describe('Billing contact on /billing', () => {

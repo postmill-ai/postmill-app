@@ -16,16 +16,16 @@ const hoisted = vi.hoisted(() => {
       (this.handlers[event] ||= []).push(callback);
     }
     setFileMeta() {}
-    getFiles() {
+    getFiles(): never[] {
       return [];
     }
     getState() {
-      return { files: {}, info: [], currentUploads: {} };
+      return { files: {}, info: [] as never[], currentUploads: {} };
     }
 
     setState() {}
 
-    getPlugin() {
+    getPlugin(): undefined {
       return undefined;
     }
     setOptions() {}
@@ -54,7 +54,7 @@ const hoisted = vi.hoisted(() => {
 
 vi.mock('@uppy/core', () => ({ default: hoisted.FakeUppy }));
 vi.mock('@uppy/compressor', () => ({ default: class {} }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -191,7 +191,7 @@ describe('useUppyUploader — durable save-failure notice', () => {
       )
     );
     const notificationCall = mockFetch.mock.calls.find(
-      ([url]: [string]) => url === '/notifications/media-save-failed'
+      ([url]) => url === '/notifications/media-save-failed'
     );
     expect(JSON.parse(String(notificationCall?.[1]?.body))).toEqual({
       files: ['asset.png'],
@@ -216,7 +216,7 @@ describe('useUppyUploader — durable save-failure notice', () => {
     ]);
     expect(
       mockFetch.mock.calls.some(
-        ([url]: [string]) => url === '/notifications/media-save-failed'
+        ([url]) => url === '/notifications/media-save-failed'
       )
     ).toBe(false);
   });
@@ -255,7 +255,7 @@ describe('useUppyUploader — durable save-failure notice', () => {
     });
   };
 
-  const urls = () => mockFetch.mock.calls.map(([url]: [string]) => url);
+  const urls = () => mockFetch.mock.calls.map(([url]) => url);
 
   it('does not post a saved-media notice when the host records upload-complete', async () => {
     mockPartialBatch();
@@ -297,7 +297,7 @@ describe('useUppyUploader — durable save-failure notice', () => {
     await waitFor(() => expect(urls()).toContain('/notifications/media-saved'));
     expect(urls()).toContain('/notifications/media-save-failed');
     const savedCall = mockFetch.mock.calls.find(
-      ([url]: [string]) => url === '/notifications/media-saved'
+      ([url]) => url === '/notifications/media-saved'
     );
     expect(JSON.parse(String(savedCall?.[1]?.body))).toEqual({
       files: ['a.png'],

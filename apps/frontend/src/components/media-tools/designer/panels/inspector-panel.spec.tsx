@@ -7,7 +7,7 @@ import { createDesignerStore, type DesignerElement } from '../designer.store';
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
-vi.mock('./common-inspector', () => ({ CommonInspector: () => null }));
+vi.mock('./common-inspector', () => ({ CommonInspector: (): null => null }));
 vi.mock('./image-inspector', () => ({
   // Stateful stand-in: proves the panel keeps the inspector mounted across
   // tab switches, so AI drafts and in-flight edits survive.
@@ -23,14 +23,14 @@ vi.mock('./image-inspector', () => ({
     );
   },
 }));
-vi.mock('./shape-inspector', () => ({ ShapeInspector: () => null }));
-vi.mock('./icon-inspector', () => ({ IconInspector: () => null }));
-vi.mock('./text-inspector', () => ({ TextInspector: () => null }));
-vi.mock('./clip-inspector', () => ({ ClipInspector: () => null }));
-vi.mock('./symbol-inspector', () => ({ SymbolInspector: () => null }));
-vi.mock('./fill-layer-inspector', () => ({ FillLayerInspector: () => null }));
-vi.mock('./adjustment-inspector', () => ({ AdjustmentInspector: () => null }));
-vi.mock('./effects-list', () => ({ EffectsList: () => null }));
+vi.mock('./shape-inspector', () => ({ ShapeInspector: (): null => null }));
+vi.mock('./icon-inspector', () => ({ IconInspector: (): null => null }));
+vi.mock('./text-inspector', () => ({ TextInspector: (): null => null }));
+vi.mock('./clip-inspector', () => ({ ClipInspector: (): null => null }));
+vi.mock('./symbol-inspector', () => ({ SymbolInspector: (): null => null }));
+vi.mock('./fill-layer-inspector', () => ({ FillLayerInspector: (): null => null }));
+vi.mock('./adjustment-inspector', () => ({ AdjustmentInspector: (): null => null }));
+vi.mock('./effects-list', () => ({ EffectsList: (): null => null }));
 
 const text = (id: string, originId?: string): DesignerElement => ({
   id,

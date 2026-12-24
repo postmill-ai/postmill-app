@@ -2,6 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { VersionCompareDialog, type DesignVersionMeta } from './version-compare-dialog';
+import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -21,7 +22,7 @@ const setup = (overrides: Partial<React.ComponentProps<typeof VersionCompareDial
   const props = {
     designId: 'design-1',
     version,
-    currentDoc: { mode: 'image' as const, outputs: [] },
+    currentDoc: { version: DESIGNER_DOC_VERSION, mode: 'image' as const, outputs: [] as never[] },
     fetch: vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) }),
     onRestore: vi.fn().mockResolvedValue(true),
     onClose: vi.fn(),

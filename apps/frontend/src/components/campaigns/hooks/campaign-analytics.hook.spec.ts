@@ -155,7 +155,7 @@ describe('useCampaignAnalytics', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('fetches the campaign analytics endpoint with from/to and returns the data', async () => {
-    const payload = { range: { from: '2024-01-01', to: '2024-01-07' }, kpis: [], series: {}, byChannel: [] };
+    const payload = { range: { from: '2024-01-01', to: '2024-01-07' }, kpis: [] as never[], series: {}, byChannel: [] as never[] };
     mockFetch.mockResolvedValue({ ok: true, json: async () => payload });
 
     const { result } = renderHook(() =>

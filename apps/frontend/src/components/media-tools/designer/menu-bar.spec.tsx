@@ -104,9 +104,9 @@ describe('MenuBar', () => {
       screen.getByRole('menuitem', { name: 'More menus' }).getAttribute('aria-expanded')
     ).toBe('true');
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Layers', exact: true }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Layers' }));
     expect(layersRun).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('menuitem', { name: 'Layers', exact: true })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Layers' })).toBeNull();
   });
 
   it('keeps a tall submenu inside a short viewport', () => {
@@ -122,23 +122,23 @@ describe('MenuBar', () => {
       toJSON: () => ({}),
     });
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(720);
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.hasAttribute('data-submenu-flyout')) return box(300, 480, 230, 504);
       if (this.getAttribute('role') === 'menuitem' && this.textContent?.includes('Format')) {
         return box(100, 480, 200, 30);
       }
       return box(0, 0, 0, 0);
     });
-    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute('data-submenu-flyout') ? 637 : 0;
     });
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute('data-submenu-flyout') ? 502 : 0;
     });
-    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute('data-submenu-flyout') ? 228 : 0;
     });
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute('data-submenu-flyout') ? 228 : 0;
     });
 

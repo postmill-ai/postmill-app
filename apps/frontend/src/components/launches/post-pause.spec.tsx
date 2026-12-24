@@ -15,7 +15,7 @@ const calendarState = {
   reloadCalendarView: vi.fn(),
   reloadPauseStatus: vi.fn(),
 };
-const permissionState = { isResolved: true, hasPermission: vi.fn(() => true) };
+const permissionState = { isResolved: true, hasPermission: vi.fn((_resource: string, _action: string) => true) };
 const fetchMock = vi.fn();
 const decisionOpen = vi.fn();
 const openModal = vi.fn();
@@ -177,7 +177,7 @@ describe('post pause controls', () => {
     };
     fetchMock.mockResolvedValue({
       ok: true,
-      json: async () => ({ resumeDispatchPending: true, missedPosts: [] }),
+      json: async () => ({ resumeDispatchPending: true, missedPosts: [] as never[] }),
     });
 
     render(<PauseBanner />);

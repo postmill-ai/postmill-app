@@ -45,7 +45,7 @@ vi.mock('../ai-image-actions', () => ({
 vi.mock('../background-removal-review', () => ({
   openBackgroundRemovalReview: mocks.openBackgroundRemovalReview,
 }));
-vi.mock('../outpaint-dialog', () => ({ OutpaintDialog: () => null }));
+vi.mock('../outpaint-dialog', () => ({ OutpaintDialog: (): null => null }));
 vi.mock('../outpaint', () => ({
   applyAiOutpaint: vi.fn(),
   applyWholePageOutpaint: vi.fn(),
@@ -90,7 +90,7 @@ describe('ImageAiTools', () => {
   it('groups each description, prompt, and Generate action in an accessible expandable card', async () => {
     mocks.aiImageToImage.mockResolvedValue(true);
     render(<ImageAiTools element={element()} store={store} />);
-    const trigger = screen.getByRole('button', { name: 'Image to Image', exact: true });
+    const trigger = screen.getByRole('button', { name: 'Image to Image' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.getAttribute('aria-controls')).toBeNull();
     expect(screen.queryByText('Transform the selected image with a prompt while using it as the source.')).toBeNull();
@@ -100,7 +100,7 @@ describe('ImageAiTools', () => {
     expect(trigger.getAttribute('aria-controls')).toBe('ai-tool-image-to-image');
     expect(document.getElementById('ai-tool-image-to-image')).not.toBeNull();
     expect(screen.getByText('Transform the selected image with a prompt while using it as the source.')).toBeTruthy();
-    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    const generate = screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement;
     expect(generate.disabled).toBe(true);
     fireEvent.change(screen.getByRole('textbox', { name: 'Image to Image' }), { target: { value: '  watercolor sketch  ' } });
     expect(generate.disabled).toBe(false);
@@ -115,7 +115,7 @@ describe('ImageAiTools', () => {
 
   it('offers product scene generation through the existing Inspector AI tools', () => {
     render(<ImageAiTools element={element()} store={store} />);
-    const trigger = screen.getByRole('button', { name: 'Generate Background', exact: true });
+    const trigger = screen.getByRole('button', { name: 'Generate Background' });
     fireEvent.click(trigger);
     expect(screen.getByText('Create studio or lifestyle advertising scenes while keeping your product intact and editable.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Create product scene…' })).toHaveProperty('disabled', false);
@@ -123,7 +123,7 @@ describe('ImageAiTools', () => {
 
   it('preserves a draft across collapse but not across a keyed target change', () => {
     const { rerender } = render(<ImageAiTools key="image-1" element={element('image-1')} store={store} />);
-    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Image to Image', exact: true }));
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Image to Image' }));
     open();
     fireEvent.change(screen.getByRole('textbox', { name: 'Image to Image' }), { target: { value: 'first image draft' } });
     open();
@@ -137,12 +137,12 @@ describe('ImageAiTools', () => {
 
   it('requires an inpaint prompt and mask before Generate', () => {
     render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint' }));
+    const generate = screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement;
     expect(generate.disabled).toBe(true);
     fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
     expect(generate.disabled).toBe(true);
-    expect(screen.getByRole('button', { name: 'Draw mask…', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Draw mask…' })).toBeTruthy();
     expect(mocks.aiInpaint).not.toHaveBeenCalled();
   });
 
@@ -152,10 +152,10 @@ describe('ImageAiTools', () => {
     });
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ path: '/uploads/mask.png' }) });
     render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…' }));
     fireEvent.load(document.querySelector('img')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
 
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/files/upload-simple', {
       method: 'POST', body: expect.any(FormData),
@@ -172,12 +172,12 @@ describe('ImageAiTools', () => {
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ path: '/uploads/mask-a.png' }) });
     const original = element();
     const { rerender } = render(<ImageAiTools element={original} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…' }));
     fireEvent.load(document.querySelector('img')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
-    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    const generate = screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement;
     await waitFor(() => expect(generate.disabled).toBe(false));
 
     rerender(<ImageAiTools element={{ ...original, src: '/uploads/replacement.png' }} store={store} />);
@@ -196,12 +196,12 @@ describe('ImageAiTools', () => {
     mocks.aiInpaint.mockResolvedValue(true);
     const original = element();
     const { rerender } = render(<ImageAiTools element={original} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…' }));
     fireEvent.load(document.querySelector('img')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
-    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    const generate = screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement;
     await waitFor(() => expect(generate.disabled).toBe(false));
 
     rerender(<ImageAiTools element={{ ...original, src: '/uploads/inpainted.png' }} store={store} />);
@@ -227,17 +227,17 @@ describe('ImageAiTools', () => {
     }));
     const original = element();
     const { rerender } = render(<ImageAiTools element={original} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Inpaint', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inpaint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Draw mask…' }));
     fireEvent.load(document.querySelector('img')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
 
     rerender(<ImageAiTools element={{ ...original, src: '/uploads/replacement.png' }} store={store} />);
     await act(async () => finishUpload({ ok: true, json: async () => ({ path: '/uploads/mask-a.png' }) }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Inpaint' }), { target: { value: 'remove the sign' } });
 
-    const generate = screen.getByRole('button', { name: 'Generate', exact: true }) as HTMLButtonElement;
+    const generate = screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement;
     expect(generate.disabled).toBe(true);
     fireEvent.click(generate);
     expect(mocks.aiInpaint).not.toHaveBeenCalled();
@@ -245,9 +245,9 @@ describe('ImageAiTools', () => {
 
   it('auto-detects the subject for the selected image when AI is active', async () => {
     render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject' }));
     expect(screen.getByText('Find the main subject and set the focal point so crops and frames keep it in view.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
 
     await waitFor(() => expect(mocks.aiDetectSubject).toHaveBeenCalledTimes(1));
     expect(mocks.aiDetectSubject).toHaveBeenCalledWith(
@@ -262,8 +262,8 @@ describe('ImageAiTools', () => {
     };
     mocks.aiRemoveBackground.mockResolvedValue(candidate);
     render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Background', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Background' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
 
     await waitFor(() => expect(mocks.openBackgroundRemovalReview).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -277,14 +277,14 @@ describe('ImageAiTools', () => {
   it('hides the Auto-detect Subject card when AI is inactive', () => {
     mocks.aiActive = false;
     render(<ImageAiTools element={element()} store={store} />);
-    expect(screen.queryByRole('button', { name: 'Auto-detect Subject', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Auto-detect Subject' })).toBeNull();
   });
 
   it('reports subject detection failures', async () => {
     mocks.aiDetectSubject.mockRejectedValue(new Error('upstream exploded'));
     render(<ImageAiTools element={element()} store={store} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
 
     await waitFor(() => expect(mocks.toasterShow).toHaveBeenCalledWith('upstream exploded', 'warning'));
     expect(mocks.aiDetectSubject).toHaveBeenCalledTimes(1);

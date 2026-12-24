@@ -34,7 +34,7 @@ vi.mock('./grid', () => ({
 
 // Keep the day off "today" so DayView does not add its synthetic now row.
 vi.mock('./now-line', () => ({
-  NowLine: () => null,
+  NowLine: (): null => null,
   useCurrentMinute: () => dayjs('2027-02-01T12:00:00.000Z'),
 }));
 

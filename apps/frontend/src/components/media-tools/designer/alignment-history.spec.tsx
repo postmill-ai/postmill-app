@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { useDesignerActions, type DesignerActionCtx } from './actions';
@@ -24,23 +25,23 @@ describe('Layer Arrange alignment history', () => {
       id: 'layer', type: 'shape', shape: 'rect', x: 20, y: 30, width: 100, height: 80,
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
-    const original = store.getState().doc.outputs[0].children;
+    const original = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const historyLength = store.getState().history.length;
     const { result } = renderHook(() => useDesignerActions(store, stubCtx()));
 
     act(() => result.current.find((action) => action.id === 'align-right')!.run());
-    const alignedRight = store.getState().doc.outputs[0].children;
+    const alignedRight = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(alignedRight[0]).toMatchObject({ x: 400, y: 30 });
     expect(store.getState().history).toHaveLength(historyLength + 1);
 
     act(() => result.current.find((action) => action.id === 'align-bottom')!.run());
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ x: 400, y: 320 });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ x: 400, y: 320 });
     expect(store.getState().history).toHaveLength(historyLength + 2);
 
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].children).toEqual(alignedRight);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(alignedRight);
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].children).toEqual(original);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(original);
   });
 
   it('does not add history for an empty selection', () => {
@@ -62,7 +63,7 @@ describe('Layer Arrange alignment history', () => {
       });
     }
     store.getState().groupSelection(['a', 'b']);
-    store.getState().setSelectedIds(store.getState().doc.outputs[0].children.map((el) => el.id));
+    store.getState().setSelectedIds((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id));
     store.getState().markSaved();
     const before = store.getState();
     const { result } = renderHook(() => useDesignerActions(store, stubCtx()));
@@ -91,7 +92,7 @@ describe('Layer Arrange alignment history', () => {
 
     act(() => result.current.find((action) => action.id === 'distribute-h-gaps')!.run());
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.x)).toEqual([0, 150, 300]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.x)).toEqual([0, 150, 300]);
     expect(store.getState().history).toHaveLength(before.history.length + 1);
     expect(store.getState().isDirty).toBe(true);
     act(() => store.getState().undo());

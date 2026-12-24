@@ -15,10 +15,10 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal', () => ({
-  CreateEditCampaignModal: () => null,
+  CreateEditCampaignModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
-  CopyCampaignModal: () => null,
+  CopyCampaignModal: (): null => null,
 }));
 vi.mock('next/link', () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -32,14 +32,14 @@ const campaign = {
   id: 'c1',
   name: 'Launch',
   color: '#2B5CD3',
-  description: null,
-  startDate: null,
-  endDate: null,
+  description: null as null,
+  startDate: null as null,
+  endDate: null as null,
   archived: false,
   utmEnabled: false,
   createdAt: '2024-01-01T00:00:00.000Z',
-  tags: [],
-  createdBy: null,
+  tags: [] as never[],
+  createdBy: null as null,
   shareToken: 'tok123',
   shareEnabled: true,
 };
@@ -60,7 +60,7 @@ afterEach(cleanup);
 describe('DashboardHeader share link copy', () => {
   it('reports success only after the clipboard write resolves', async () => {
     vi.mocked(navigator.clipboard.writeText).mockResolvedValue(undefined);
-    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} />);
+    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} onNewPost={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Link' }));
 
@@ -74,7 +74,7 @@ describe('DashboardHeader share link copy', () => {
 
   it('shows the manual-copy warning instead of a false success when the write rejects', async () => {
     vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('denied'));
-    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} />);
+    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} onNewPost={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Link' }));
 
@@ -84,7 +84,7 @@ describe('DashboardHeader share link copy', () => {
 
   it('shows the manual-copy warning when the Clipboard API is unavailable', async () => {
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
-    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} />);
+    render(<DashboardHeader campaign={campaign} onMutate={vi.fn()} onNewPost={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Link' }));
 

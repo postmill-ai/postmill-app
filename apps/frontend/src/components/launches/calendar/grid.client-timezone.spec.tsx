@@ -70,7 +70,7 @@ vi.mock('./helpers', () => ({
     openMissingRelease: vi.fn(),
     openPostDetail: vi.fn(),
     changeColor: vi.fn(),
-    postAnalyticsDrawer: null,
+    postAnalyticsDrawer: null as null,
   }),
 }));
 
@@ -82,7 +82,7 @@ const post = {
   id: 'post-1',
   state: 'QUEUE',
   publishDate: '2026-12-06T22:00:00.000Z',
-  intervalInDays: null,
+  intervalInDays: null as null,
   integration: { id: 'channel-1' },
 };
 
@@ -99,8 +99,8 @@ const calendar = {
   clearDateOverride: mocks.clearDateOverride,
   display: 'week',
   reloadCalendarView: mocks.reload,
-  sets: [],
-  signature: undefined,
+  sets: [] as never[],
+  signature: undefined as undefined,
   loading: false,
   timezone: 'Australia/Sydney',
   userTimezone: 'Asia/Manila',

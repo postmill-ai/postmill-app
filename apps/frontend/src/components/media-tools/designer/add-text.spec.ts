@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi } from 'vitest';
 import { addText } from './add-text';
 import { createDesignerStore } from './designer.store';
@@ -20,7 +21,7 @@ describe('addText — image documents', () => {
     const store = createDesignerStore(1000, 1000);
     const id = addText(store);
 
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children).toHaveLength(1);
     expect(children[0].type).toBe('text');
     expect(store.getState().selectedIds).toEqual([id]);
@@ -29,7 +30,7 @@ describe('addText — image documents', () => {
   it('creates generic Text at 400 Normal', () => {
     const store = createDesignerStore(1000, 1000);
     addText(store);
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       text: 'Text', fontWeight: 400, fontStyle: 'normal',
     });
   });
@@ -37,7 +38,7 @@ describe('addText — image documents', () => {
   it('centres the box when no position is given', () => {
     const store = createDesignerStore(1000, 600);
     addText(store);
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el.x + el.width / 2).toBeCloseTo(500, 0);
     expect(el.y + el.height / 2).toBeCloseTo(300, 0);
   });
@@ -45,7 +46,7 @@ describe('addText — image documents', () => {
   it('places the box where asked', () => {
     const store = createDesignerStore();
     addText(store, {}, { at: { x: 42, y: 84 } });
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el.x).toBe(42);
     expect(el.y).toBe(84);
   });
@@ -53,7 +54,7 @@ describe('addText — image documents', () => {
   it('persists vertical orientation and measures one grapheme per line', () => {
     const store = createDesignerStore();
     addText(store, { name: 'Text' }, { orientation: 'vertical' });
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el).toMatchObject({ text: 'Text', textOrientation: 'vertical' });
     expect(el.height).toBeGreaterThan(el.width);
   });
@@ -61,7 +62,7 @@ describe('addText — image documents', () => {
   it('carries a preset through', () => {
     const store = createDesignerStore();
     addText(store, { name: 'Heading', fontSize: 72, fontWeight: 800, fontFamily: 'Anton' });
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el.text).toBe('Heading');
     expect(el.fontSize).toBe(72);
     expect(el.fontFamily).toBe('Anton');
@@ -74,7 +75,7 @@ describe('addText — image documents', () => {
   ])('scales default text and its box for $width×$height', ({ width, height, fontSize }) => {
     const store = createDesignerStore(width, height);
     addText(store);
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el.fontSize).toBe(fontSize);
     expect(el.height).toBe(Math.ceil(fontSize * 1.2));
     expect(el.width).toBeGreaterThan(fontSize);
@@ -88,9 +89,9 @@ describe('addText — image documents', () => {
     addText(small);
     addText(story);
     addText(landscape);
-    const smallText = small.getState().doc.outputs[0].children[0];
-    const storyText = story.getState().doc.outputs[0].children[0];
-    const landscapeText = landscape.getState().doc.outputs[0].children[0];
+    const smallText = (small.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const storyText = (story.getState().doc.outputs[0] as DesignerOutput).children[0];
+    const landscapeText = (landscape.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(storyText.width).toBeGreaterThan(smallText.width * 2);
     expect(storyText.height).toBeGreaterThan(smallText.height * 2);
     expect(landscapeText.width).toBe(storyText.width);
@@ -100,7 +101,7 @@ describe('addText — image documents', () => {
   it('scales preset size and tracking from the same type basis', () => {
     const store = createDesignerStore(540, 540);
     addText(store, { fontSize: 72, letterSpacing: -2 });
-    const [el] = store.getState().doc.outputs[0].children;
+    const [el] = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(el.fontSize).toBe(36);
     expect(el.letterSpacing).toBe(-1);
   });

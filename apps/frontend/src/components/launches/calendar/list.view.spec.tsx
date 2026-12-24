@@ -28,7 +28,7 @@ vi.mock('./helpers', () => ({
     changeColor: () => vi.fn(),
     retryPost: () => vi.fn(),
     reconnectChannel: () => vi.fn(),
-    postAnalyticsDrawer: null,
+    postAnalyticsDrawer: null as null,
   }),
 }));
 
@@ -74,15 +74,15 @@ function makePost(day: number) {
       picture: '/x.png',
       name: 'X',
     },
-    tags: [],
+    tags: [] as never[],
   };
 }
 
 function calendarValue(days = 8) {
   return {
-    integrations: [],
+    integrations: [] as never[],
     platformNames: {},
-    campaigns: [],
+    campaigns: [] as never[],
     loading: false,
     posts: Array.from({ length: days }, (_, index) => makePost(index + 1)),
     listState: 'scheduled',

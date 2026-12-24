@@ -16,11 +16,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({
-    status: undefined,
+    status: undefined as undefined,
     isLoading: false,
     operationAvailable: () => true,
     toolAvailable: () => true,
-    tool: () => undefined,
+    tool: (): undefined => undefined,
   }),
 }));
 
@@ -31,7 +31,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -110,18 +110,18 @@ describe('video timeline audio track settings', () => {
     render(<VideoTimeline store={store} />);
     const expand = screen.queryByRole('button', { name: 'Expand timeline' });
     if (expand) fireEvent.click(expand);
-    const clips = screen.getAllByRole('slider', { name: 'Clip', exact: true });
+    const clips = screen.getAllByRole('slider', { name: 'Clip' });
     fireEvent.contextMenu(clips[0], { clientX: 100, clientY: 100 });
-    const copy = screen.getByRole('button', { name: 'Copy keyframes', exact: true });
+    const copy = screen.getByRole('button', { name: 'Copy keyframes' });
     expect(copy).toHaveProperty('disabled', false);
-    expect(screen.queryByRole('button', { name: 'Copy Animation', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy Animation' })).toBeNull();
     fireEvent.click(copy);
     expect(store.getState().keyframeClipboard).toHaveLength(2);
 
     fireEvent.contextMenu(clips[1], { clientX: 100, clientY: 100 });
-    const paste = screen.getByRole('button', { name: 'Paste keyframes', exact: true });
+    const paste = screen.getByRole('button', { name: 'Paste keyframes' });
     expect(paste).toHaveProperty('disabled', false);
-    expect(screen.queryByRole('button', { name: 'Paste Animation', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Paste Animation' })).toBeNull();
     fireEvent.click(paste);
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks
       .find((track) => track.id === trackId)?.clips

@@ -60,19 +60,19 @@ vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/post-analytics.drawer', () => ({
-  PostAnalyticsDrawer: () => null,
+  PostAnalyticsDrawer: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/missing-release.modal', () => ({
-  MissingReleaseModal: () => null,
+  MissingReleaseModal: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
-  PostDetailModal: (props: any) => {
+  PostDetailModal: (props: any): null => {
     mocks.detailProps = props;
     return null;
   },
@@ -98,7 +98,7 @@ describe('usePostActions filtered group deletion', () => {
     id: 'post-1',
     group: 'group-1',
     state: 'QUEUE',
-    releaseId: null,
+    releaseId: null as null,
     integration: { id: 'int-1', providerIdentifier: 'x' },
   };
   const hiddenPublishedPost = {

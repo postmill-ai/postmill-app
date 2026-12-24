@@ -36,14 +36,14 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useRoles: () => ({ data: [] }),
+  useRoles: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ hasPermission: mocks.hasPermission, isOwner: true }),
 }));
 vi.mock('copy-to-clipboard', () => ({ default: mocks.copy }));
 vi.mock('swr', () => ({
-  default: () => ({ data: mocks.teamData(), mutate: mocks.mutate, isLoading: false, error: undefined }),
+  default: () => ({ data: mocks.teamData(), mutate: mocks.mutate, isLoading: false, error: undefined as undefined }),
 }));
 
 import { TeamsComponent } from './teams.component';

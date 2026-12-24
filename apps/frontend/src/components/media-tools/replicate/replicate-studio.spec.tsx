@@ -21,7 +21,7 @@ import { useReplicateStore } from './replicate.store';
 const MODEL = {
   id: 'bytedance/seedance-1-pro',
   name: 'Seedance 1 Pro',
-  coverImageUrl: null,
+  coverImageUrl: null as null,
   warm: true,
   versionId: 'v1',
   inputSchema: { required: ['prompt', 'image', 'duration'] },

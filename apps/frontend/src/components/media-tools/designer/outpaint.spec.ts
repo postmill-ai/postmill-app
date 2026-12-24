@@ -109,7 +109,7 @@ describe('image expansion', () => {
     const store = createDesignerStore();
     store.getState().addElement(imageElement());
     const history = store.getState().history;
-    const fetch = vi.fn(async () => response('/expanded.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded.png'));
 
     await prepareAiOutpaint({ fetch, store, elementId: 'image-1', mode: 'left', prompt: ' more field ' });
 
@@ -139,7 +139,7 @@ describe('image expansion', () => {
       canvas: { toDataURL: () => 'data:image/png;base64,AAAA' } as HTMLCanvasElement,
       natural: { width: 1288, height: 1741 },
     });
-    const fetch = vi.fn(async () => response('/expanded.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded.png'));
 
     const candidate = await prepareAiOutpaint({ fetch, store, elementId: 'image-1', mode: 'right' });
 
@@ -208,7 +208,7 @@ describe('image expansion', () => {
       natural: { width: 120, height: 80 },
     });
     const createElement = vi.spyOn(document, 'createElement').mockReturnValueOnce(providerCanvas as any);
-    const fetch = vi.fn(async () => response('/expanded.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded.png'));
 
     try {
       const candidate = await prepareAiOutpaint({ fetch, store, elementId: 'image-1', mode: 'right' });
@@ -233,7 +233,7 @@ describe('image expansion', () => {
       canvas: {} as HTMLCanvasElement,
       natural: { width: 1, height: 5000 },
     });
-    const fetch = vi.fn(async () => response('/expanded.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded.png'));
 
     await expect(prepareAiOutpaint({ fetch, store, elementId: 'image-1', mode: 'right' }))
       .rejects.toThrow('too narrow to upscale safely');
@@ -248,7 +248,7 @@ describe('image expansion', () => {
       store.getState().pushHistory('Concurrent edit');
       return { src: '/uploads/org/preserved.png', fileId: 'preserved-file' };
     });
-    const fetch = vi.fn(async () => response('/expanded.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded.png'));
 
     await expect(prepareAiOutpaint({ fetch, store, elementId: 'image-1', mode: 'right' }))
       .rejects.toThrow('design changed');
@@ -285,7 +285,7 @@ describe('whole-page expansion', () => {
     store.getState().addElement({ ...imageElement(), crop });
     store.getState().addElement(otherElement());
     const history = store.getState().history;
-    const fetch = vi.fn(async () => response('/expanded-page.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded-page.png'));
 
     const candidate = await prepareWholePageOutpaint({
       fetch, store, elementId: 'image-1', targetWidth: 1500, targetHeight: 750,
@@ -353,7 +353,7 @@ describe('whole-page expansion', () => {
   it('trims custom whole-page guidance and sends it to the expansion endpoint', async () => {
     const store = createDesignerStore(1000, 500);
     store.getState().addElement(imageElement());
-    const fetch = vi.fn(async () => response('/expanded-page.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded-page.png'));
 
     await prepareWholePageOutpaint({
       fetch,
@@ -375,7 +375,7 @@ describe('whole-page expansion', () => {
   it('rejects oversized whole-page compositions before reading or uploading the image', async () => {
     const store = createDesignerStore(1000, 500);
     store.getState().addElement(imageElement());
-    const fetch = vi.fn(async () => response('/expanded-page.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded-page.png'));
 
     await expect(prepareWholePageOutpaint({
       fetch, store, elementId: 'image-1', targetWidth: 5001, targetHeight: 5000,
@@ -386,7 +386,7 @@ describe('whole-page expansion', () => {
   it('rejects an inline image over the server decoded-size cap', async () => {
     const store = createDesignerStore(1000, 500);
     store.getState().addElement(imageElement());
-    const fetch = vi.fn(async () => response('/expanded-page.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded-page.png'));
     const data = `data:image/png;base64,${'A'.repeat(Math.floor((IMAGE_SOURCE_MAX_BYTES / 3) * 4) + 1)}`;
     vi.mocked(document.createElement).mockImplementation(() => ({
       width: 0,
@@ -404,7 +404,7 @@ describe('whole-page expansion', () => {
   it('rejects a combined request over 45 MB even when each image fits its own cap', async () => {
     const store = createDesignerStore(1000, 500);
     store.getState().addElement(imageElement());
-    const fetch = vi.fn(async () => response('/expanded-page.png'));
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response('/expanded-page.png'));
     const data = `data:image/png;base64,${'A'.repeat(24 * 1024 * 1024)}`;
     vi.mocked(document.createElement).mockImplementation(() => ({
       width: 0,

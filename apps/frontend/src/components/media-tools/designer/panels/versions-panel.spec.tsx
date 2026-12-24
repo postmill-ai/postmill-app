@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SWRConfig } from 'swr';
 import { SaveVersionDialog, VersionsPanel } from './versions-panel';
 import { createDesignerStore, type DesignerDoc } from '../designer.store';
-import { createAutosaveSubscription, createDesignAutosave, type PreviewUpload } from '../designer-autosave';
+import { createAutosaveSubscription, createDesignAutosave, type DesignAutosave, type PreviewUpload } from '../designer-autosave';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 const openModal = vi.hoisted(() => vi.fn());
@@ -86,7 +86,7 @@ describe('VersionsPanel', () => {
     const date = '12/8/2026, 9:00:00 AM';
     const localeSpy = vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue(date);
     try {
-      fetchMock.mockResolvedValue({ ok: true, json: async () => [{ ...version, name: null }] });
+      fetchMock.mockResolvedValue({ ok: true, json: async () => [{ ...version, name: null as null }] });
       setup();
 
       const label = await screen.findByText(/^Version /);
@@ -266,8 +266,8 @@ describe('VersionsPanel', () => {
       save,
       saveNow: vi.fn(),
       ensureCreated: vi.fn(),
-      createInFlight: () => null,
-    }, 100);
+      createInFlight: (): null => null,
+    } as unknown as DesignAutosave, 100);
     try {
       store.getState().renameDesign('Pending rename');
       fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
@@ -312,8 +312,8 @@ describe('VersionsPanel', () => {
       save,
       saveNow: vi.fn(),
       ensureCreated: vi.fn(),
-      createInFlight: () => null,
-    }, 20);
+      createInFlight: (): null => null,
+    } as unknown as DesignAutosave, 20);
     try {
       fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
       await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>

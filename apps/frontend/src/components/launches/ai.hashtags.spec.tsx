@@ -58,13 +58,13 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 vi.mock('./use-brand-hashtag-sets', () => ({
   useBrandHashtagSets: () => ({
     data: mocks.savedSets,
-    error: undefined,
+    error: undefined as undefined,
     isLoading: false,
     mutate: mocks.refresh,
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/ai/ai-error-display', () => ({
-  AiErrorDisplay: () => null,
+  AiErrorDisplay: (): null => null,
 }));
 vi.mock('react-use-cookie', () => ({ default: () => ['dark'] }));
 
@@ -95,7 +95,7 @@ afterEach(cleanup);
 describe('AiHashtags', () => {
   it('prefills the post and adds normalized manual tags', () => {
     mocks.aiActive = true;
-    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] }) });
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] as never[] }) });
     const { onSelect } = openPopover();
     expect(screen.getByDisplayValue('Our launch is Friday')).toBeTruthy();
 
@@ -368,7 +368,7 @@ describe('AiHashtags', () => {
     ['x', 'twitter', 'X'],
   ])('maps the %s platform to %s', async (platform, expected, label) => {
     mocks.aiActive = true;
-    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] }) });
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] as never[] }) });
     openPopover({ platform });
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('option', { name: label })).toHaveProperty(

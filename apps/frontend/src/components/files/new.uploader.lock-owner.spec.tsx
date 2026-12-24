@@ -24,7 +24,7 @@ vi.mock('@uppy/core', () => {
     setFileMeta() {}
     log() {}
     info() {}
-    iteratePlugins() {
+    iteratePlugins(): never[] {
       return [];
     }
     once() {}
@@ -52,7 +52,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [] as never[] };
     }
 
     addFile(file: any) {
@@ -81,7 +81,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -89,7 +89,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -127,7 +127,7 @@ const localComplete = (entries: Array<{ id: string; name: string }>) => ({
     meta: { addedOrder: '0' },
     response: { body: { id: `media-${name}`, path: `/uploads/${name}` } },
   })),
-  failed: [],
+  failed: [] as never[],
 });
 
 const renderUploader = () => {
@@ -155,7 +155,7 @@ const addFile = (uppy: any, name: string) => {
 
 type CaptureUppy = (uppy: any) => void;
 
-const SlotUploader = ({ onUppy }: { onUppy: CaptureUppy }) => {
+const SlotUploader = ({ onUppy }: { onUppy: CaptureUppy }): null => {
   const uppy = useUppyUploader({
     onUploadSuccess: vi.fn(),
     onStart: vi.fn(),
@@ -253,7 +253,7 @@ describe('useUppyUploader composer lock ownership', () => {
       onEnd: vi.fn(),
       allowedFileTypes: 'image/*',
     };
-    const Child = () => {
+    const Child = (): null => {
       useUppyUploader(props);
       return null;
     };

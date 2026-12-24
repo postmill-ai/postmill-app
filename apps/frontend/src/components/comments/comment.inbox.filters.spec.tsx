@@ -9,7 +9,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 describe('CommentInboxFilters', () => {
   let filters: InboxFilters;
-  let onChange: ReturnType<typeof vi.fn>;
+  let onChange: (filters: InboxFilters) => void;
 
   beforeEach(() => {
     filters = { unreadOnly: false };

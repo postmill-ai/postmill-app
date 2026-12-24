@@ -73,6 +73,7 @@ describe('DecisionModal', () => {
           approveLabel="Delete comment"
           cancelLabel="Cancel"
           onlyApprove={false}
+          approveDanger={false}
           resolution={vi.fn()}
         />
       </ModalManager>
@@ -227,7 +228,7 @@ describe('usePromptModal abandonment', () => {
     const view = render(
       <div>
         <Harness />
-        <ModalManager />
+        <ModalManager>{null}</ModalManager>
       </div>
     );
     await openPrompt();

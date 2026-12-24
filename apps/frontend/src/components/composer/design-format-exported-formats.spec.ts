@@ -53,7 +53,7 @@ describe('useDesignExportedFormats', () => {
   });
 
   it('tags refusal and transient statuses while allowing a later retry to succeed', async () => {
-    const response = { results: { 'file-ig': null } };
+    const response = { results: { 'file-ig': null as null } };
     fetchMock
       .mockResolvedValueOnce({ ok: false, status: 403 })
       .mockResolvedValueOnce({ ok: false, status: 503 })
