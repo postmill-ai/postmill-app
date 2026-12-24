@@ -22,6 +22,7 @@ const images = [
     file: 'docker/Dockerfile.dev',
     paths: [
       'docker/Dockerfile.dev',
+      'docker/docker-build.sh',
       'docker/nginx.conf',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
