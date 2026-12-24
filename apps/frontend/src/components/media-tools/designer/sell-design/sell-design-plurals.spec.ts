@@ -5,6 +5,7 @@ import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 import { copyCountLabel, pageCountLabel } from './sell-design-form';
+import { sellDesignRetentionWindow } from './sell-design-retention';
 
 type Locale = 'ar' | 'en' | 'pl' | 'ru';
 
@@ -176,5 +177,64 @@ describe('Designer sell count strings', () => {
     for (const [count, value] of Object.entries(expected)) {
       expect(await resolveLabel(locale, key, Number(count)), `${locale} ${key} count ${count}`).toBe(value);
     }
+  });
+});
+
+const retentionCases: Array<{ locale: Locale; expected: Record<number, string> }> = [
+  {
+    locale: 'en',
+    expected: {
+      1: '1 day (1 day for video submissions)',
+      2: '2 days (2 days for video submissions)',
+    },
+  },
+  {
+    locale: 'ar',
+    expected: {
+      0: '0 يوم (0 يوم لعمليات إرسال الفيديو)',
+      1: '1 يوم (1 يوم لعمليات إرسال الفيديو)',
+      2: '2 يومان (2 يومان لعمليات إرسال الفيديو)',
+      3: '3 أيام (3 أيام لعمليات إرسال الفيديو)',
+      11: '11 يومًا (11 يومًا لعمليات إرسال الفيديو)',
+      100: '100 يوم (100 يوم لعمليات إرسال الفيديو)',
+    },
+  },
+  {
+    locale: 'ru',
+    expected: {
+      1: '1 день (1 день для видео)',
+      2: '2 дня (2 дня для видео)',
+      5: '5 дней (5 дней для видео)',
+      21: '21 день (21 день для видео)',
+      22: '22 дня (22 дня для видео)',
+    },
+  },
+  {
+    locale: 'pl',
+    expected: {
+      1: '1 dzień (1 dzień dla zgłoszeń wideo)',
+      2: '2 dni (2 dni dla zgłoszeń wideo)',
+      5: '5 dni (5 dni dla zgłoszeń wideo)',
+      22: '22 dni (22 dni dla zgłoszeń wideo)',
+    },
+  },
+];
+
+describe('Sell Design retention window plurals', () => {
+  it.each(retentionCases)('$locale uses the correct day forms', async ({ locale, expected }) => {
+    const i18n = await instance(locale);
+    for (const [count, value] of Object.entries(expected)) {
+      expect(
+        sellDesignRetentionWindow(i18n.t, Number(count), Number(count)),
+        `${locale} count ${count}`,
+      ).toBe(value);
+    }
+  });
+
+  it('pluralizes the image and video windows independently', async () => {
+    const i18n = await instance('en');
+    expect(sellDesignRetentionWindow(i18n.t, 1, 2)).toBe(
+      '1 day (2 days for video submissions)',
+    );
   });
 });

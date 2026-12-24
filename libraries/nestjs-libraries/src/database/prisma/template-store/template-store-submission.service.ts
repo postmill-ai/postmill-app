@@ -36,8 +36,8 @@ import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/uploa
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import {
-  TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS,
   templateStoreSubmissionExpiryMs,
+  templateStoreSubmissionRetentionLabel,
 } from '@postmill-ai/helpers/utils/template.store.submission.retention';
 
 export const TEMPLATE_STORE_SUBMIT_EVENT = 'template-store/submit';
@@ -94,8 +94,8 @@ const FAILURE_COPY: Record<string, string> = {
   artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
   submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
-  store_validation_unknown: `The store could not validate this submission with the installed version. Your files are preserved for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days (${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions); update or retry after the store and install are compatible.`,
-  store_validation_expired: `This submission was kept for ${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image} days (${TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video} days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.`,
+  store_validation_unknown: `The store could not validate this submission with the installed version. Your files are preserved for ${templateStoreSubmissionRetentionLabel()}; update or retry after the store and install are compatible.`,
+  store_validation_expired: `This submission was kept for ${templateStoreSubmissionRetentionLabel()} waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.`,
 };
 
 // Legacy unbound rows cannot be resumed from Sell Design, so their failure
