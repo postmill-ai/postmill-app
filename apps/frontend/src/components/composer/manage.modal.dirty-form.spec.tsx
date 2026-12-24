@@ -1932,7 +1932,7 @@ describe('ManageModal provider-form dirty baseline', () => {
       document.querySelector('select[name="plug--saved--delay"]')!,
       { target: { value: '3600000' } }
     );
-    await waitFor(() =>
+    await expectSettled(() =>
       expect(
         window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
       ).toBe(true)
@@ -1940,11 +1940,10 @@ describe('ManageModal provider-form dirty baseline', () => {
 
     h.internalPlugs = [{ identifier: 'saved' }];
     view.rerender(composer());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      true
+    await expectSettled(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
     );
 
     h.internalPlugs = [];
@@ -1955,8 +1954,10 @@ describe('ManageModal provider-form dirty baseline', () => {
         .settings;
     expect(settings['plug--saved--active']).toBe(true);
     expect(settings['plug--saved--delay']).toBe('3600000');
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(
-      true
+    await expectSettled(() =>
+      expect(
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      ).toBe(true)
     );
   });
 
