@@ -3,7 +3,7 @@
   "compilerOptions": {
     "incremental": false,
     "noEmit": true,
-    "allowImportingTsExtensions": true,
+    // Vitest specs use findLast; keep this above the app's ES2015 target.
     "target": "es2023",
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": ["node", "vitest/globals"]
