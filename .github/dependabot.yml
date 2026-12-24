@@ -23,3 +23,18 @@ updates:
       default-days: 1
     schedule:
       interval: "weekly"
+
+  # Keep exact Node base-image tags current in production and development images.
+  - package-ecosystem: "docker"
+    directory: "/"
+    cooldown:
+      default-days: 1
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "docker"
+    directory: "/docker"
+    cooldown:
+      default-days: 1
+    schedule:
+      interval: "weekly"
