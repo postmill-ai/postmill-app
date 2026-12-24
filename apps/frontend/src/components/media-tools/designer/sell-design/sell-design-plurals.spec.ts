@@ -3,14 +3,22 @@ import i18next from 'i18next';
 import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ja from '@postmill-ai/react/translation/locales/ja/translation.json';
+import ko from '@postmill-ai/react/translation/locales/ko/translation.json';
 import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 import { copyCountLabel, pageCountLabel } from './sell-design-form';
 import { sellDesignRetentionWindow } from './sell-design-retention';
 
-type Locale = 'ar' | 'en' | 'ja' | 'pl' | 'ru';
+type Locale = 'ar' | 'en' | 'ja' | 'ko' | 'pl' | 'ru';
 
-const translations: Record<Locale, Record<string, string>> = { ar, en, ja, pl, ru };
+const translations: Record<Locale, Record<string, string>> = {
+  ar,
+  en,
+  ja,
+  ko,
+  pl,
+  ru,
+};
 
 const instance = async (locale: Locale) => {
   const i18n = i18next.createInstance();
@@ -246,5 +254,12 @@ describe('Sell Design retention window plurals', () => {
     expect(
       i18n.t('sell_error_store_validation_unknown', { retention }),
     ).toContain('ファイルは7日間（動画の送信では35日間）保存されます。');
+  });
+
+  it('keeps the Korean wrapper adjacent to the day count', async () => {
+    const i18n = await instance('ko');
+    expect(sellDesignRetentionWindow(i18n.t, 7, 35)).toBe(
+      '7일(동영상 제출은 35일)',
+    );
   });
 });

@@ -6140,7 +6140,7 @@
   "sell_retention_days_other": "{{count}}일",
   "sell_retention_video_days_one": "동영상 제출은 {{count}}일",
   "sell_retention_video_days_other": "동영상 제출은 {{count}}일",
-  "sell_retention_window": "{{days}} ({{videoDays}})",
+  "sell_retention_window": "{{days}}({{videoDays}})",
   "sell_format_one": "형식",
   "sell_format_other": "형식",
   "sell_job_error_inngest_health": "백그라운드 작업 시스템(Inngest)의 상태를 확인할 수 없습니다. 다시 시도하세요. 문제가 반복되면 관리자에게 확인을 요청하세요.",
