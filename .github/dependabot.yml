@@ -23,3 +23,18 @@ updates:
       default-days: 1
     schedule:
       interval: "weekly"
+
+  # Keep exact Node base-image tags current in production, development, and render images.
+  # Patch/minor tags may run ahead of CI and Volta's 24.19.0 pin; majors stay a
+  # deliberate repo-wide upgrade across engines, Volta, workflows, and Railway.
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/docker"
+    cooldown:
+      default-days: 1
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
