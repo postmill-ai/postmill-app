@@ -410,6 +410,7 @@ const ModalGatedSettings = () => {
           await new Promise((resolve) => setTimeout(resolve, 2100));
           markUserEdit('subreddit');
           remove(0);
+          mocks.secondaryProgrammaticWrite();
         }}
       />
       <div data-testid="canonical-picker">
@@ -877,7 +878,6 @@ describe('withProvider selection lifecycle', () => {
       () => expect(ref?.current.getValues().settings.subreddit).toEqual([]),
       { timeout: 3000 }
     );
-    act(() => mocks.secondaryProgrammaticWrite());
     fireEvent.click(await screen.findByTestId('internal-channels-ready'));
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
