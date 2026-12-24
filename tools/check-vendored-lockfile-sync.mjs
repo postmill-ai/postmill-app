@@ -1,7 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 
-const FILES = ['tools/check-lockfile-policy.mjs', 'tools/lockfile-yaml.mjs'];
+const FILES = [
+  'tools/check-lockfile-policy.mjs',
+  'tools/lockfile-yaml.mjs',
+  'tools/check-vendored-lockfile-sync.mjs',
+];
 const REPOSITORIES = ['postmill-ai/postmill-app', 'postmill-ai/postmill-templates'];
 const upstreamRepository = process.argv[2];
 
@@ -14,6 +18,27 @@ if (!REPOSITORIES.includes(upstreamRepository)) {
 const requestedRef =
   process.env.VENDORED_LOCKFILE_SYNC_REF || process.env.GITHUB_HEAD_REF;
 const refs = [...new Set([requestedRef, 'main'].filter(Boolean))];
+
+const readUpstreamRepository = () => {
+  try {
+    execFileSync('gh', ['api', `repos/${upstreamRepository}`], {
+      encoding: 'buffer',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    const status = error.stderr?.toString().match(/HTTP (\d{3})/)?.[1];
+    if (status === '404') {
+      throw new Error(
+        `Cannot access ${upstreamRepository}: HTTP 404. Check that GH_TOKEN / VENDORED_LOCKFILE_SYNC_TOKEN can read the repository.`,
+      );
+    }
+    throw new Error(
+      `Failed to access ${upstreamRepository}${status ? `: HTTP ${status}` : ''}`,
+    );
+  }
+};
+
+readUpstreamRepository();
 
 const readUpstreamFiles = async (ref) => {
   const files = FILES.map((file) => {
@@ -61,7 +86,7 @@ for (const [index, file] of FILES.entries()) {
   const local = await readFile(file);
   if (!local.equals(upstreamFiles[index])) {
     console.error(
-      `${file} differs from ${upstreamRepository}/${upstreamRef}. Port every change to both repositories in the same change set.`,
+      `${file} differs from ${upstreamRepository}/${upstreamRef}. Port every change to both repositories and open both pull requests on the same branch name.`,
     );
     process.exitCode = 1;
     continue;
