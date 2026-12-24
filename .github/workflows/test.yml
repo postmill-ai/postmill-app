@@ -69,6 +69,11 @@ jobs:
       - name: Check lockfile release policy
         uses: ./.github/actions/check-lockfile-policy
 
+      - name: Check vendored lockfile tooling sync
+        env:
+          GH_TOKEN: ${{ secrets.VENDORED_LOCKFILE_SYNC_TOKEN || github.token }}
+        run: node tools/check-vendored-lockfile-sync.mjs postmill-ai/postmill-templates
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
