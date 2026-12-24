@@ -27,7 +27,7 @@ vi.mock(
   () => ({
     useIntegration: () => ({
       integration: { id: 'int-1', identifier: 'reddit' },
-      date: undefined,
+      date: undefined as undefined,
     }),
   }),
 );
@@ -37,7 +37,7 @@ vi.mock(
   () => ({
     usePostRecovery: () => ({
       reconnectChannel: vi.fn(),
-      reconnectingChannelId: null,
+      reconnectingChannelId: null as null,
     }),
   }),
 );

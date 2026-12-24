@@ -24,7 +24,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null as null }),
 }));
 
 const clip = (id: string, over = {}) => ({ id, startMs: 0, endMs: 1000, ...over });
@@ -89,7 +89,7 @@ describe('ClipInspector layer order controls', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bring Forward', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring Forward' }));
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks.map((item) => item.id))
       .toEqual(['b', 'a']);
     expect(onClose).toHaveBeenCalledOnce();
@@ -104,7 +104,7 @@ describe('ClipInspector layer order controls', () => {
     store.getState().setSelectedClips(refs, refs[0]);
     render(<ClipInspector store={store} outputIndex={0} trackId="a" clipId="a-clip" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bring forward', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring forward' }));
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks.map((item) => item.id))
       .toEqual(['b', 'd', 'a', 'c']);
     expect(store.getState().selectedClips).toHaveLength(2);
@@ -122,7 +122,7 @@ describe('ClipInspector layer order controls', () => {
     store.getState().setSelectedClip({ outputIndex: 0, trackId: 'source', clipId: 'selected' });
     render(<ReactiveClipInspector store={store} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bring forward', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring forward' }));
     const output = store.getState().doc.outputs[0] as VideoOutput;
     const destination = output.tracks.find((item) =>
       item.clips.some((item) => item.id === 'selected')
@@ -133,7 +133,7 @@ describe('ClipInspector layer order controls', () => {
       clipId: 'selected',
     });
     expect(destination!.id).not.toBe('source');
-    expect(screen.getByRole('button', { name: 'Bring forward', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Bring forward' })).toBeTruthy();
     expect(screen.getByText('Layer order', { exact: true })).toBeTruthy();
   });
 
@@ -164,7 +164,7 @@ describe('ClipInspector layer order controls', () => {
     const historyBefore = store.getState().history.length;
     render(<ClipInspector store={store} outputIndex={0} trackId="v1" clipId="b" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bring forward', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring forward' }));
     expect(toasterShow).toHaveBeenCalledWith('This arrangement would change a transition', 'warning');
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyBefore);
@@ -181,9 +181,9 @@ describe('ClipInspector layer order controls', () => {
     render(<ClipInspector store={store} outputIndex={0} trackId="a" clipId="a-clip" />);
 
     for (const name of ['Send to back', 'Send backward', 'Bring forward', 'Bring to front']) {
-      expect((screen.getByRole('button', { name, exact: true }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
-    expect(screen.getByRole('button', { name: 'Bring forward', exact: true }).getAttribute('title'))
+    expect(screen.getByRole('button', { name: 'Bring forward' }).getAttribute('title'))
       .toBe('Unlock every selected track before arranging its clips');
   });
 
@@ -192,16 +192,16 @@ describe('ClipInspector layer order controls', () => {
       tracks: [track('a', 'audio')],
     });
     const audio = render(<ClipInspector store={audioStore} outputIndex={0} trackId="a" clipId="a-clip" />);
-    expect(screen.getByRole('button', { name: 'Bring forward', exact: true }).getAttribute('title'))
+    expect(screen.getByRole('button', { name: 'Bring forward' }).getAttribute('title'))
       .toBe('Audio clips do not have visual layer order');
-    expect((screen.getByRole('button', { name: 'Bring forward', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Bring forward' }) as HTMLButtonElement).disabled).toBe(true);
     audio.unmount();
 
     const frozenStore = makeStore({ frozen: true });
     render(<ClipInspector store={frozenStore} outputIndex={0} trackId="a" clipId="a-clip" />);
-    expect(screen.getByRole('button', { name: 'Bring forward', exact: true }).getAttribute('title'))
+    expect(screen.getByRole('button', { name: 'Bring forward' }).getAttribute('title'))
       .toBe('Unfreeze this output before arranging clips');
-    expect((screen.getByRole('button', { name: 'Bring forward', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Bring forward' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('reports an already-at-extreme command without adding history', () => {
@@ -209,7 +209,7 @@ describe('ClipInspector layer order controls', () => {
     const historyBefore = store.getState().history.length;
     render(<ClipInspector store={store} outputIndex={0} trackId="a" clipId="a-clip" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bring to front', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring to front' }));
     expect(toasterShow).toHaveBeenCalledWith('The selection is already at the front', 'warning');
     expect(store.getState().history).toHaveLength(historyBefore);
   });

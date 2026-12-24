@@ -16,7 +16,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mock.fetch,
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: [] }),
+  default: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mock.openModal, closeAll: mock.closeAll }),
@@ -117,7 +117,7 @@ beforeEach(() => {
     writable: true,
     configurable: true,
   });
-  vi.spyOn(window, 'open').mockImplementation(((..._args: any[]) =>
+  vi.spyOn(window, 'open').mockImplementation(((..._args: any[]): null =>
     null) as any);
 });
 

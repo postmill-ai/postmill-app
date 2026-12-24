@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import {
   compositeStageCanvas,
   captureStageThumbnail,
@@ -12,7 +12,7 @@ import {
 
 let drawImage: ReturnType<typeof vi.fn>;
 let fillRect: ReturnType<typeof vi.fn>;
-let toDataURL: ReturnType<typeof vi.fn>;
+let toDataURL: Mock<(type?: string, quality?: number) => string>;
 let getContextSpy: ReturnType<typeof vi.spyOn>;
 let toDataURLSpy: ReturnType<typeof vi.spyOn>;
 
@@ -38,7 +38,7 @@ beforeEach(() => {
     .mockReturnValue({ drawImage, fillRect } as any);
   toDataURLSpy = vi
     .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
-    .mockImplementation((...args: any[]) => toDataURL(...args));
+    .mockImplementation((type?: string, quality?: number) => toDataURL(type, quality));
 });
 
 afterEach(() => {

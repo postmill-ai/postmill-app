@@ -71,7 +71,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [] as never[] };
     }
 
     addFile(file: any) {
@@ -102,7 +102,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -139,7 +139,7 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
     }),
 }));
 vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
-  useUppyDashboardA11y: () => undefined,
+  useUppyDashboardA11y: (): undefined => undefined,
 }));
 vi.mock(
   '@postmill-ai/frontend/components/media-tools/designer/read-error-message',

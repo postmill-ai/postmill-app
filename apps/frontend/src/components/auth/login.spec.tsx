@@ -29,10 +29,10 @@ vi.mock(
   })
 );
 vi.mock('swr', () => ({
-  default: () => ({ data: { providers: mocks.providers }, error: undefined }),
+  default: () => ({ data: { providers: mocks.providers }, error: undefined as undefined }),
 }));
 vi.mock('next/dynamic', () => ({
-  default: () => () => null,
+  default: () => (): null => null,
 }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: any) => (
@@ -84,7 +84,7 @@ function mockLoginResponse(body: unknown) {
   mocks.fetch.mockResolvedValue({
     ok: true,
     status: 200,
-    headers: { get: () => null },
+    headers: { get: (): null => null },
     json: async () => body,
   });
 }

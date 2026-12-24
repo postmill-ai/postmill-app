@@ -25,7 +25,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
-  useReturnUrl: () => ({ getAndClear: () => null }),
+  useReturnUrl: () => ({ getAndClear: (): null => null }),
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -73,7 +73,7 @@ const settleWithin = async <T,>(promise: Promise<T>, ms = 500): Promise<T> => {
 const makeResponse = (status: number, body: Record<string, unknown> = {}) => ({
   status,
   ok: status >= 200 && status < 300,
-  headers: { get: () => null },
+  headers: { get: (): null => null },
   clone() {
     return this;
   },

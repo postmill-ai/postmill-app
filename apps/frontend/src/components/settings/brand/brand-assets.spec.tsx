@@ -33,7 +33,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { importName?: string; onSelect: (item: { fileId: string }) => void }) => {
     if (options.importName === 'brand-logo') logoPickerOnSelect = options.onSelect;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 vi.mock('@postmill-ai/react/form/slider', () => ({
@@ -196,7 +196,7 @@ describe('BrandAssets', () => {
     )));
     renderAssets({ ...initial, logoFileIds: ['legacy-logo'], logoRoles: [] });
 
-    expect(await screen.findByRole('combobox', { name: 'Logo role for Logo & icon.png', exact: true })).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: 'Logo role for Logo & icon.png' })).toBeTruthy();
   });
 
   it('replaces a first Main logo at the same index without changing the remaining order', async () => {
@@ -205,7 +205,7 @@ describe('BrandAssets', () => {
       logoFileIds: ['main-logo', 'legacy-logo'],
       logoRoles: [{ fileId: 'main-logo', role: 'main' }],
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Replace', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
     expect(logoPickerOnSelect).toBeDefined();
     act(() => logoPickerOnSelect!({ fileId: 'replacement-logo' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -257,7 +257,7 @@ describe('BrandAssets', () => {
     const preferredFormats = ['future-format', 'custom', 'ig-reel', 'custom-video', 'tiktok'];
     renderAssets({ ...initial, preferredFormats });
 
-    expect(screen.getByRole('button', { name: 'Image (2)', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Image (2)' })).toBeTruthy();
     expect(screen.queryByRole('checkbox', { name: 'Image: Custom Size, 1080 by 1080 pixels' })).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Image: Instagram Reel, 1080 by 1920 pixels' })).toHaveProperty('checked', true);
     expect(screen.getByRole('checkbox', { name: 'Image: TikTok Video, 1080 by 1920 pixels' })).toHaveProperty('checked', true);

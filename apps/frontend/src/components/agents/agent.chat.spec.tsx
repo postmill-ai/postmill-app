@@ -18,9 +18,9 @@ vi.mock('@copilotkit/react-core', () => ({
     copilotKitProps(props);
     return <>{children}</>;
   },
-  useCopilotAction: () => undefined,
-  useDefaultTool: () => undefined,
-  useCopilotChatInternal: () => ({ setMessages, messages: [] }),
+  useCopilotAction: (): undefined => undefined,
+  useDefaultTool: (): undefined => undefined,
+  useCopilotChatInternal: () => ({ setMessages, messages: [] as never[] }),
 }));
 
 vi.mock('@copilotkit/react-ui', () => ({
@@ -53,7 +53,7 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/agent/agent-context-bridge', () => ({
-  AgentContextBridge: () => null,
+  AgentContextBridge: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
@@ -90,7 +90,7 @@ vi.mock('swr', () => ({
 // A controllable fetch: each call parks a resolver keyed by url so the test can
 // resolve responses in an arbitrary (racing) order.
 const resolvers = new Map<string, (messages: any[], status?: number) => void>();
-const fetchMock = vi.fn((url: string) => {
+const fetchMock = vi.fn((url: string, init: RequestInit) => {
   return new Promise((resolveResponse) => {
     resolvers.set(url, (messages: any[], status = 200) =>
       resolveResponse({ status, json: () => Promise.resolve({ messages }) })
@@ -288,8 +288,8 @@ describe('PendingApprovalCard idempotency (3.2)', () => {
     });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
-    const key1 = fetchMock.mock.calls[0][1].headers['X-Idempotency-Key'];
-    const key2 = fetchMock.mock.calls[1][1].headers['X-Idempotency-Key'];
+    const key1 = new Headers(fetchMock.mock.calls[0][1].headers).get('X-Idempotency-Key');
+    const key2 = new Headers(fetchMock.mock.calls[1][1].headers).get('X-Idempotency-Key');
     expect(key1).toBeTruthy();
     expect(key2).toBe(key1);
     // Same outward route both times.
@@ -495,8 +495,8 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
     expect(fetchMock.mock.calls[1][0]).toBe(
       '/copilot/confirmations/abcdef123456'
     );
-    const key1 = fetchMock.mock.calls[0][1].headers['X-Idempotency-Key'];
-    const key2 = fetchMock.mock.calls[1][1].headers['X-Idempotency-Key'];
+    const key1 = new Headers(fetchMock.mock.calls[0][1].headers).get('X-Idempotency-Key');
+    const key2 = new Headers(fetchMock.mock.calls[1][1].headers).get('X-Idempotency-Key');
     expect(key1).toBeTruthy();
     expect(key2).toBe(key1);
     await waitFor(() => {
@@ -575,8 +575,8 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
       fireEvent.click(approveBtn());
     });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls[1][1].headers['X-Idempotency-Key']).toBe(
-      fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get('X-Idempotency-Key')).toBe(
+      new Headers(fetchMock.mock.calls[0][1].headers).get('X-Idempotency-Key')
     );
   });
 
@@ -614,8 +614,8 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
       fireEvent.click(approveBtn());
     });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls[1][1].headers['X-Idempotency-Key']).toBe(
-      fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get('X-Idempotency-Key')).toBe(
+      new Headers(fetchMock.mock.calls[0][1].headers).get('X-Idempotency-Key')
     );
   });
 

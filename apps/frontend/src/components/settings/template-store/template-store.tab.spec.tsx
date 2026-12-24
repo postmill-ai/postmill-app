@@ -37,7 +37,7 @@ const baseStatus = {
     installDiscoveryUrl: 'https://app.example.com/.well-known/postmill-identity',
     reachabilityRequired: false,
   },
-  pairing: null,
+  pairing: null as null,
 };
 
 beforeEach(() => {

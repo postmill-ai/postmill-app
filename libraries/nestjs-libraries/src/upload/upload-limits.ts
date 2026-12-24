@@ -9,7 +9,7 @@
 import {
   UPLOAD_LIMITS as DEFAULT_UPLOAD_LIMITS,
   UPLOAD_ALLOWED_MIME_TYPES,
-  UploadLimitCheckFile,
+  type UploadLimitCheckFile,
   checkUploadLimit as baseCheckUploadLimit,
 } from '@postmill-ai/helpers/upload-limits.client';
 
@@ -43,7 +43,8 @@ export const UPLOAD_LIMITS = {
   maxBytes: envBytes('MEDIA_UPLOAD_MAX_BYTES', DEFAULT_UPLOAD_LIMITS.maxBytes),
 } as const;
 
-export { UPLOAD_ALLOWED_MIME_TYPES, UploadLimitCheckFile };
+export { UPLOAD_ALLOWED_MIME_TYPES };
+export type { UploadLimitCheckFile };
 
 /**
  * Shared limit check used by the server `CustomFileValidationPipe`.

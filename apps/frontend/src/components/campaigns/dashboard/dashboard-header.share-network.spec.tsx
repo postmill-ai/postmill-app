@@ -16,10 +16,10 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal', () => ({
-  CreateEditCampaignModal: () => null,
+  CreateEditCampaignModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
-  CopyCampaignModal: () => null,
+  CopyCampaignModal: (): null => null,
 }));
 vi.mock('next/link', () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -33,14 +33,14 @@ const baseCampaign = {
   id: 'c1',
   name: 'Launch',
   color: '#2B5CD3',
-  description: null,
-  startDate: null,
-  endDate: null,
+  description: null as null,
+  startDate: null as null,
+  endDate: null as null,
   archived: false,
   utmEnabled: false,
   createdAt: '2024-01-01T00:00:00.000Z',
-  tags: [],
-  createdBy: null,
+  tags: [] as never[],
+  createdBy: null as null,
 };
 
 function clickShareReport() {
@@ -67,7 +67,7 @@ describe('DashboardHeader share mutations', () => {
   it('reports a failed share enable when the request rejects', async () => {
     fetchMock.mockRejectedValue(new Error('offline'));
     render(
-      <DashboardHeader campaign={{ ...baseCampaign, shareEnabled: false }} onMutate={vi.fn()} />
+      <DashboardHeader campaign={{ ...baseCampaign, shareEnabled: false }} onMutate={vi.fn()} onNewPost={vi.fn()} />
     );
 
     clickShareReport();
@@ -81,7 +81,7 @@ describe('DashboardHeader share mutations', () => {
   it('keeps warning on a non-OK share enable response', async () => {
     fetchMock.mockResolvedValue({ ok: false });
     render(
-      <DashboardHeader campaign={{ ...baseCampaign, shareEnabled: false }} onMutate={vi.fn()} />
+      <DashboardHeader campaign={{ ...baseCampaign, shareEnabled: false }} onMutate={vi.fn()} onNewPost={vi.fn()} />
     );
 
     clickShareReport();
@@ -96,7 +96,7 @@ describe('DashboardHeader share mutations', () => {
     render(
       <DashboardHeader
         campaign={{ ...baseCampaign, shareEnabled: true, shareToken: 'tok123' }}
-        onMutate={vi.fn()}
+        onMutate={vi.fn()} onNewPost={vi.fn()}
       />
     );
 
@@ -113,7 +113,7 @@ describe('DashboardHeader share mutations', () => {
     render(
       <DashboardHeader
         campaign={{ ...baseCampaign, shareEnabled: true, shareToken: 'tok123' }}
-        onMutate={vi.fn()}
+        onMutate={vi.fn()} onNewPost={vi.fn()}
       />
     );
 

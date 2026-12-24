@@ -48,27 +48,27 @@ beforeEach(() => {
 describe('ImageFilterControls', () => {
   it('uses the selected image for preset thumbnails and applies a look to every selected image', () => {
     render(<ImageFilterControls element={element(['saturate:1.4', 'contrast:1.1'])} ids={['image-1', 'image-2']} store={store} />);
-    const vivid = screen.getByRole('button', { name: 'Vivid', exact: true });
+    const vivid = screen.getByRole('button', { name: 'Vivid' });
     expect(vivid.getAttribute('aria-pressed')).toBe('true');
     expect(vivid.querySelector('span')?.getAttribute('style')).toContain('photo.png');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mono', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mono' }));
     expect(updateElements).toHaveBeenCalledWith(['image-1', 'image-2'], { filters: ['grayscale'] });
   });
 
   it('clears exact preset selection after a manual edit and resets every token', () => {
     const { rerender } = render(<ImageFilterControls element={element(['grayscale'])} ids={['image-1']} store={store} />);
-    expect(screen.getByRole('button', { name: 'Mono', exact: true }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Mono' }).getAttribute('aria-pressed')).toBe('true');
     rerender(<ImageFilterControls element={element(['grayscale', 'blur:1'])} ids={['image-1']} store={store} />);
-    expect(screen.getByRole('button', { name: 'Mono', exact: true }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Mono' }).getAttribute('aria-pressed')).toBe('false');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset all', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
     expect(updateElements).toHaveBeenCalledWith(['image-1'], { filters: [] });
   });
 
   it('shows neutral adjustments as percentages and commits one Undo after pointer-up and blur', () => {
     render(<ImageFilterControls element={element()} ids={['image-1']} store={store} />);
-    const brightness = screen.getByRole('slider', { name: 'Brightness', exact: true });
+    const brightness = screen.getByRole('slider', { name: 'Brightness' });
     expect((brightness as HTMLInputElement).value).toBe('100');
     expect(screen.getAllByText('100%')).toHaveLength(3);
 
@@ -82,7 +82,7 @@ describe('ImageFilterControls', () => {
 
   it('disables Reset all when the image has no filters', () => {
     render(<ImageFilterControls element={element()} ids={['image-1']} store={store} />);
-    expect((screen.getByRole('button', { name: 'Reset all', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reset all' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('changes only the adjusted token on each selected image', () => {
@@ -91,7 +91,7 @@ describe('ImageFilterControls', () => {
       element(['sepia', 'contrast:1.2'], 'image-2'),
     ];
     render(<ImageFilterControls element={selectedElements[0]} ids={['image-1', 'image-2']} store={store} />);
-    const brightness = screen.getByRole('slider', { name: 'Brightness', exact: true });
+    const brightness = screen.getByRole('slider', { name: 'Brightness' });
     fireEvent.change(brightness, { target: { value: '105' } });
 
     expect(updateElementsSilent).toHaveBeenCalledTimes(2);
@@ -108,7 +108,7 @@ describe('ImageFilterControls', () => {
   it('shows standalone sepia and removes it without clearing other adjustments', () => {
     selectedElements = [element(['sepia', 'brightness:1.1'])];
     render(<ImageFilterControls element={selectedElements[0]} ids={['image-1']} store={store} />);
-    const sepia = screen.getByRole('switch', { name: 'Sepia', exact: true });
+    const sepia = screen.getByRole('switch', { name: 'Sepia' });
     expect(sepia.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(sepia);
 

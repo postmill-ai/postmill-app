@@ -144,7 +144,7 @@ describe('composer dirty snapshot', () => {
     const baseline = createEmptyComposerDirtySnapshot(seeded);
     const empty = {
       ...seeded,
-      global: [{ content: '', delay: 0, media: [] }],
+      global: [{ content: '', delay: 0, media: [] as never[] }],
     };
 
     expect(isComposerDirty(baseline, createComposerDirtySnapshot(empty))).toBe(

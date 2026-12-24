@@ -65,13 +65,13 @@ vi.mock('swr', () => ({
               },
             ],
           }
-        : [],
+        : [] as never[],
     isLoading: false,
     mutate: vi.fn(),
   }),
 }));
 
-const CloseModalsOnUnmount = () => {
+const CloseModalsOnUnmount = (): null => {
   const { closeAll } = useModals();
   useEffect(() => closeAll, [closeAll]);
   return null;

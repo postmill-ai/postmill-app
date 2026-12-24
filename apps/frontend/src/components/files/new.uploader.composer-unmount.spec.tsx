@@ -65,7 +65,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], ...this.state };
+      return { files: this.files, info: [] as never[], ...this.state };
     }
 
     addFile(file: any) {
@@ -96,7 +96,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -140,7 +140,7 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
     }),
 }));
 
-import { useUppyUploader } from './new.uploader';
+import { useUppyUploader, type UploadedFile } from './new.uploader';
 
 const NOTICE_PREFIX =
   'The upload finished after the composer closed. Saved to Files: ';
@@ -170,7 +170,7 @@ const localComplete = (id: string, name: string, order = 0) => ({
       response: { body: { id: `media-${name}`, name } },
     },
   ],
-  failed: [],
+  failed: [] as never[],
 });
 
 const transloaditComplete = (id: string, name: string, order = 0) =>
@@ -184,7 +184,7 @@ const multiTransloaditComplete = (
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -200,7 +200,7 @@ const multiTransloaditComplete = (
 
 const rendered = (
   lateSaveNotice: { key: string; fallback: string } | null = COMPOSER_NOTICE,
-  options: { onLateSavedMedia?: ReturnType<typeof vi.fn> } = {}
+  options: { onLateSavedMedia?: (files: UploadedFile[]) => void } = {}
 ) => {
   const onUploadSuccess = vi.fn();
   const onLateSavedMedia = options.onLateSavedMedia;

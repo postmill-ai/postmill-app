@@ -51,11 +51,11 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', async (importOrigin
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/storage/migration.modal', () => ({
-  MigrationModal: () => null,
+  MigrationModal: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/storage/audit.tab', () => ({
-  AuditTab: () => null,
+  AuditTab: (): null => null,
 }));
 
 // storage.tab reads the kernel provider catalog to surface featured/version
@@ -121,9 +121,9 @@ const localProvider = {
   type: 'LOCAL',
   name: 'Local Storage',
   mounted: true,
-  quotaBytes: null,
-  bucket: null,
-  region: null,
+  quotaBytes: null as null,
+  bucket: null as null,
+  region: null as null,
 };
 
 const s3Provider = {
@@ -337,7 +337,7 @@ describe('StorageTab', () => {
       type: 'BACKBLAZE_B2',
       name: 'B2 Production',
       mounted: true,
-      quotaBytes: null,
+      quotaBytes: null as null,
       bucket: 'b2-bucket',
       region: 'us-west-004',
     };

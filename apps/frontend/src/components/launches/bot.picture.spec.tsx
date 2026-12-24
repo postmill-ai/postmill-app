@@ -26,7 +26,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({

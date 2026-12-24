@@ -12,7 +12,7 @@ describe('ToolRail pending tools', () => {
     render(
       <ToolRail activeTool="crop" lastToolPerGroup={{}} onSelect={vi.fn()} aiAvailable onOpenBrand={vi.fn()} />
     );
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Rectangular Marquee (M)', exact: true }));
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Rectangular Marquee (M)' }));
     const pending = screen.getByRole('menuitem', { name: /Perspective Crop/ });
     expect(pending.hasAttribute('disabled')).toBe(true);
     expect(pending.getAttribute('data-tooltip-content')).toContain('not available yet');
@@ -24,8 +24,8 @@ describe('ToolRail consolidated tools', () => {
     render(<ToolRail activeTool="move" lastToolPerGroup={{}} onSelect={vi.fn()} aiAvailable onOpenBrand={vi.fn()} />);
     const toolbar = screen.getByRole('toolbar', { name: 'Tools' });
     expect(toolbar.querySelectorAll('[aria-pressed]')).toHaveLength(9);
-    expect(screen.queryByRole('button', { name: 'Crop (C)', exact: true })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Gradient (G)', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Crop (C)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Gradient (G)' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Rectangular Marquee (M)' }).getAttribute('data-tooltip-content'))
       .toContain('Drag from grey canvas space');
   });
@@ -34,7 +34,7 @@ describe('ToolRail consolidated tools', () => {
     vi.useFakeTimers();
     const onSelect = vi.fn();
     render(<ToolRail activeTool="move" lastToolPerGroup={{}} onSelect={onSelect} aiAvailable onOpenBrand={vi.fn()} />);
-    const retouch = screen.getByRole('button', { name: 'Blur (R)', exact: true });
+    const retouch = screen.getByRole('button', { name: 'Blur (R)' });
     fireEvent.pointerDown(retouch, { button: 0 });
     act(() => vi.advanceTimersByTime(300));
     fireEvent.pointerUp(retouch);
@@ -61,7 +61,7 @@ describe('ToolRail Brand access', () => {
         onOpenBrand={onOpenBrand}
       />
     );
-    const brand = screen.getByRole('button', { name: 'Brand', exact: true });
+    const brand = screen.getByRole('button', { name: 'Brand' });
     expect(brand.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(brand);
     expect(onOpenBrand).toHaveBeenCalledOnce();
@@ -76,6 +76,6 @@ describe('ToolRail Brand access', () => {
         brandOpen
       />
     );
-    expect(screen.getByRole('button', { name: 'Brand', exact: true }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Brand' }).getAttribute('aria-pressed')).toBe('true');
   });
 });

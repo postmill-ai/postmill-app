@@ -90,15 +90,15 @@ vi.mock('@postmill-ai/frontend/components/auth/providers/apple.provider', () => 
 const mockedUseFetch = useFetch as Mock;
 
 function mockFetch(registerResponse?: any) {
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/auth/providers') {
-      return { ok: true, json: async () => ({ providers: [] }) };
+      return { ok: true, json: async () => ({ providers: [] as never[] }) };
     }
     if (url === '/auth/register') {
       return (
         registerResponse ?? {
           status: 200,
-          headers: { get: () => null },
+          headers: { get: (): null => null },
           text: async () => '',
         }
       );
@@ -173,7 +173,7 @@ describe('RegisterAfter email re-prompt (provider returned no email)', () => {
     const [, init] = fetchMock.mock.calls.find(
       ([url]) => url === '/auth/register'
     )!;
-    expect(JSON.parse(init.body)).toEqual(
+    expect(JSON.parse(String(init?.body))).toEqual(
       expect.objectContaining({
         email: 'prompted@example.com',
         company: 'Acme Inc',

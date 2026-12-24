@@ -14,7 +14,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 const fetchMock = vi.fn();
@@ -28,7 +28,7 @@ import { useReplicateStore } from './replicate.store';
 const WHISPER_MODEL = {
   id: 'openai/whisper',
   name: 'Whisper',
-  coverImageUrl: null,
+  coverImageUrl: null as null,
   warm: true,
   versionId: 'v1',
   inputSchema: {
@@ -99,7 +99,7 @@ describe('DynamicForm per-model hidden fields', () => {
   const VIDEO_01_MODEL = {
     id: 'minimax/video-01',
     name: 'video-01',
-    coverImageUrl: null,
+    coverImageUrl: null as null,
     warm: true,
     versionId: 'v1',
     inputSchema: {

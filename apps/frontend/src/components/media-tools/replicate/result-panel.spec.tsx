@@ -24,11 +24,11 @@ vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/audio-player', () => ({
-  AudioPlayer: () => null,
+  AudioPlayer: (): null => null,
 }));
 
 vi.mock('./players/video-player', () => ({
-  VideoPlayer: () => null,
+  VideoPlayer: (): null => null,
 }));
 
 vi.mock('./use-generate', () => ({
@@ -41,10 +41,10 @@ import { useReplicateStore } from './replicate.store';
 const MODEL = {
   id: 'black-forest-labs/flux-dev',
   name: 'Flux Dev',
-  coverImageUrl: null,
+  coverImageUrl: null as null,
   warm: true,
   versionId: 'v1',
-  inputSchema: null,
+  inputSchema: null as null,
 };
 
 const setErrorState = (error: string, budgetExceeded: boolean) => {

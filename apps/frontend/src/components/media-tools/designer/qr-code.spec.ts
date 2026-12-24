@@ -155,8 +155,8 @@ describe('editable QR codes', () => {
       }],
     } as unknown as DesignerDoc;
     const renderer = new DesignRenderService({
-      loadOrgFonts: async () => undefined,
-      loadCuratedFonts: async () => undefined,
+      loadOrgFonts: async (): Promise<undefined> => undefined,
+      loadCuratedFonts: async (): Promise<undefined> => undefined,
     } as any);
 
     const png = await renderer.renderPage(doc, 0);

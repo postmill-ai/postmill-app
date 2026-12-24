@@ -19,7 +19,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('./use-brand-colors', () => ({
-  useBrandColors: () => [],
+  useBrandColors: (): never[] => [],
 }));
 
 const gradient: DesignerGradient = {

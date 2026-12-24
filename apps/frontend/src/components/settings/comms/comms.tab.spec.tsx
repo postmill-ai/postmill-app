@@ -147,7 +147,7 @@ describe('CommsTab', () => {
     });
 
     // The modal renders the provider's credential form and its member links.
-    const modal = mockOpenModal.mock.calls[0][0].children(() => undefined);
+    const modal = mockOpenModal.mock.calls[0][0].children((): undefined => undefined);
     render(modal, { wrapper });
     expect(await screen.findByPlaceholderText(/saved — leave blank/)).toBeDefined();
     expect(await screen.findByText('Maya')).toBeDefined();
@@ -161,7 +161,7 @@ describe('CommsTab', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Add Comms Channel/ }));
 
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
-    const picker = mockOpenModal.mock.calls[0][0].children(() => undefined);
+    const picker = mockOpenModal.mock.calls[0][0].children((): undefined => undefined);
     // Scope to the picker's own container — the tab's rows are still mounted
     // (render()'s queries are bound to document.body by default).
     const pickerView = render(picker, { wrapper });

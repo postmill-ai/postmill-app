@@ -19,9 +19,9 @@ const makeProvider = (overrides: Record<string, any> = {}) => ({
   type: 'S3',
   name: 'Test Provider',
   mounted: true,
-  quotaBytes: null,
-  bucket: null,
-  region: null,
+  quotaBytes: null as null,
+  bucket: null as null,
+  region: null as null,
   ...overrides,
 });
 

@@ -39,8 +39,8 @@ vi.mock('../hooks/useAnalyticsShare', () => ({
 import { AnalyticsShareModal } from './analytics-share.modal';
 
 const INTEGRATIONS = [
-  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null },
-  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null },
+  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null as null },
+  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null as null },
 ];
 
 function stub(over: any = {}) {

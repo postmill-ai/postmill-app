@@ -46,14 +46,14 @@ vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
   },
 }));
 
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('emoji-picker-react', () => ({
-  default: () => null,
+  default: (): null => null,
   Theme: { DARK: 'dark' },
 }));
 vi.mock('@tiptap/react', () => ({
   useEditor: () => h.editor,
-  EditorContent: () => null,
+  EditorContent: (): null => null,
   Extension: { create: (config: any) => config },
   mergeAttributes: (...args: any[]) => args,
 }));
@@ -69,7 +69,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock(
   '@postmill-ai/frontend/components/composer/ghost-completion/use-ghost-completion',
   () => ({
-    useGhostCompletion: () => undefined,
+    useGhostCompletion: (): undefined => undefined,
   })
 );
 vi.mock(
@@ -82,30 +82,30 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
 vi.mock('@postmill-ai/frontend/components/files/file.component', () => ({
-  MultiFileComponent: () => null,
+  MultiFileComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/add.post.button', () => ({
-  AddPostButton: () => null,
+  AddPostButton: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/toolbar-dropdown', () => ({
-  ToolbarDropdown: () => null,
-  MenuItem: () => null,
-  FormatIcon: () => null,
+  ToolbarDropdown: (): null => null,
+  MenuItem: (): null => null,
+  FormatIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/bold.text', () => ({
-  BoldText: () => null,
+  BoldText: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/u.text', () => ({
-  UText: () => null,
+  UText: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/bullets.component', () => ({
-  Bullets: () => null,
+  Bullets: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/heading.component', () => ({
-  HeadingComponent: () => null,
+  HeadingComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/signature', () => ({
-  SignatureBox: () => null,
+  SignatureBox: (): null => null,
 }));
 
 import { Editor } from './editor';
@@ -116,7 +116,7 @@ const editorElement = ({
   postId = 'post-1',
   draftIntegrationId,
 }: {
-  appendImages?: ReturnType<typeof vi.fn>;
+  appendImages?: (value: any[]) => boolean | void;
   postId?: string;
   draftIntegrationId?: string;
 } = {}) => (

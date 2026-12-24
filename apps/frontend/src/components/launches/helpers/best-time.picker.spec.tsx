@@ -35,7 +35,7 @@ const response = {
     bestSlots: [{ day: 1, hour: 9, avgEngagement: 20, postCount: 4 }],
     tz: 'Asia/Manila',
   },
-  error: undefined,
+  error: undefined as undefined,
   isLoading: false,
   mutate: vi.fn(),
 };

@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('./actions', () => ({
-  useDesignerActions: (store: unknown, ctx: import('./actions').DesignerActionCtx) => {
+  useDesignerActions: (store: unknown, ctx: import('./actions').DesignerActionCtx): never[] => {
     mocks.store = store as NonNullable<typeof mocks.store>;
     mocks.actionCtx = ctx;
     return [];
@@ -56,7 +56,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
-  useMediaToolsStatus: () => ({ status: undefined }),
+  useMediaToolsStatus: () => ({ status: undefined as undefined }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
@@ -82,38 +82,38 @@ vi.mock('../use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => ({
     open: () => mocks.pickers.push({ ...options }),
     openWith: (overrides: Record<string, any>) => mocks.pickers.push({ ...options, ...overrides }),
-    element: null,
+    element: null as null,
   }),
 }));
-vi.mock('./canvas', () => ({ DesignerCanvas: () => null }));
-vi.mock('./video-timeline', () => ({ VideoTimeline: () => null }));
-vi.mock('./selection-toolbar', () => ({ SelectionToolbar: () => null }));
-vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: () => null }));
-vi.mock('./menu-bar', () => ({ MenuBar: () => null }));
-vi.mock('./command-palette', () => ({ CommandPalette: () => null }));
-vi.mock('./tool-rail', () => ({ ToolRail: () => null }));
+vi.mock('./canvas', () => ({ DesignerCanvas: (): null => null }));
+vi.mock('./video-timeline', () => ({ VideoTimeline: (): null => null }));
+vi.mock('./selection-toolbar', () => ({ SelectionToolbar: (): null => null }));
+vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: (): null => null }));
+vi.mock('./menu-bar', () => ({ MenuBar: (): null => null }));
+vi.mock('./command-palette', () => ({ CommandPalette: (): null => null }));
+vi.mock('./tool-rail', () => ({ ToolRail: (): null => null }));
 vi.mock('./tool-options-bar', () => ({
-  ToolOptionsBar: () => null,
+  ToolOptionsBar: (): null => null,
   defaultToolOptions: () => ({}),
 }));
-vi.mock('./output-tabs', () => ({ OutputTabs: () => null }));
-vi.mock('./panels/pages-panel', () => ({ PagesPanel: () => null }));
-vi.mock('./panels/inspector-panel', () => ({ InspectorPanel: () => null }));
-vi.mock('./panels/canvas-inspector', () => ({ CanvasInspector: () => null }));
+vi.mock('./output-tabs', () => ({ OutputTabs: (): null => null }));
+vi.mock('./panels/pages-panel', () => ({ PagesPanel: (): null => null }));
+vi.mock('./panels/inspector-panel', () => ({ InspectorPanel: (): null => null }));
+vi.mock('./panels/canvas-inspector', () => ({ CanvasInspector: (): null => null }));
 vi.mock('./mobile-designer-tools', () => ({
-  MobileQuickActions: () => null,
-  MobileSheetHeader: () => null,
-  MobileToolsDialog: () => null,
-  MobileWorkspaceSheet: () => null,
+  MobileQuickActions: (): null => null,
+  MobileSheetHeader: (): null => null,
+  MobileToolsDialog: (): null => null,
+  MobileWorkspaceSheet: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/fullscreen-button', () => ({
-  FullscreenButton: () => null,
+  FullscreenButton: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
-  KebabMenu: () => null,
+  KebabMenu: (): null => null,
 }));
 vi.mock('./sell-design/sell-design-dialog', () => ({
-  SellDesignDialog: () => null,
+  SellDesignDialog: (): null => null,
 }));
 
 const renderDesigner = () =>
@@ -128,8 +128,8 @@ const renderDesigner = () =>
 describe('Designer media picker', () => {
   beforeEach(() => {
     mocks.fetch.mockImplementation(async (url: string) => {
-      const body = url.startsWith('/media/design-templates?')
-        ? { templates: [], total: 0, page: 1, limit: 24 }
+      const body: unknown = url.startsWith('/media/design-templates?')
+        ? { templates: [] as never[], total: 0, page: 1, limit: 24 }
         : [];
       return {
         ok: true,

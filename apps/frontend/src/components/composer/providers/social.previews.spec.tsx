@@ -46,7 +46,7 @@ const integration = {
 } as any;
 
 const value = [
-  { id: 'post-1', content: 'Main post', image: [] },
+  { id: 'post-1', content: 'Main post', image: [] as never[] },
   { id: 'comment-1', content: 'Follow-up comment', image: [] },
 ];
 

@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -115,11 +116,11 @@ describe('BulkCreateDialog', () => {
 
     expect(screen.getByRole('img', { name: 'Instagram Post / Page 1: Headline thumbnail' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Apply variable assignments' }));
-    const slotFor = (id: string) => store.getState().doc.outputs[0].children.find((child) => child.id === id)?.slot;
+    const slotFor = (id: string) => (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.id === id)?.slot;
     await waitFor(() => expect(slotFor('title')).toEqual({ name: 'headline', kind: 'text' }));
     expect(slotFor('photo')).toEqual({ name: 'hero_image', kind: 'image' });
     expect(slotFor('background')).toEqual({ name: 'accent_color', kind: 'color' });
-    expect(store.getState().doc.outputs[0].pages[0].children[0].slot).toEqual({ name: 'headline', kind: 'text' });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages[0].children[0].slot).toEqual({ name: 'headline', kind: 'text' });
     expect(store.getState().history).toHaveLength(historyBefore + 1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview first row' }));
@@ -156,7 +157,7 @@ describe('BulkCreateDialog', () => {
     expect(selects).toHaveLength(2);
     fireEvent.change(selects[0], { target: { value: 'headline' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply variable assignments' }));
-    const title = () => store.getState().doc.outputs[0].children.find((child) => child.id === 'title');
+    const title = () => (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.id === 'title');
     await waitFor(() => expect(title()?.slot).toEqual({ name: 'headline', kind: 'text' }));
     expect(title()?.fill).toBe('#000000');
 
@@ -223,7 +224,7 @@ describe('BulkCreateDialog', () => {
 
     fireEvent.change(selects[0], { target: { value: 'headline' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply variable assignments' }));
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children.find((child) => child.id === 'first')?.slot).toEqual({ name: 'headline', kind: 'text' });
     expect(children.find((child) => child.id === 'second')?.slot).toBeUndefined();
   });

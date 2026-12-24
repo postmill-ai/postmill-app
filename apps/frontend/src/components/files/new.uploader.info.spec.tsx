@@ -17,13 +17,13 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: '',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => unknown) =>
-    selector({ acquireLock: () => undefined, releaseLock: () => undefined }),
+    selector({ acquireLock: (): undefined => undefined, releaseLock: (): undefined => undefined }),
 }));
 
 vi.mock(

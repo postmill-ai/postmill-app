@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import type { UppyFile } from '@uppy/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import {
@@ -155,7 +156,7 @@ const savedFile = (id: string, name: string, type = 'image') => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type,
 });
 
@@ -183,7 +184,7 @@ const setup = (props: Record<string, unknown> = {}) => {
         onEnd,
         ...current,
       }),
-    { initialProps: { folderId: null, ...props } }
+    { initialProps: { folderId: null, ...props } as Record<string, unknown> }
   );
   return {
     uppy: view.result.current,
@@ -913,7 +914,7 @@ describe('useUppyUploader', () => {
           id: `file-${name}`,
           meta: { addedOrder: String(order) },
           response: { body: {} },
-        })),
+        })) as unknown as UppyFile<Record<string, unknown>, Record<string, never>>[],
         failed: [],
         transloadit: [
           {
@@ -1041,7 +1042,7 @@ const transloaditComplete = (names: string[]) => ({
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {

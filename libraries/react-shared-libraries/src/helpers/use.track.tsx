@@ -5,6 +5,17 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useCallback } from 'react';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 
+declare global {
+  interface Window {
+    fbq?: (
+      event: 'track',
+      name: string,
+      parameters?: Record<string, unknown>,
+      options?: { eventID: string }
+    ) => void;
+  }
+}
+
 /**
  * Tracking hook. Accept the user object as an argument to avoid importing the
  * frontend app's user context into shared libraries (breaks the
@@ -37,7 +48,6 @@ export const useTrack = (user?: { id?: string } | null) => {
           })
         ).json();
         if (window.fbq) {
-          // @ts-ignore
           window.fbq('track', TrackEnum[track], additional, {
             eventID: uq,
           });

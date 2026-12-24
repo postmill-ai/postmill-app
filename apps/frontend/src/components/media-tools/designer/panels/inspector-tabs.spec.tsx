@@ -213,7 +213,7 @@ describe('InspectorSection', () => {
         <input aria-label="Paragraph space" defaultValue="4" />
       </InspectorSection>,
     );
-    const input = screen.getByLabelText('Paragraph space', { hidden: true });
+    const input = screen.getByLabelText('Paragraph space');
     expect(input.closest('[hidden]')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'More spacing' }));
     expect(input.closest('[hidden]')).toBeNull();

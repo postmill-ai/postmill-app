@@ -84,7 +84,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: vi.fn(() => false),
 }));
 vi.mock('@copilotkit/react-core', () => ({
-  useCopilotReadable: () => undefined,
+  useCopilotReadable: (): undefined => undefined,
   useCopilotAction: (action: any) => {
     copilotActions.set(action.name, action);
   },
@@ -99,30 +99,30 @@ vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
     return uploaderMock;
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('react-dropzone', () => ({
   useDropzone: () => ({ getRootProps: () => ({}), isDragActive: false }),
 }));
 vi.mock(
   '@postmill-ai/frontend/components/composer/ghost-completion/use-ghost-completion',
-  () => ({ useGhostCompletion: () => undefined })
+  () => ({ useGhostCompletion: (): undefined => undefined })
 );
 vi.mock('@postmill-ai/frontend/components/files/file.component', () => ({
-  MultiFileComponent: () => null,
+  MultiFileComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/up.down.arrow', () => ({
-  UpDownArrow: () => null,
+  UpDownArrow: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/add.post.button', () => ({
-  AddPostButton: () => null,
+  AddPostButton: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/toolbar-dropdown', () => ({
-  ToolbarDropdown: () => null,
-  MenuItem: () => null,
-  FormatIcon: () => null,
+  ToolbarDropdown: (): null => null,
+  MenuItem: (): null => null,
+  FormatIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/signature', () => ({
-  SignatureBox: () => null,
+  SignatureBox: (): null => null,
 }));
 
 const dribbble = {
@@ -227,7 +227,7 @@ describe('EditorWrapper upload completion', () => {
     useLaunchStore.getState().setAllIntegrations([dribbble]);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
     useLaunchStore.getState().setGlobalValue([
-      { id: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
+      { id: 'post-1', key: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
     ]);
     useLaunchStore.getState().setCurrent(dribbble.id);
     useLaunchStore.getState().setEditor('normal');
@@ -290,14 +290,15 @@ const channel = {
 } as any;
 
 const values = [
-  { id: 'main', content: '<p>Main post</p>', delay: 0, media: [] },
+  { id: 'main', key: 'main', content: '<p>Main post</p>', delay: 0, media: [] as never[] },
   {
     id: 'follow-up',
+    key: 'follow-up',
     content: '<p>Follow-up text</p>',
     delay: 0,
     media: [],
   },
-  { id: 'other', content: '<p>Other row</p>', delay: 0, media: [] },
+  { id: 'other', key: 'other', content: '<p>Other row</p>', delay: 0, media: [] },
 ];
 
 const currentValues = () => {

@@ -89,36 +89,36 @@ vi.mock('react-dropzone', () => ({
 
 vi.mock(
   '@postmill-ai/frontend/components/composer/ghost-completion/use-ghost-completion',
-  () => ({ useGhostCompletion: () => undefined })
+  () => ({ useGhostCompletion: (): undefined => undefined })
 );
 
 vi.mock('@postmill-ai/frontend/components/files/file.component', () => ({
-  MultiFileComponent: () => null,
+  MultiFileComponent: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/up.down.arrow', () => ({
-  UpDownArrow: () => null,
+  UpDownArrow: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/add.post.button', () => ({
-  AddPostButton: () => null,
+  AddPostButton: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/toolbar-dropdown', () => ({
-  ToolbarDropdown: () => null,
-  MenuItem: () => null,
-  FormatIcon: () => null,
+  ToolbarDropdown: (): null => null,
+  MenuItem: (): null => null,
+  FormatIcon: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/signature', () => ({
-  SignatureBox: () => null,
+  SignatureBox: (): null => null,
 }));
 
 const file = { name: 'photo.png', size: 12, type: 'image/png' } as File;
 const warning =
   "Media can't be added to this field. Add it to your post instead.";
 
-const renderEditor = (props: React.ComponentProps<typeof Editor>) =>
+const renderEditor = (props: Partial<React.ComponentProps<typeof Editor>> = {}) =>
   render(
     <Editor
       comments={true}

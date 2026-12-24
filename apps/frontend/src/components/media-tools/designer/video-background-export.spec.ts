@@ -19,7 +19,7 @@ describe('video canvas background export', () => {
         }
         if (prop === 'canvas') return { width: 400, height: 400 };
         if (prop in target) return target[prop as string];
-        return () => undefined;
+        return (): undefined => undefined;
       },
       set: (target, prop, value) => {
         target[prop as string] = value;

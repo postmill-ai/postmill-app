@@ -75,9 +75,9 @@ describe('DesktopWorkspacePanel', () => {
   it('offers Inspector, Layers, Elements, Brand and AI through the shared tabs', () => {
     const { props } = renderPanel('inspector');
     for (const name of ['Inspector', 'Layers', 'Elements', 'Brand', 'AI']) {
-      expect(screen.getAllByRole('tab', { name, exact: true }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('tab', { name }).length).toBeGreaterThan(0);
     }
-    fireEvent.click(screen.getAllByRole('tab', { name: 'Elements', exact: true })[0]);
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Elements' })[0]);
     expect(props.onTabChange).toHaveBeenCalledWith('elements');
   });
 
@@ -97,7 +97,7 @@ describe('DesktopWorkspacePanel', () => {
 
   it('hides the workspace through an icon button with an accessible name and tooltip', () => {
     const { props } = renderPanel('inspector');
-    const hide = screen.getByRole('button', { name: 'Hide panel', exact: true });
+    const hide = screen.getByRole('button', { name: 'Hide panel' });
 
     expect(hide.getAttribute('data-tooltip-id')).toBe('tooltip');
     expect(hide.getAttribute('data-tooltip-content')).toBe('Hide panel');

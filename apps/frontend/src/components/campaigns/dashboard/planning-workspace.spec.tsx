@@ -30,7 +30,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
-  useCampaignDrafts: () => ({ data: draftData, error: undefined, mutate: mutateDraftsMock }),
+  useCampaignDrafts: () => ({ data: draftData, error: undefined as undefined, mutate: mutateDraftsMock }),
 }));
 
 import { PlanningWorkspace } from './planning-workspace';
@@ -49,7 +49,7 @@ beforeEach(() => {
   canUpdate = true;
   permissionsResolved = true;
   fetchMock.mockReset();
-  fetchMock.mockResolvedValue({ ok: true, json: async () => [] });
+  fetchMock.mockResolvedValue({ ok: true, json: async (): Promise<never[]> => [] });
   toastShowMock.mockReset();
   mutateDraftsMock.mockClear();
   onMutateMock.mockClear();

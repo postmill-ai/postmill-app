@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -12,7 +13,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('../format-thumbnail', () => ({
-  FormatThumbnail: () => null,
+  FormatThumbnail: (): null => null,
 }));
 
 describe('PagesPanel Carousel', () => {
@@ -23,24 +24,24 @@ describe('PagesPanel Carousel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add slide after 1' }));
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(1);
     expect(store.getState().currentPage).toBe(1);
     expect(onContentAdded).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Page 1 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Duplicate page' }));
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(2);
     expect(onContentAdded).toHaveBeenCalledTimes(2);
 
     const historyLength = store.getState().history.length;
     fireEvent.click(screen.getByRole('button', { name: 'Page 1 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete page' }));
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(1);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(store.getState().currentPage).toBe(0);
 
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(2);
   });
 
   it('duplicates from right-click, reopens the strip, and explains both views', () => {
@@ -58,11 +59,11 @@ describe('PagesPanel Carousel', () => {
     });
     fireEvent.click(screen.getByRole('menuitem', { name: 'Duplicate page' }));
 
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(1);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(onContentAdded).toHaveBeenCalledTimes(1);
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].pages).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toBeUndefined();
   });
 
   it('bounds the inline page rename input to the document name limit', () => {
@@ -88,7 +89,7 @@ describe('PagesPanel Carousel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Page 2 actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move later' }));
 
-    const pages = store.getState().doc.outputs[0].pages!;
+    const pages = (store.getState().doc.outputs[0] as DesignerOutput).pages!;
     expect(pages.map((page) => page.name)).toEqual(['Slide C', 'Slide B']);
     expect(store.getState().currentPage).toBe(2);
     expect(store.getState().selectedIds).toEqual([]);
@@ -97,7 +98,7 @@ describe('PagesPanel Carousel', () => {
       .toBe('reorder_pages');
 
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].pages!.map((page) => page.name))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages!.map((page) => page.name))
       .toEqual(['Slide B', 'Slide C']);
   });
 

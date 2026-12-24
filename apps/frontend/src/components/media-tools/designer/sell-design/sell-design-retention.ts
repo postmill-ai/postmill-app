@@ -3,8 +3,8 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 export const sellDesignRetentionWindow = (
   t: ReturnType<typeof useT>,
-  days = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image,
-  videoDays = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video,
+  days: number = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.image,
+  videoDays: number = TEMPLATE_STORE_SUBMISSION_RETENTION_DAYS.video,
 ) =>
   t('sell_retention_window', '{{days}} ({{videoDays}})', {
     days: t('sell_retention_days', '{{count}} days', { count: days }),

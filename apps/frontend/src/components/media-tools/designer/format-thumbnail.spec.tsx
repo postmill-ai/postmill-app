@@ -5,7 +5,7 @@ import type { DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designe
 import { FormatThumbnail } from './format-thumbnail';
 
 const renderThumbnail = vi.hoisted(() =>
-  vi.fn(async () => 'data:image/jpeg;base64,thumbnail')
+  vi.fn(async (_output: DesignerOutput, _designName: string, _maxDim?: number) => 'data:image/jpeg;base64,thumbnail')
 );
 
 vi.mock('./output-thumbnail', () => ({
@@ -104,7 +104,7 @@ describe('FormatThumbnail identity cache', () => {
     const stringify = vi.spyOn(JSON, 'stringify');
     const stableOutput = output('stable');
     const stableSymbols = [{
-      id: 'sym', name: 'Symbol', width: 100, height: 100, children: [],
+      id: 'sym', name: 'Symbol', width: 100, height: 100, children: [] as never[],
     }];
     const first = render(
       <FormatThumbnail output={stableOutput} symbols={stableSymbols} maxDim={72} />

@@ -49,7 +49,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [] as never[] };
     }
 
     clear() {}
@@ -81,7 +81,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -92,7 +92,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 
@@ -128,7 +128,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
-  useUppyDashboardA11y: () => undefined,
+  useUppyDashboardA11y: (): undefined => undefined,
 }));
 
 import { useUppyUploader } from './new.uploader';

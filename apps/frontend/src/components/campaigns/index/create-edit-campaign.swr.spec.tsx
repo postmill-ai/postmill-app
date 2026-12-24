@@ -24,15 +24,15 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [], isLoading: false }),
+  useBrands: () => ({ data: [] as never[], isLoading: false }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
-  DatePicker: () => null,
+  DatePicker: (): null => null,
 }));
 
 const editing: Campaign = {

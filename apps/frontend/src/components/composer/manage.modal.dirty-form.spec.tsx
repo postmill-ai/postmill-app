@@ -49,7 +49,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => async () => ({
     ok: true,
-    json: async () => ({ internalPlugs: [] }),
+    json: async () => ({ internalPlugs: [] as never[] }),
   }),
 }));
 
@@ -98,8 +98,8 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
   usePreflight: () => ({
     runPreflight: vi.fn(),
     loading: false,
-    data: null,
-    error: null,
+    data: null as null,
+    error: null as null,
     reset: vi.fn(),
   }),
 }));
@@ -109,7 +109,7 @@ vi.mock('use-debounce', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/content-qa/preflight.panel', () => ({
-  PreflightPanel: () => null,
+  PreflightPanel: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/shortlink-preference.component', () => ({
@@ -117,7 +117,7 @@ vi.mock('@postmill-ai/frontend/components/settings/shortlink-preference.componen
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
-  useDefaultPostDate: () => ({ data: undefined }),
+  useDefaultPostDate: () => ({ data: undefined as undefined }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
@@ -213,43 +213,43 @@ vi.mock(
 );
 
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
-  EditorWrapper: () => null,
+  EditorWrapper: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
-  SelectCurrent: () => null,
+  SelectCurrent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
-  DatePicker: () => null,
+  DatePicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
-  BestTimePicker: () => null,
+  BestTimePicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
-  RepeatComponent: () => null,
+  RepeatComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/tags.component', () => ({
-  TagsComponent: () => null,
+  TagsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/brand-picker', () => ({
-  BrandPicker: () => null,
+  BrandPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/shortlink-picker', () => ({
-  ShortlinkPicker: () => null,
+  ShortlinkPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
-  CreationMethodBadge: () => null,
+  CreationMethodBadge: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/dummy.code.component', () => ({
-  DummyCodeComponent: () => null,
+  DummyCodeComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () => ({
-  ComposerLibraryModal: () => null,
+  ComposerLibraryModal: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
-  GeneralPreviewComponent: () => null,
+  GeneralPreviewComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () => {
   const { useFormContext } = await import('react-hook-form');
@@ -324,24 +324,24 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
 vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', async () => {
   const { useFormContext } = await import('react-hook-form');
   return {
-    ChannelGlobalPlugs: () => {
+    ChannelGlobalPlugs: (): null => {
       h.form = useFormContext();
       return null;
     },
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/providers/facebook/facebook.preview', () => ({
-  FacebookPreview: () => null,
+  FacebookPreview: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
-  ColorPicker: () => null,
+  ColorPicker: (): null => null,
   DEFAULT_POST_COLOR: '#2B5CD3',
 }));
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  SettingsIcon: () => null,
-  ChevronDownIcon: () => null,
-  TrashIcon: () => null,
-  DropdownArrowSmallIcon: () => null,
+  SettingsIcon: (): null => null,
+  ChevronDownIcon: (): null => null,
+  TrashIcon: (): null => null,
+  DropdownArrowSmallIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
@@ -356,13 +356,13 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   },
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: () => null,
+  CopilotChat: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
-  Input: () => null,
+  Input: (): null => null,
 }));
 
 import { ManageModal } from './manage.modal';
@@ -638,7 +638,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'media-1' }],
+          media: [{ id: 'media-1', path: '/media-1.png' }],
         },
       ]);
     });
@@ -1191,7 +1191,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'file-1' }],
+          media: [{ id: 'file-1', path: '/file-1.png' }],
         },
       ]);
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {
@@ -1238,7 +1238,7 @@ describe('ManageModal provider-form dirty baseline', () => {
           key: 'post-1-key',
           content: '<p>Loaded caption</p>',
           delay: 0,
-          media: [{ id: 'file-1' }],
+          media: [{ id: 'file-1', path: '/file-1.png' }],
         },
       ]);
       useLaunchStore.getState().setDesignAttachment('post-1:file-1', {

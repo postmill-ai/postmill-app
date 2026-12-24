@@ -47,7 +47,7 @@ vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/close-modal-button', () => ({
-  CloseModalButton: () => null,
+  CloseModalButton: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -60,7 +60,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/tagged-items-panel
       {item.name}
     </button>
   ),
-  AddItemsModal: () => null,
+  AddItemsModal: (): null => null,
 }));
 
 import { CampaignTemplatesSection } from './campaign-templates-section';

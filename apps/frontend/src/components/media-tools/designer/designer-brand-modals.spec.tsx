@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
@@ -35,7 +36,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('./actions', () => ({
-  useDesignerActions: (store: unknown, ctx: import('./actions').DesignerActionCtx) => {
+  useDesignerActions: (store: unknown, ctx: import('./actions').DesignerActionCtx): never[] => {
     mocks.store = store as NonNullable<typeof mocks.store>;
     mocks.actionCtx = ctx;
     return [];
@@ -67,7 +68,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
-  useMediaToolsStatus: () => ({ status: undefined }),
+  useMediaToolsStatus: () => ({ status: undefined as undefined }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin, hasPermission: () => true }),
@@ -91,43 +92,43 @@ vi.mock('./use-pixel-ops', () => ({
   }),
 }));
 vi.mock('../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), openWith: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), openWith: vi.fn(), element: null as null }),
 }));
-vi.mock('./canvas', () => ({ DesignerCanvas: () => null }));
+vi.mock('./canvas', () => ({ DesignerCanvas: (): null => null }));
 // Autosave previews are a separate pipeline (covered by autosave specs); keep
 // this spec's debounce timing deterministic instead of rendering a canvas.
 vi.mock('./output-thumbnail', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./output-thumbnail')>()),
   renderDesignLibraryPreview: vi.fn(async () => undefined),
 }));
-vi.mock('./video-timeline', () => ({ VideoTimeline: () => null }));
-vi.mock('./selection-toolbar', () => ({ SelectionToolbar: () => null }));
-vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: () => null }));
-vi.mock('./menu-bar', () => ({ MenuBar: () => null }));
-vi.mock('./command-palette', () => ({ CommandPalette: () => null }));
-vi.mock('./tool-rail', () => ({ ToolRail: () => null }));
+vi.mock('./video-timeline', () => ({ VideoTimeline: (): null => null }));
+vi.mock('./selection-toolbar', () => ({ SelectionToolbar: (): null => null }));
+vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: (): null => null }));
+vi.mock('./menu-bar', () => ({ MenuBar: (): null => null }));
+vi.mock('./command-palette', () => ({ CommandPalette: (): null => null }));
+vi.mock('./tool-rail', () => ({ ToolRail: (): null => null }));
 vi.mock('./tool-options-bar', () => ({
-  ToolOptionsBar: () => null,
+  ToolOptionsBar: (): null => null,
   defaultToolOptions: () => ({}),
 }));
-vi.mock('./output-tabs', () => ({ OutputTabs: () => null }));
-vi.mock('./panels/pages-panel', () => ({ PagesPanel: () => null }));
-vi.mock('./panels/inspector-panel', () => ({ InspectorPanel: () => null }));
-vi.mock('./panels/canvas-inspector', () => ({ CanvasInspector: () => null }));
+vi.mock('./output-tabs', () => ({ OutputTabs: (): null => null }));
+vi.mock('./panels/pages-panel', () => ({ PagesPanel: (): null => null }));
+vi.mock('./panels/inspector-panel', () => ({ InspectorPanel: (): null => null }));
+vi.mock('./panels/canvas-inspector', () => ({ CanvasInspector: (): null => null }));
 vi.mock('./mobile-designer-tools', () => ({
-  MobileQuickActions: () => null,
-  MobileSheetHeader: () => null,
-  MobileToolsDialog: () => null,
-  MobileWorkspaceSheet: () => null,
+  MobileQuickActions: (): null => null,
+  MobileSheetHeader: (): null => null,
+  MobileToolsDialog: (): null => null,
+  MobileWorkspaceSheet: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/fullscreen-button', () => ({
-  FullscreenButton: () => null,
+  FullscreenButton: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
   KebabMenu: ({ items, ariaLabel }: {
     items: Array<{ label?: string; onClick?: () => void; divider?: boolean }>;
     ariaLabel: string;
-  }) => {
+  }): null => {
     if (ariaLabel === 'Export') mocks.kebabItems = items;
     return null;
   },
@@ -149,7 +150,7 @@ vi.mock('./sell-design/sell-design-dialog', () => ({
   },
 }));
 
-const ModalControls = () => {
+const ModalControls = (): null => {
   const { closeAll } = useModals();
   React.useEffect(() => {
     mocks.closeAll = closeAll;
@@ -175,8 +176,8 @@ describe('Designer app-root behavior', () => {
     mocks.permissions.isAdmin = true;
     mocks.brands.data[0].enforcement.enabled = false;
     mocks.fetch.mockImplementation(async (url: string) => {
-      const body = url.startsWith('/media/design-templates?')
-        ? { templates: [], total: 0, page: 1, limit: 24 }
+      const body: unknown = url.startsWith('/media/design-templates?')
+        ? { templates: [] as never[], total: 0, page: 1, limit: 24 }
         : url.endsWith('/share')
           ? null
           : [];
@@ -309,7 +310,7 @@ describe('Designer app-root behavior', () => {
     renderDesigner(true);
     const templateDoc = structuredClone(mocks.store!.getState().doc);
     mocks.fetch.mockImplementation(async (url: string) => {
-      const body = url === '/media/design-templates/template-1'
+      const body: unknown = url === '/media/design-templates/template-1'
         ? { id: 'template-1', name: 'Catalog Template', doc: templateDoc, isSystem: true }
         : url.startsWith('/media/design-templates?')
           ? {
@@ -321,21 +322,21 @@ describe('Designer app-root behavior', () => {
               limit: 24,
             }
           : url.startsWith('/media/designs/batches?')
-            ? { batches: [], total: 0 }
+            ? { batches: [] as never[], total: 0 }
             : url.startsWith('/media/designs?')
-              ? { designs: [], total: 0 }
+              ? { designs: [] as never[], total: 0 }
               : [];
       return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Templates', exact: true }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Templates' }));
     fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
     // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
 
     expect(screen.getByRole('textbox', { name: 'Design name' }))
       .toHaveProperty('value', 'Catalog Template');
@@ -362,7 +363,7 @@ describe('Designer app-root behavior', () => {
     const originalDoc = store.getState().doc;
     const templateDoc = structuredClone(originalDoc);
     mocks.fetch.mockImplementation(async (url: string) => {
-      const body = url === '/media/design-templates/template-1'
+      const body: unknown = url === '/media/design-templates/template-1'
         ? { id: 'template-1', name: 'Catalog Template', doc: templateDoc, isSystem: true }
         : url.startsWith('/media/design-templates?')
           ? {
@@ -386,11 +387,11 @@ describe('Designer app-root behavior', () => {
       designId: 'design-x', designName: 'My design', isDirty: true,
     });
     expect(store.getState().doc).toBe(originalDoc);
-    expect(store.getState().doc.outputs[0].children)
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children)
       .toContainEqual(expect.objectContaining({ id: 'unsaved-text', text: 'Unsaved edit' }));
 
     // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!);
     expect(store.getState().doc).toBe(originalDoc);
     expect(store.getState().isDirty).toBe(true);
   });
@@ -612,7 +613,7 @@ describe('Designer app-root behavior', () => {
       text: async () => JSON.stringify(body),
     });
     const folder = {
-      id: 'folder-1', name: 'Campaigns', parentId: null, children: [],
+      id: 'folder-1', name: 'Campaigns', parentId: null as null, children: [] as never[],
       _count: { files: 2, designs: 1, children: 0 },
     };
 

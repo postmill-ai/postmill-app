@@ -10,7 +10,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 const channel = (
@@ -239,7 +239,7 @@ describe('InformationComponent character counters', () => {
   });
 
   it('uses a display label instead of a raw identifier for legacy channels', () => {
-    const legacyX = { ...x, providerName: undefined };
+    const legacyX = { ...x, providerName: undefined as undefined };
     renderCounter({
       channels: [legacyX],
       current: legacyX.id,

@@ -9,15 +9,15 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/react/form/slider', () => ({
-  Slider: () => null,
+  Slider: (): null => null,
 }));
 
 const plug = (identifier: string) => ({
   identifier,
   title: identifier,
   description: identifier,
-  pickIntegration: [],
-  fields: [],
+  pickIntegration: [] as never[],
+  fields: [] as never[],
 });
 
 const Harness = ({
