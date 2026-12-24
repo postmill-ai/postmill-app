@@ -765,6 +765,14 @@ describe('sameNormalizedValue', () => {
     expect(sameNormalizedValue({ ids: ['one'] }, { ids: ['one'] })).toBe(true);
     expect(sameNormalizedValue(['one'], ['two'])).toBe(false);
   });
+
+  it('treats empty strings, null, and empty arrays as undefined', () => {
+    const values: unknown[] = ['', null, []];
+    for (const value of values) {
+      expect(sameNormalizedValue(value, undefined)).toBe(true);
+      expect(sameNormalizedValue(undefined, value)).toBe(true);
+    }
+  });
 });
 
 describe('withProvider selection lifecycle', () => {
