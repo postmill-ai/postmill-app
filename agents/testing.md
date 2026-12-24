@@ -13,7 +13,7 @@ deleted; do not resurrect it or add jest-style configuration.
 | `pnpm run test:coverage` | Same roots minus sdk/extension, each with `--coverage` (enforces the per-config thresholds). |
 | `pnpm run test:int` | `vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts` — DB integration specs against real Postgres. |
 | `pnpm run typecheck:providers` | `tsc --noEmit` for every `libraries/providers/<pkg>` that has a `tsconfig.json` (specs included); CI's `lint` job runs this and fails on any error. |
-| `pnpm run typecheck:frontend-specs` | `tsc --noEmit` with `apps/frontend/tsconfig.spec.json`; CI's `lint` job runs this and fails on any error. |
+| `pnpm run typecheck:frontend-specs` | `tsc --noEmit` with `apps/frontend/tsconfig.spec.json`; CI's `lint` job gates every frontend spec except the sorted legacy exclude list tracked in KAN-2902. New specs are included by default; remove an exclude entry once its spec is clean. |
 
 Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend`).
 
@@ -27,7 +27,7 @@ Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend
 | `libraries/nestjs-libraries` (integration) | `vitest-integration.config.ts` | Include `src/**/*.int-spec.ts` (does not match the unit globs, so unit runs skip these). `globalSetup: ['./vitest-integration.global.ts']`, **`maxWorkers: 1`**, **no setupFiles** — integration specs hit a real DB and must not load the unit mocks. |
 | `apps/backend` | `vitest.config.ts` | **`maxWorkers: 1`**, `isolate: true` — each spec gets a fresh module registry so conflicting `vi.mock(...)` stubs (redis, Stripe) can't leak across files (order-independence). Coverage is **per-file thresholds** on individual controllers (e.g. `public.analytics.v1.controller.ts` 90/90/75/90; `auth.controller.ts` 35/15/20/35) because vitest 4 applies aggregate global thresholds to every included file. |
 | `apps/frontend` | `vitest.config.ts` | jsdom + `@vitejs/plugin-react`; include is an explicit allowlist of component dirs (`analytics`, `launches`, `dashboard`, `settings/**`, `campaigns`, `composer`, `media-tools`, `app/**`, …) — a spec outside the allowlist silently never runs. Coverage scoped to `src/components/analytics/**` only: **69/62/58/69**. |
-| `apps/frontend` (spec type gate) | `tsconfig.spec.json` | Extends the app config with specs no longer excluded, plus `src/**/*.d.ts` and `dom.iterable`. The initial explicit include covers `high.order.provider.spec.tsx`; add further specs as their existing findings are fixed. |
+| `apps/frontend` (spec type gate) | `tsconfig.spec.json` | Includes every `src/**/*.spec.ts(x)` and `src/**/*.test.ts(x)` plus `src/**/*.d.ts`, Vitest globals, and `dom.iterable`. A sorted exclude list holds legacy failures tracked in KAN-2902; new specs are gated by default, and each entry must be removed once that spec is clean. |
 | `apps/commands`, `apps/sdk`, `apps/extension` | `vitest.config.ts` each | Same co-located spec pattern. |
 
 **Single-thread rule**: backend and nestjs-libraries run `maxWorkers: 1`. For the
@@ -393,9 +393,11 @@ explicit authorization and no automatic retries.
   output would flood the SARIF code-scanning gate (~13k alerts).
 - **Lockfile release policy**: `.github/actions/check-lockfile-policy` must run before every CI `pnpm install` that permits lifecycle scripts. It checks the root and `e2e` lockfiles, each against its own `pnpm-workspace.yaml`; exclusions for an e2e-only bump belong in `e2e/pnpm-workspace.yaml`. Any new pnpm project installed in CI with scripts — including `docs/`, if that is added — needs its own checker line in the action. The checker uses the vendored `tools/lockfile-yaml.mjs` parser, so it needs no dependencies from the lockfile under review. Policy exclusions are exact `name@version` selectors only. Push runs use `event.before` only on the default branch; other pushes compare against the default branch so follow-up commits cannot skip an earlier branch change.
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
-  runs plain eslint, `pnpm run typecheck:providers`, and `pnpm run typecheck:frontend-specs`; the `unit` matrix runs each Vitest
-  root once on its own runner, the six covered roots with `--coverage` only and sdk +
-  extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
+  runs plain eslint, `pnpm run typecheck:providers`, and `pnpm run typecheck:frontend-specs`;
+  the frontend spec gate covers every spec by default except the sorted legacy exclude list
+  tracked in KAN-2902, and entries are removed as specs become clean; the `unit` matrix runs
+  each Vitest root once on its own runner, the six covered roots with `--coverage` only and
+  sdk + extension plain; job `db` runs `test:int`, the migration gates and the tooling tests; job
   `test` is the required check and passes only when `unit` and `db` both succeed). Test, Build
   and Boot Guard run on pull requests, the merge queue and pushes to `main`/`release/**` only;
   a newer commit on a PR cancels its in-flight runs. A new Vitest root needs a `unit` matrix
