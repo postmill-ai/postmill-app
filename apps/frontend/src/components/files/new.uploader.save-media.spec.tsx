@@ -50,12 +50,12 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], currentUploads: {} };
+      return { files: this.files, info: [] as never[], currentUploads: {} };
     }
 
     setState() {}
 
-    getPlugin() {
+    getPlugin(): undefined {
       return undefined;
     }
 
@@ -88,7 +88,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -143,7 +143,7 @@ const savedMedia = (name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
 });
 
@@ -155,7 +155,7 @@ const completeBatch = (names: string[]) => ({
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -1230,7 +1230,7 @@ describe('useUppyUploader save-media failures (KAN-2041)', () => {
 
 describe('useUppyUploader settled 402 batches (KAN-1720)', () => {
   it('settles a multi-file batch when Move to billing is chosen on a 402', async () => {
-    const billingPrompt = vi.fn(() => false);
+    const billingPrompt = vi.fn((_message: string) => false);
     const realFetch = customFetch({
       baseUrl: 'http://backend.test',
       afterRequest: async (_url, _options, current) => {

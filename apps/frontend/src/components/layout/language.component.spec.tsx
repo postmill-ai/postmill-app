@@ -31,7 +31,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetch,
 }));
-vi.mock('react-country-flag', () => ({ default: () => null }));
+vi.mock('react-country-flag', () => ({ default: (): null => null }));
 vi.mock('i18next', () => ({ default: { resolvedLanguage: 'en' } }));
 vi.mock('../composer/modal.wrapper.component', () => ({}));
 

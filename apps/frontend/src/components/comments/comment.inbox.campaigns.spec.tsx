@@ -28,7 +28,7 @@ vi.mock('@postmill-ai/frontend/components/ui/page-header', () => ({
 
 // The empty inbox renders the onboarding state, which needs the router.
 vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
-  OnboardingEmptyState: () => null,
+  OnboardingEmptyState: (): null => null,
 }));
 
 // Surface the campaign options the inbox passes to the real filter bar so the
@@ -40,11 +40,11 @@ vi.mock('./filters/replies.filter.bar', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 import { CommentInbox } from './comment.inbox';
@@ -70,10 +70,10 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockFetch.mockImplementation(async (url: string) => {
     if (url.startsWith('/campaigns')) {
-      return { ok: true, status: 200, json: async () => [] };
+      return { ok: true, status: 200, json: async (): Promise<never[]> => [] };
     }
     if (url.startsWith('/posts/inbox')) {
-      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
     }
     return { ok: true, status: 200, json: async () => ({}) };
   });
@@ -93,7 +93,7 @@ describe('CommentInbox campaign filter options', () => {
             json: async () => ({ statusCode: status, message: 'Request failed' }),
           };
         }
-        return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+        return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
       });
 
       renderInbox();
@@ -114,7 +114,7 @@ describe('CommentInbox campaign filter options', () => {
             json: async () => ({ statusCode: status, message: 'Request failed' }),
           };
         }
-        return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+        return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
       });
 
       renderInbox();
@@ -137,7 +137,7 @@ describe('CommentInbox campaign filter options', () => {
           json: async () => ({ statusCode: 500, message: 'Request failed' }),
         };
       }
-      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
     });
 
     renderInbox();
@@ -160,7 +160,7 @@ describe('CommentInbox campaign filter options', () => {
           json: async () => ({ message: 'Unexpected payload' }),
         };
       }
-      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
     });
 
     renderInbox();
@@ -178,7 +178,7 @@ describe('CommentInbox campaign filter options', () => {
           json: async () => [{ id: 'c1', name: 'Launch' }],
         };
       }
-      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      return { ok: true, status: 200, json: async () => ({ comments: [] as never[] }) };
     });
 
     renderInbox();

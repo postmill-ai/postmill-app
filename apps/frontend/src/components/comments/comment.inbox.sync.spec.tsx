@@ -21,23 +21,23 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
     hasPermission: () => true,
   }),
 }));
-const inboxData = { comments: [] };
+const inboxData = { comments: [] as never[] };
 const emptyData: any[] = [];
 vi.mock('swr', () => ({
   default: (key: string | null) => key?.startsWith('/posts/inbox')
-    ? { data: inboxData, isLoading: false, error: undefined, mutate: vi.fn() }
-    : { data: emptyData, isLoading: false, error: undefined, mutate: vi.fn() },
+    ? { data: inboxData, isLoading: false, error: undefined as undefined, mutate: vi.fn() }
+    : { data: emptyData, isLoading: false, error: undefined as undefined, mutate: vi.fn() },
 }));
-vi.mock('./comment.card', () => ({ CommentCard: () => null }));
-vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: () => null }));
+vi.mock('./comment.card', () => ({ CommentCard: (): null => null }));
+vi.mock('./filters/replies.filter.bar', () => ({ RepliesFilterBar: (): null => null }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
-  useIntegrationList: () => ({ data: [] }),
+  useIntegrationList: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: [] }),
+  useBrands: () => ({ data: [] as never[] }),
 }));
 
 import { CommentInbox } from './comment.inbox';

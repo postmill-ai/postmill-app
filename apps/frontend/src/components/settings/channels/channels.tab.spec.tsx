@@ -38,18 +38,18 @@ vi.mock('@postmill-ai/frontend/components/shared/use-social-provider-catalog', (
         providerName: 'Telegram',
         description: '',
         scopes: '',
-        capabilities: null,
-        setup: null,
+        capabilities: null as null,
+        setup: null as null,
         callbackUrl: '',
       },
     ],
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/platform-icon', () => ({
-  PlatformIcon: () => null,
+  PlatformIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/settings/shared/provider-modal-title', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('./channel-edit.modal', () => ({
   ChannelConfigForm: ({ config }: { config?: { id: string; name: string } }) => (
@@ -67,11 +67,11 @@ const configs = [
     enabled: true,
     isConfigured: true,
     version: 'v1',
-    scopes: null,
-    redirectUri: null,
-    setupNotes: null,
-    updatedAt: null,
-    capabilities: null,
+    scopes: null as null,
+    redirectUri: null as null,
+    setupNotes: null as null,
+    updatedAt: null as null,
+    capabilities: null as null,
   },
   {
     id: 'cfg-b',
@@ -80,11 +80,11 @@ const configs = [
     enabled: true,
     isConfigured: true,
     version: 'v1',
-    scopes: null,
-    redirectUri: null,
-    setupNotes: null,
-    updatedAt: null,
-    capabilities: null,
+    scopes: null as null,
+    redirectUri: null as null,
+    setupNotes: null as null,
+    updatedAt: null as null,
+    capabilities: null as null,
   },
 ];
 

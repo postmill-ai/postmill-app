@@ -55,7 +55,7 @@ vi.mock('@postmill-ai/frontend/components/composer/content-qa/usePreflight', () 
     runPreflight: (...args: any[]) => h.runPreflightImpl(...args),
     loading: false,
     data: h.preflightData,
-    error: null,
+    error: null as null,
     reset: vi.fn(),
   }),
 }));
@@ -73,7 +73,7 @@ vi.mock('use-debounce', () => ({
 vi.mock(
   '@postmill-ai/frontend/components/composer/content-qa/preflight.panel',
   () => ({
-    PreflightPanel: () => null,
+    PreflightPanel: (): null => null,
   })
 );
 
@@ -103,7 +103,7 @@ vi.mock(
   '@postmill-ai/frontend/components/settings/shortlink-preference.component',
   () => ({
     useShortlinkPreference: () => ({ data: { shortlink: 'NO' } }),
-    ShortlinkPreferenceComponent: () => null,
+    ShortlinkPreferenceComponent: (): null => null,
   })
 );
 
@@ -122,7 +122,7 @@ vi.mock(
   async () => {
     const RealReact = (await vi.importActual<any>('react')).default;
     return {
-      Providers: [{ identifier: 'x-provider', component: () => null }],
+      Providers: [{ identifier: 'x-provider', component: (): null => null }],
       ShowAllProviders: RealReact.forwardRef((_props: any, ref: any) => {
         RealReact.useImperativeHandle(ref, () => ({
           getAllValues: async () => h.getAllValues,
@@ -136,10 +136,10 @@ vi.mock(
 // Lightweight stubs for the heavy children. The two pickers expose the
 // user's choice so the spec can assert state persisted across the sub-modal.
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
-  EditorWrapper: () => null,
+  EditorWrapper: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/select.current', () => ({
   SelectCurrent: ({ onEditChannels }: any) => (
@@ -150,7 +150,7 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => (
   DatePicker: () => <div data-testid="date-picker" />,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/best-time.picker', () => ({
-  BestTimePicker: () => null,
+  BestTimePicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.default.post.date', () => ({
   useDefaultPostDate: () => ({ data: h.defaultPostDate }),
@@ -163,19 +163,19 @@ vi.mock('@postmill-ai/frontend/components/launches/repeat.component', () => ({
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/tags.component', () => ({
-  TagsComponent: () => null,
+  TagsComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/brand-picker', () => ({
-  BrandPicker: () => null,
+  BrandPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/shortlink-picker', () => ({
-  ShortlinkPicker: () => null,
+  ShortlinkPicker: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/launches/creation.method.badge', () => ({
-  CreationMethodBadge: () => null,
+  CreationMethodBadge: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/dummy.code.component', () => ({
-  DummyCodeComponent: () => null,
+  DummyCodeComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer-library.modal', () => ({
   ComposerLibraryModal: ({ onClose, onLoadDraft }: any) => (
@@ -207,10 +207,10 @@ vi.mock('@postmill-ai/frontend/components/ui/color-picker', () => ({
   DEFAULT_POST_COLOR: '#2B5CD3',
 }));
 vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
-  SettingsIcon: () => null,
-  ChevronDownIcon: () => null,
-  TrashIcon: () => null,
-  DropdownArrowSmallIcon: () => null,
+  SettingsIcon: (): null => null,
+  ChevronDownIcon: (): null => null,
+  TrashIcon: (): null => null,
+  DropdownArrowSmallIcon: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/is.scroll.hook', () => ({
   useHasScroll: () => false,
@@ -221,13 +221,13 @@ vi.mock('@postmill-ai/react/form/button', () => ({
   ),
 }));
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@copilotkit/react-ui', () => ({
-  CopilotChat: () => null,
+  CopilotChat: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/agents/agent.input', () => ({
-  Input: () => null,
+  Input: (): null => null,
 }));
 
 // Real modal manager on purpose — that's what regressed.
@@ -239,7 +239,7 @@ import { ManageModal } from './manage.modal';
 
 // The modal stack lives in a module-level zustand store; unmounting does not
 // clear it. Reset it after each spec so one test's dialogs can't leak in.
-const CloseModalsOnUnmount = () => {
+const CloseModalsOnUnmount = (): null => {
   const { closeAll } = useModals();
   React.useEffect(() => closeAll, [closeAll]);
   return null;
@@ -353,7 +353,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
   });
 
   const openRepeatFromMoreMenu = () => {
-    fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
   };
 
@@ -373,7 +373,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
   it('closes only the post colour picker (More menu) and applies the colour', () => {
     openComposerInModal();
 
-    fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Post color' }));
     expect(dialogs()).toHaveLength(2);
 
@@ -383,7 +383,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
     expectComposerStillOpen();
 
     // Reopening shows the applied colour — the composer kept its state.
-    fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Post color' }));
     expect(
       within(topDialog()).getByTestId('picker-value').textContent

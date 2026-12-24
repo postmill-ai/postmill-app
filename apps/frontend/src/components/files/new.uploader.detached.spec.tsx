@@ -63,7 +63,7 @@ vi.mock('@uppy/core', () => {
 vi.mock('@uppy/compressor', () => ({
   default: class Compressor {},
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: {}, options: {} }),
 }));
@@ -71,7 +71,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: '',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: [] as never[],
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -105,7 +105,7 @@ const Harness = ({
   onUploadSuccess,
 }: {
   onUploadSuccess: (result: any) => void;
-}) => {
+}): null => {
   useUppyUploader({
     onUploadSuccess,
     allowedFileTypes: 'image/*',
@@ -134,8 +134,8 @@ const completeResult = (id: string) => ({
       response: { body: { id: `media-${id}` } },
     },
   ],
-  failed: [],
-  transloadit: [],
+  failed: [] as never[],
+  transloadit: [] as never[],
 });
 
 describe('useUppyUploader teardown after the composer is left', () => {

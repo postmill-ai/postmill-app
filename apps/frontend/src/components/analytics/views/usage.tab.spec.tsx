@@ -96,7 +96,7 @@ const aiUsage = {
   budget: { monthlyCap: 20, dailyCap: 2, remainingMonthly: 15, remainingDaily: 1 },
 };
 
-const ok = (data: unknown) => ({ data, isLoading: false, error: undefined });
+const ok = (data: unknown) => ({ data, isLoading: false, error: undefined as undefined });
 
 beforeEach(() => {
   mockedUseUsage.mockReset();

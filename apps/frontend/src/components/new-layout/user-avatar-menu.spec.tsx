@@ -67,11 +67,11 @@ vi.mock('../layout/streak.component', () => ({
 }));
 
 vi.mock('../layout/organization.selector', () => ({
-  OrganizationSelector: () => null,
+  OrganizationSelector: (): null => null,
 }));
 
 vi.mock('../layout/chrome.extension.component', () => ({
-  ChromeExtensionComponent: () => null,
+  ChromeExtensionComponent: (): null => null,
 }));
 
 vi.mock('./sentry.feedback.component', () => ({

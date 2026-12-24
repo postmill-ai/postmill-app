@@ -49,6 +49,7 @@ const fields: StudioField[] = [
 describe('StudioForm conditional options', () => {
   it('uses the first matching rule and otherwise retains all options', () => {
     const resolution = fields[2];
+    if (resolution.type !== 'select') throw new Error('Expected a select field');
     expect(studioSelectOptions(resolution, { model: 'kling-2.6', audio: 'native' })).toEqual([
       { value: '1080p', label: '1080p (required for native audio)' },
     ]);

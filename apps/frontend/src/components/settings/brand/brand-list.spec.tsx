@@ -54,7 +54,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: typeof mediaPickerOptions) => {
     mediaPickerOptions = options;
-    return { open: mediaOpenMock, element: null };
+    return { open: mediaOpenMock, element: null as null };
   },
 }));
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -127,7 +127,7 @@ const renderDialog = (close = vi.fn(), onCreated = vi.fn().mockResolvedValue(und
   return { close, onCreated };
 };
 
-const createButton = () => screen.getByRole('button', { name: 'Create brand', exact: true });
+const createButton = () => screen.getByRole('button', { name: 'Create brand' });
 
 describe('BrandList', () => {
   beforeEach(() => {

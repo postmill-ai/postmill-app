@@ -36,6 +36,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
 const values = (delays: number[]) =>
   delays.map((delay, index) => ({
     id: `post-${index}`,
+    key: `post-${index}`,
     content: index === 0 ? 'Post' : `Comment ${index}`,
     delay,
     media: [],

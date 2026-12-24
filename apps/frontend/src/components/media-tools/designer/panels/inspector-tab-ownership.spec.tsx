@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,17 +23,17 @@ vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => 
   useMediaToolsStatus: () => ({ operationAvailable: () => true }),
 }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 vi.mock('../elements', () => ({
-  getImageNaturalSize: () => null,
-  useLoadedImage: () => null,
+  getImageNaturalSize: (): null => null,
+  useLoadedImage: (): null => null,
 }));
 vi.mock('../use-preset-preview', () => ({
   usePresetPreview: () => ({ preview: vi.fn(), cancel: vi.fn() }),
 }));
-vi.mock('./cutout-refine-controls', () => ({ CutoutRefineControls: () => null }));
+vi.mock('./cutout-refine-controls', () => ({ CutoutRefineControls: (): null => null }));
 
 const element = (input: Partial<DesignerElement> & Pick<DesignerElement, 'type'>): DesignerElement => ({
   id: input.id || 'element',
@@ -50,7 +51,7 @@ const element = (input: Partial<DesignerElement> & Pick<DesignerElement, 'type'>
 const storeWith = (el: DesignerElement) => {
   const store = createDesignerStore();
   store.getState().addElement(el);
-  return { store, selected: store.getState().doc.outputs[0].children![0] };
+  return { store, selected: (store.getState().doc.outputs[0] as DesignerOutput).children![0] };
 };
 
 const expectVisible = (el: HTMLElement) => expect(el.closest('[hidden]')).toBeNull();
@@ -64,14 +65,14 @@ describe('Inspector tab control ownership', () => {
     );
 
     for (const name of ['Fit to frame', 'Fit to canvas', 'Center']) {
-      for (const control of screen.getAllByRole('button', { name, exact: true })) expectVisible(control);
+      for (const control of screen.getAllByRole('button', { name })) expectVisible(control);
     }
-    expectHidden(screen.getByRole('button', { name: 'Remove Background', exact: true, hidden: true }));
+    expectHidden(screen.getByRole('button', { name: 'Remove Background', hidden: true }));
 
     rerender(<ImageInspector element={selected} ids={[selected.id]} store={store} tab="ai" />);
-    expectVisible(screen.getByRole('button', { name: 'Remove Background', exact: true }));
+    expectVisible(screen.getByRole('button', { name: 'Remove Background' }));
     for (const name of ['Fit to frame', 'Fit to canvas', 'Center']) {
-      for (const control of screen.getAllByRole('button', { name, exact: true, hidden: true })) expectHidden(control);
+      for (const control of screen.getAllByRole('button', { name, hidden: true })) expectHidden(control);
     }
   });
 

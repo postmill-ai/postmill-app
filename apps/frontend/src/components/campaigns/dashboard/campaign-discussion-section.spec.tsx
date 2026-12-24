@@ -18,15 +18,15 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
   useCampaignNotes: () => ({
-    data: [],
+    data: [] as never[],
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     mutate: mockMutate,
   }),
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/note-card', () => ({
-  NoteCard: () => null,
+  NoteCard: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor', () => ({
   DiscussionEditor: (props: any) => {

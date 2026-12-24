@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDesignerStore, type VideoOutput } from './designer.store';
+import { createDesignerStore, type DesignerOutput, type VideoOutput } from './designer.store';
 import { usePaintTools } from './use-paint-tools';
 
 /**
@@ -49,7 +49,7 @@ const hookFor = (store: ReturnType<typeof createDesignerStore>) =>
     usePaintTools({
       store,
       stageRef: { current: null },
-      output: store.getState().doc.outputs[0],
+      output: store.getState().doc.outputs[0] as DesignerOutput,
       fetchFn: vi.fn(),
     })
   );

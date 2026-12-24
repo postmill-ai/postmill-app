@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
@@ -164,7 +165,7 @@ describe('useDesignerMediaInsertion', () => {
     await result.current('icon', item({ url: 'https://api.iconify.design/mdi/home.svg' }), { x: 150, y: 100 });
 
     const output = store.getState().doc.outputs[0];
-    expect(output.children[0]).toMatchObject({
+    expect((output as DesignerOutput).children[0]).toMatchObject({
       type: 'icon', src: '<svg />', viewBox: '0 0 24 24',
       x: 120, y: 70, width: 60, height: 60,
     });
@@ -210,7 +211,7 @@ describe('useDesignerMediaInsertion', () => {
 
     expect(store.getState().doc).toBe(before);
     expect(store.getState().doc.mode).toBe('image');
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ id: 'existing-text', text: 'Keep me' });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ id: 'existing-text', text: 'Keep me' });
     expect(mocks.addMedia).not.toHaveBeenCalled();
     expect(mocks.addImage).not.toHaveBeenCalled();
     expect(mocks.show).toHaveBeenCalledWith(
@@ -230,7 +231,7 @@ describe('useDesignerMediaInsertion', () => {
     }), at);
 
     expect(store.getState().doc.mode).toBe('image');
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ id: 'existing-text', text: 'Keep me' });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ id: 'existing-text', text: 'Keep me' });
     expect(mocks.addMedia).not.toHaveBeenCalled();
     expect(mocks.addImage).toHaveBeenCalledWith(store, expect.objectContaining({
       url: '/sticker.png', width: undefined, height: undefined, at,

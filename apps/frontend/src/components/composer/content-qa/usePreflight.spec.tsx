@@ -12,7 +12,7 @@ import { usePreflight } from './usePreflight';
 
 const params = {
   type: 'schedule',
-  posts: [{ integration: { id: 'int-1' }, value: [] }],
+  posts: [{ integration: { id: 'int-1' }, value: [] as never[] }],
 };
 
 const response = (result: any, ok = true) => ({
@@ -29,12 +29,12 @@ const preflight = (platform: string) => ({
       name: 'Account',
       platform,
       valid: true,
-      warnings: [],
-      blocks: [],
-      findings: [],
+      warnings: [] as never[],
+      blocks: [] as never[],
+      findings: [] as never[],
     },
   ],
-  blocking: [],
+  blocking: [] as never[],
 });
 
 describe('usePreflight', () => {

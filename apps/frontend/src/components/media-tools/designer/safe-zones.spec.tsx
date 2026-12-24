@@ -46,7 +46,7 @@ const renderOverlay = async (
       </Stage>
     );
   });
-  const stage = Konva.stages[Konva.stages.length - 1];
+  const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
   return stage.getLayers()[0];
 };
 
@@ -54,8 +54,8 @@ describe('SafeZoneOverlay', () => {
   it('shades scaled obstructions and keeps labels readable at the current zoom', async () => {
     const layer = await renderOverlay('ig-story');
     const zones = layer.find('.safe-zone-obstruction');
-    const top = zones.find((zone) => zone.y() === 0)!;
-    const bottom = zones.find((zone) => zone.y() > 0)!;
+    const top = zones.find((zone) => zone.y() === 0) as Konva.Rect;
+    const bottom = zones.find((zone) => zone.y() > 0) as Konva.Rect;
 
     expect(top.width()).toBe(1080);
     expect(top.height()).toBe(80);
@@ -67,7 +67,7 @@ describe('SafeZoneOverlay', () => {
 
     const labels = layer.find('.safe-zone-label');
     expect(labels.length).toBeGreaterThan(0);
-    const text = labels[0].findOne('Text') as Konva.Text;
+    const text = (labels[0] as Konva.Group).findOne('Text') as Konva.Text;
     expect(text.fontSize()).toBe(24);
     expect(text.padding()).toBe(8);
     expect(text.width()).toBe(320);

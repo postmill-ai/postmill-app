@@ -20,8 +20,8 @@ const role = {
 };
 
 vi.mock('./hooks/use-roles', () => ({
-  useRoles: () => ({ data: [role], isLoading: false, error: undefined, mutate: mutateRolesMock }),
-  usePermissionsCatalog: () => ({ data: [] }),
+  useRoles: () => ({ data: [role], isLoading: false, error: undefined as undefined, mutate: mutateRolesMock }),
+  usePermissionsCatalog: () => ({ data: [] as never[] }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/roles/role-editor', () => ({

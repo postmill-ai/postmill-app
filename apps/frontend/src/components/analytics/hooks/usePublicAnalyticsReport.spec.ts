@@ -27,7 +27,7 @@ describe('usePublicAnalyticsReport', () => {
     renderHook(() => usePublicAnalyticsReport('tok123'));
     expect(mockUseSWR.mock.calls[0][0]).toBe('public-analytics-report-tok123');
     const load = mockUseSWR.mock.calls[0][1] as () => Promise<any>;
-    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ kpis: [] }) });
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ kpis: [] as never[] }) });
     await load();
     expect(mockFetchFn.mock.calls[0][0]).toBe('/public/analytics-report/tok123');
   });

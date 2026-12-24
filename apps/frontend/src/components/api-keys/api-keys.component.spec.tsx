@@ -47,9 +47,9 @@ const expiringKey = {
   id: 'key-1',
   name: 'CI key',
   prefix: 'pm_live_abcd',
-  lastUsedAt: null,
+  lastUsedAt: null as null,
   expiresAt: '2030-01-01T00:00:00.000Z',
-  revokedAt: null,
+  revokedAt: null as null,
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
@@ -57,7 +57,7 @@ const permanentKey = {
   ...expiringKey,
   id: 'key-2',
   name: 'Permanent key',
-  expiresAt: null,
+  expiresAt: null as null,
 };
 
 const expiredKey = {
@@ -171,9 +171,7 @@ describe('ApiKeysSection rotation', () => {
       within(modal.container).getByDisplayValue('Permanent key')
     ).toBeTruthy();
     expect(
-      within(modal.container).getByDisplayValue('', {
-        selector: 'input[type="datetime-local"]',
-      })
+      modal.container.querySelector('input[type="datetime-local"]')
     ).toBeTruthy();
     expect(
       within(modal.container).getByText('The replacement key will not expire.')
@@ -216,9 +214,7 @@ describe('ApiKeysSection rotation', () => {
     const { modal, close } = await renderRotationModal(expiredKey);
 
     expect(
-      within(modal.container).getByDisplayValue('', {
-        selector: 'input[type="datetime-local"]',
-      })
+      modal.container.querySelector('input[type="datetime-local"]')
     ).toBeTruthy();
     expect(
       within(modal.container).getByText(

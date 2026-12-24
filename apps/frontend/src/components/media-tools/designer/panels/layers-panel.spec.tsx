@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -20,7 +21,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     });
   },
 }));
-vi.mock('./layer-thumbnail', () => ({ layerThumbnail: () => null }));
+vi.mock('./layer-thumbnail', () => ({ layerThumbnail: (): null => null }));
 
 const element = (id: string, patch: Partial<DesignerElement> = {}): DesignerElement => ({
   id,
@@ -53,7 +54,7 @@ describe('LayersPanel', () => {
     expect(screen.getByText('2 items')).toBeTruthy();
     expect(document.querySelector('img[src="/uploads/background.jpg"]')).toBeTruthy();
     expect(screen.getByText('Background photo').getAttribute('data-tooltip-content')).toBe('Background photo');
-    const group = store.getState().doc.outputs[0].children.find((child) => child.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'group')!;
     expect(group.name).toBe('Group 1');
     expect(row(group.id).className).toContain('border-dashed');
   });
@@ -104,7 +105,7 @@ describe('LayersPanel', () => {
     fireEvent.doubleClick(row('child'));
     expect(row('child').querySelector('input')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Delete Child' }));
-    expect(store.getState().doc.outputs[0].children.some((child) => child.id === 'child')).toBe(true);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.some((child) => child.id === 'child')).toBe(true);
   });
 
   it('keeps visibility available on a locked layer but not a frozen output', () => {
@@ -112,13 +113,13 @@ describe('LayersPanel', () => {
     store.getState().addElement(element('locked', { locked: true, name: 'Locked layer' }));
     render(<LayersPanel store={store} />);
     fireEvent.click(screen.getByRole('button', { name: 'Hide layer' }));
-    expect(store.getState().doc.outputs[0].children[0].hidden).toBe(true);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].hidden).toBe(true);
 
     act(() => store.getState().setOutputFrozen(0, true));
     const hide = screen.getByRole('button', { name: 'Show layer' });
     expect(hide.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(hide);
-    expect(store.getState().doc.outputs[0].children[0].hidden).toBe(true);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].hidden).toBe(true);
   });
 
   it('deletes a complete eligible group from its row with one history entry', () => {
@@ -126,13 +127,13 @@ describe('LayersPanel', () => {
     store.getState().addElement(element('one'));
     store.getState().addElement(element('two'));
     store.getState().groupSelection(['one', 'two']);
-    const group = store.getState().doc.outputs[0].children.find((child) => child.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'group')!;
     const historyLength = store.getState().history.length;
     render(<LayersPanel store={store} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete Group 1' }));
 
-    expect(store.getState().doc.outputs[0].children).toEqual([]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual([]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(screen.getByText('No layers on this output')).toBeTruthy();
   });
@@ -154,7 +155,7 @@ describe('LayersPanel', () => {
     const rename = row('one').querySelector('input')!;
     fireEvent.change(rename, { target: { value: 'Renamed one' } });
     fireEvent.keyDown(rename, { key: 'Enter' });
-    expect(store.getState().doc.outputs[0].children.find((child) => child.id === 'one')?.name).toBe('Renamed one');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.id === 'one')?.name).toBe('Renamed one');
 
     const mask = screen.getByRole('button', { name: 'Two mask' });
     expect(mask.getAttribute('aria-pressed')).toBe('false');
@@ -193,7 +194,7 @@ describe('LayersPanel', () => {
     fireEvent.dragOver(row('three'));
     fireEvent.drop(row('three'));
 
-    expect(store.getState().doc.outputs[0].children.map((child) => child.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.id))
       .toEqual(['two', 'three', 'one']);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });

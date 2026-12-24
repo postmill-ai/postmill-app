@@ -61,7 +61,7 @@ describe('useBestTime', () => {
     renderHook(() => useBestTime());
     const load = mockUseSWR.mock.calls[0][1] as () => Promise<any>;
 
-    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ heatmap: [] }) });
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ heatmap: [] as never[] }) });
     expect(await load()).toEqual({ heatmap: [] });
     expect(mockFetchFn.mock.calls[0][0]).toContain('/public/v1/analytics/best-time');
 

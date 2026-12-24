@@ -54,12 +54,12 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], currentUploads: {} };
+      return { files: this.files, info: [] as never[], currentUploads: {} };
     }
 
     setState() {}
 
-    getPlugin() {
+    getPlugin(): undefined {
       return undefined;
     }
   }
@@ -72,7 +72,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -147,9 +147,9 @@ const savedMedia = (name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
-  folderId: null,
+  folderId: null as null,
 });
 
 const transloaditComplete = (
@@ -160,7 +160,7 @@ const transloaditComplete = (
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {

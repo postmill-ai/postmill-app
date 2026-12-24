@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerOutput, type DesignerStore } from './designer.store';
+import { createDesignerStore, migrateDoc, MAX_TRACKS, type DesignerDoc, type DesignerElement, type DesignerOutput, type DesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import { resolveToolShortcut, railMemoryKey } from './tools';
 import { defaultDesignName } from './design-name';
@@ -176,9 +176,9 @@ describe('createDesignerStore', () => {
       });
     });
 
-    const addedId = result.current.doc.outputs[0].children[0].id;
+    const addedId = (result.current.doc.outputs[0] as DesignerOutput).children[0].id;
     expect(addedId).toBeTruthy();
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
     expect(result.current.historyIndex).toBe(1);
     expect(result.current.isDirty).toBe(true);
     expect(result.current.selectedIds).toEqual([addedId]);
@@ -187,7 +187,7 @@ describe('createDesignerStore', () => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(0);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(result.current.historyIndex).toBe(0);
     expect(result.current.selectedIds).toEqual([]);
 
@@ -195,8 +195,8 @@ describe('createDesignerStore', () => {
       result.current.redo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
-    expect(result.current.doc.outputs[0].children[0].text).toBe('Hello');
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children[0].text).toBe('Hello');
     expect(result.current.historyIndex).toBe(1);
   });
 
@@ -220,20 +220,20 @@ describe('createDesignerStore', () => {
       });
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
 
     act(() => {
       result.current.removeElement('el-1');
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(0);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
 
     act(() => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
-    expect(result.current.doc.outputs[0].children[0].text).toBe('Before');
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children[0].text).toBe('Before');
   });
 
   it('replaceElements swaps a target for replacements in one history entry', () => {
@@ -253,11 +253,11 @@ describe('createDesignerStore', () => {
       'Convert to outlines'
     );
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['outline-1', 'outline-2']);
     expect(store.getState().history).toHaveLength(baseHistory + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['text']);
   });
 
@@ -278,11 +278,11 @@ describe('createDesignerStore', () => {
       'Edit symbol definition'
     );
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['inst', 'child-1', 'child-2']);
     expect(store.getState().history).toHaveLength(baseHistory + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['inst']);
   });
 
@@ -295,7 +295,7 @@ describe('createDesignerStore', () => {
     store.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
     store.getState().setCurrentOutput(0);
     const linkedBefore = store.getState().doc.outputs[1];
-    const linkedIds = linkedBefore.children.map((el) => el.id);
+    const linkedIds = (linkedBefore as DesignerOutput).children.map((el) => el.id);
     const baseHistory = store.getState().history.length;
 
     // Convert to outlines / detach from symbol: local to the edited format.
@@ -309,15 +309,15 @@ describe('createDesignerStore', () => {
       { scope: 'current' }
     );
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['outline-1', 'outline-2']);
     expect(store.getState().doc.outputs[1]).toBe(linkedBefore);
-    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children.map((el) => el.id)).toEqual(linkedIds);
     expect(store.getState().history).toHaveLength(baseHistory + 1);
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id)).toEqual(['text']);
-    expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id)).toEqual(['text']);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children.map((el) => el.id)).toEqual(linkedIds);
   });
 
   it('replaceElements keeps the target position in the layer stack', () => {
@@ -338,11 +338,11 @@ describe('createDesignerStore', () => {
       { scope: 'current' }
     );
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['below', 'outline', 'above']);
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['below', 'target', 'above']);
   });
 
@@ -365,10 +365,10 @@ describe('createDesignerStore', () => {
       'Edit symbol definition'
     );
 
-    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id))
       .toEqual(['inst', 'child-1', 'child-2']);
-    expect(store.getState().doc.outputs[1].children).toHaveLength(3);
-    expect(store.getState().doc.outputs[1].children.slice(1).map((el) => el.type))
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(3);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children.slice(1).map((el) => el.type))
       .toEqual(['shape', 'shape']);
   });
 
@@ -392,10 +392,10 @@ describe('createDesignerStore', () => {
 
     store.getState().removeElement('group');
 
-    expect(store.getState().doc.outputs[0].children).toEqual([]);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual([]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['group', 'child', 'nested', 'nested-child']);
   });
 
@@ -419,7 +419,7 @@ describe('createDesignerStore', () => {
 
     store.getState().removeElements(['locked', 'locked-group', 'inherited', 'free']);
 
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['locked', 'locked-group', 'inherited']);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
@@ -439,7 +439,7 @@ describe('createDesignerStore', () => {
 
     store.getState().removeElement('group');
 
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['group', 'locked-child']);
     expect(store.getState().history).toHaveLength(historyLength);
   });
@@ -515,7 +515,7 @@ describe('createDesignerStore', () => {
     expect(store.getState().isDirty).toBe(false);
 
     expect(store.getState().updateElementsSilent(['locked', 'open'], { width: 100 }, scope)).toBe(true);
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children.find((element) => element.id === 'locked')).toMatchObject({ width: 40 });
     expect(children.find((element) => element.id === 'open')).toMatchObject({ width: 100 });
   });
@@ -551,12 +551,12 @@ describe('createDesignerStore', () => {
 
     // User deletes still respect the lock.
     store.getState().removeElements(['text']);
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['text', 'outline']);
 
     // Convert Text to Outlines replaces a locked original in place.
     store.getState().removeElements(['text'], { includeLocked: true });
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['outline']);
 
     // Detach from Symbol routes through removeElement with the same bypass.
@@ -565,7 +565,7 @@ describe('createDesignerStore', () => {
       rotation: 0, opacity: 1, locked: true, hidden: false,
     } as never);
     store.getState().removeElement('locked-again', { includeLocked: true });
-    expect(store.getState().doc.outputs[0].children.map((element) => element.id))
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id))
       .toEqual(['outline']);
   });
 
@@ -601,7 +601,7 @@ describe('createDesignerStore', () => {
       }
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(6);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(6);
 
     // Further undos are no-ops because we are at the oldest retained snapshot.
     act(() => {
@@ -609,7 +609,7 @@ describe('createDesignerStore', () => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(6);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(6);
   });
 
   it('produces the {id,path} export contract after uploading the canvas blob', async () => {
@@ -682,14 +682,14 @@ describe('grouping a single layer', () => {
         rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Solo',
       });
     });
-    const soloId = result.current.doc.outputs[0].children[0].id;
+    const soloId = (result.current.doc.outputs[0] as DesignerOutput).children[0].id;
 
     act(() => {
       result.current.setSelectedIds([soloId]);
       result.current.groupSelection();
     });
 
-    const children = result.current.doc.outputs[0].children;
+    const children = (result.current.doc.outputs[0] as DesignerOutput).children;
     const group = children.find((el) => el.type === 'group');
     expect(group).toBeTruthy();
     expect(children.find((el) => el.id === soloId)?.parentId).toBe(group?.id);
@@ -705,7 +705,7 @@ describe('grouping a single layer', () => {
       result.current.groupSelection();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(0);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
   });
 });
 
@@ -793,7 +793,7 @@ describe('migrateDoc', () => {
     const newDoc = {
       version: DESIGNER_DOC_VERSION,
       mode: 'image',
-      outputs: [{ id: 'out-1', formatId: 'x-post', name: 'X Post', width: 1600, height: 900, background: '#ffffff', children: [] }],
+      outputs: [{ id: 'out-1', formatId: 'x-post', name: 'X Post', width: 1600, height: 900, background: '#ffffff', children: [] as never[] }],
     };
 
     const doc = migrateDoc(newDoc);
@@ -852,7 +852,7 @@ describe('Designer smoke: multi-format linked editing', () => {
       return store;
     };
     const geometry = (store: ReturnType<typeof makeStore>, index: number) =>
-      store.getState().doc.outputs[index].children.map((el) => ({
+      (store.getState().doc.outputs[index] as DesignerOutput).children.map((el) => ({
         originId: el.originId, x: el.x, y: el.y, width: el.width, height: el.height,
         fontSize: el.fontSize, anchor: el.anchor,
       }));
@@ -880,9 +880,9 @@ describe('Designer smoke: multi-format linked editing', () => {
     });
 
     // The same-origin text element should exist in both outputs.
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
-    expect(result.current.doc.outputs[1].children).toHaveLength(1);
-    expect(result.current.doc.outputs[1].children[0].text).toBe('Headline');
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((result.current.doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
+    expect((result.current.doc.outputs[1] as DesignerOutput).children[0].text).toBe('Headline');
 
     act(() => {
       result.current.addElement({
@@ -891,15 +891,15 @@ describe('Designer smoke: multi-format linked editing', () => {
       });
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(2);
-    expect(result.current.doc.outputs[1].children).toHaveLength(2);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(2);
+    expect((result.current.doc.outputs[1] as DesignerOutput).children).toHaveLength(2);
 
     act(() => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
-    expect(result.current.doc.outputs[1].children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((result.current.doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
   });
 });
 
@@ -1004,24 +1004,24 @@ describe('format-local element insertion', () => {
     (type) => {
       const store = storeWithLinkedAndIndependentOutputs();
       const origins = store.getState().doc.outputs.map((out) =>
-        out.children.map((el) => el.originId)
+        (out as DesignerOutput).children.map((el) => el.originId)
       );
       const historyLength = store.getState().history.length;
       store.getState().setEditFormatOnly(true);
 
       store.getState().addElement(makeElement(type, `local-${type}`));
 
-      expect(store.getState().doc.outputs.map((out) => out.children)).toHaveLength(3);
-      expect(store.getState().doc.outputs[0].children).toHaveLength(2);
-      expect(store.getState().doc.outputs[1].children).toHaveLength(1);
-      expect(store.getState().doc.outputs[2].children).toHaveLength(1);
+      expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children)).toHaveLength(3);
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(2);
+      expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
+      expect((store.getState().doc.outputs[2] as DesignerOutput).children).toHaveLength(1);
       expect(store.getState().doc.outputs.map((out) =>
-        out.children.slice(0, 1).map((el) => el.originId)
+        (out as DesignerOutput).children.slice(0, 1).map((el) => el.originId)
       )).toEqual(origins);
       expect(store.getState().history).toHaveLength(historyLength + 1);
 
       store.getState().undo();
-      expect(store.getState().doc.outputs.every((out) => out.children.length === 1)).toBe(true);
+      expect(store.getState().doc.outputs.every((out) => (out as DesignerOutput).children.length === 1)).toBe(true);
     }
   );
 
@@ -1029,35 +1029,35 @@ describe('format-local element insertion', () => {
     '%s insertion respects independent outputs in both directions',
     (type) => {
       const store = storeWithLinkedAndIndependentOutputs();
-      const sourceOrigins = store.getState().doc.outputs.map((out) => out.children[0].originId);
+      const sourceOrigins = store.getState().doc.outputs.map((out) => (out as DesignerOutput).children[0].originId);
       store.getState().setCurrentOutput(2);
 
       store.getState().addElement(makeElement(type, `independent-${type}`));
 
-      expect(store.getState().doc.outputs[0].children).toHaveLength(1);
-      expect(store.getState().doc.outputs[1].children).toHaveLength(1);
-      expect(store.getState().doc.outputs[2].children).toHaveLength(2);
-      expect(store.getState().doc.outputs.map((out) => out.children[0].originId)).toEqual(sourceOrigins);
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+      expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(1);
+      expect((store.getState().doc.outputs[2] as DesignerOutput).children).toHaveLength(2);
+      expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children[0].originId)).toEqual(sourceOrigins);
 
-      const independentId = store.getState().doc.outputs[2].children[0].id;
+      const independentId = (store.getState().doc.outputs[2] as DesignerOutput).children[0].id;
       store.getState().updateElement(independentId, { text: 'Independent edit' });
-      expect(store.getState().doc.outputs[0].children[0].text).toBe('Original');
-      expect(store.getState().doc.outputs[1].children[0].text).toBe('Original');
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('Original');
+      expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].text).toBe('Original');
 
       store.getState().undo();
       store.getState().setCurrentOutput(0);
       store.getState().addElement(makeElement(type, `linked-${type}`));
 
       const outputs = store.getState().doc.outputs;
-      expect(outputs[0].children).toHaveLength(2);
-      expect(outputs[1].children).toHaveLength(2);
-      expect(outputs[2].children).toHaveLength(1);
-      expect(outputs[1].children[1].id).not.toBe(outputs[0].children[1].id);
-      expect(outputs[1].children[1].originId).toBe(outputs[0].children[1].originId);
-      expect(outputs[2].children[0].originId).toBeUndefined();
+      expect((outputs[0] as DesignerOutput).children).toHaveLength(2);
+      expect((outputs[1] as DesignerOutput).children).toHaveLength(2);
+      expect((outputs[2] as DesignerOutput).children).toHaveLength(1);
+      expect((outputs[1] as DesignerOutput).children[1].id).not.toBe((outputs[0] as DesignerOutput).children[1].id);
+      expect((outputs[1] as DesignerOutput).children[1].originId).toBe((outputs[0] as DesignerOutput).children[1].originId);
+      expect((outputs[2] as DesignerOutput).children[0].originId).toBeUndefined();
 
       store.getState().undo();
-      expect(store.getState().doc.outputs.every((out) => out.children.length === 1)).toBe(true);
+      expect(store.getState().doc.outputs.every((out) => (out as DesignerOutput).children.length === 1)).toBe(true);
     }
   );
 
@@ -1088,8 +1088,8 @@ describe('format-local element insertion', () => {
 
     independentStore.getState().addElement(makeElement('shape', 'empty-independent-shape'));
 
-    expect(independentStore.getState().doc.outputs.map((out) => out.children.length)).toEqual([0, 1]);
-    const groups = independentStore.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    expect(independentStore.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([0, 1]);
+    const groups = independentStore.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(groups[0]).toBeDefined();
     expect(groups[1]).toBeDefined();
     expect(groups[1]).not.toBe(groups[0]);
@@ -1098,7 +1098,7 @@ describe('format-local element insertion', () => {
     linkedStore.getState().addOutput({ formatId: 'x-post', name: 'Linked', width: 1200, height: 675 });
     linkedStore.getState().setCurrentOutput(0);
     linkedStore.getState().addElement(makeElement('shape', 'empty-linked-shape'));
-    expect(linkedStore.getState().doc.outputs.map((out) => out.children.length)).toEqual([1, 1]);
+    expect(linkedStore.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([1, 1]);
   });
 
   it('detects legacy independent copies by their lack of shared origins', () => {
@@ -1106,7 +1106,7 @@ describe('format-local element insertion', () => {
     const legacyDoc = {
       ...store.getState().doc,
       outputs: store.getState().doc.outputs.map((out) => {
-        const { contentLinkGroup, ...legacyOut } = out;
+        const { contentLinkGroup, ...legacyOut } = out as DesignerOutput;
         void contentLinkGroup;
         return legacyOut;
       }),
@@ -1116,10 +1116,10 @@ describe('format-local element insertion', () => {
 
     store.getState().addElement(makeElement('shape', 'legacy-independent-shape'));
 
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([1, 1, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([1, 1, 2]);
     store.getState().setCurrentOutput(0);
     store.getState().addElement(makeElement('shape', 'legacy-linked-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2, 2]);
   });
 
   it('keeps every legacy linked format together across adds from different tabs', () => {
@@ -1143,14 +1143,14 @@ describe('format-local element insertion', () => {
     store.getState().setCurrentOutput(0);
     store.getState().addOutput({ formatId: 'ig-story', name: 'Linked F', width: 1080, height: 1920 });
 
-    const groups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    const groups = store.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(groups[0]).toBeDefined();
     expect(new Set(groups).size).toBe(1);
     store.getState().addElement(makeElement('shape', 'legacy-a-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2, 2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2, 2, 2]);
     store.getState().setCurrentOutput(1);
     store.getState().addElement(makeElement('shape', 'legacy-b-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([3, 3, 3, 3]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([3, 3, 3, 3]);
   });
 
   it('backfills a legacy empty format when a linked format is added', () => {
@@ -1162,18 +1162,18 @@ describe('format-local element insertion', () => {
       outputs: store.getState().doc.outputs.map((out, index) => ({
         ...out,
         contentLinkGroup: undefined,
-        children: index === 1 ? [] : out.children,
+        children: index === 1 ? [] : (out as DesignerOutput).children,
       })),
     } as DesignerDoc;
     store.getState().replaceDocTrusted(legacyDoc);
     store.getState().setCurrentOutput(0);
 
     store.getState().addOutput({ formatId: 'linkedin-post', name: 'Linked new', width: 1200, height: 627 });
-    const groups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    const groups = store.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(groups[0]).toBeDefined();
     expect(groups).toEqual([groups[0], groups[0], groups[0]]);
     store.getState().addElement(makeElement('shape', 'legacy-empty-after-add'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1, 2]);
   });
 
   it('seeds a legacy empty format without explicit groups', () => {
@@ -1185,7 +1185,7 @@ describe('format-local element insertion', () => {
       outputs: store.getState().doc.outputs.map((out, index) => ({
         ...out,
         contentLinkGroup: undefined,
-        children: index === 1 ? [] : out.children,
+        children: index === 1 ? [] : (out as DesignerOutput).children,
       })),
     } as DesignerDoc;
     store.getState().replaceDocTrusted(legacyDoc);
@@ -1193,7 +1193,7 @@ describe('format-local element insertion', () => {
 
     store.getState().addElement(makeElement('shape', 'legacy-empty-shape'));
 
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1]);
   });
 
   it('allows linked Add Format with a frozen legacy sibling without changing it', () => {
@@ -1208,8 +1208,8 @@ describe('format-local element insertion', () => {
     const outputs = store.getState().doc.outputs;
     expect(outputs).toHaveLength(3);
     expect(outputs[1]).toEqual(frozenBefore);
-    expect(outputs[0].contentLinkGroup).toBeDefined();
-    expect(outputs[2].contentLinkGroup).toBe(outputs[0].contentLinkGroup);
+    expect((outputs[0] as DesignerOutput).contentLinkGroup).toBeDefined();
+    expect((outputs[2] as DesignerOutput).contentLinkGroup).toBe((outputs[0] as DesignerOutput).contentLinkGroup);
   });
 
   it('allows linked Add Format with a frozen legacy source without changing it', () => {
@@ -1224,8 +1224,8 @@ describe('format-local element insertion', () => {
     const outputs = store.getState().doc.outputs;
     expect(outputs).toHaveLength(3);
     expect(outputs[0]).toEqual(frozenBefore);
-    expect(outputs[2].contentLinkGroup).toBeDefined();
-    expect(outputs[2].contentLinkGroup).toBe(outputs[1].contentLinkGroup);
+    expect((outputs[2] as DesignerOutput).contentLinkGroup).toBeDefined();
+    expect((outputs[2] as DesignerOutput).contentLinkGroup).toBe((outputs[1] as DesignerOutput).contentLinkGroup);
   });
 
   it('adopts the existing group when adding from a previously frozen legacy sibling', () => {
@@ -1241,7 +1241,7 @@ describe('format-local element insertion', () => {
       { formatId: 'ig-story', name: 'Second new linked', width: 1080, height: 1920 }
     )).toBe(true);
 
-    const groups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    const groups = store.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(groups[0]).toBeDefined();
     expect(groups).toEqual([groups[0], groups[0], groups[0], groups[0]]);
   });
@@ -1261,7 +1261,7 @@ describe('format-local element insertion', () => {
 
     store.getState().addElement(makeElement('shape', 'legacy-only-shape'));
 
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([1, 0]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([1, 0]);
   });
 
   it('keeps a linked copy made from an independent copy in that independent link group', () => {
@@ -1276,14 +1276,14 @@ describe('format-local element insertion', () => {
     );
     store.getState().addOutput({ formatId: 'linkedin-post', name: 'Linked D', width: 1200, height: 627 });
 
-    const initialGroups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    const initialGroups = store.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(initialGroups[1]).toBe(initialGroups[2]);
     expect(initialGroups[0]).not.toBe(initialGroups[1]);
     store.getState().setCurrentOutput(0);
     const independentBefore = store.getState().doc.outputs[1];
     const linkedBefore = store.getState().doc.outputs[2];
     store.getState().addElement(makeElement('shape', 'first-format-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1, 1]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1, 1]);
     expect(store.getState().doc.outputs[1]).toBe(independentBefore);
     expect(store.getState().doc.outputs[2]).toBe(linkedBefore);
 
@@ -1291,9 +1291,9 @@ describe('format-local element insertion', () => {
     const firstBefore = store.getState().doc.outputs[0];
     store.getState().addElement(makeElement('shape', 'independent-group-shape'));
     const outputs = store.getState().doc.outputs;
-    expect(outputs.map((out) => out.children.length)).toEqual([2, 2, 2]);
+    expect(outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2, 2]);
     expect(outputs[0]).toBe(firstBefore);
-    expect(outputs[2].children[1].originId).toBe(outputs[1].children[1].originId);
+    expect((outputs[2] as DesignerOutput).children[1].originId).toBe((outputs[1] as DesignerOutput).children[1].originId);
   });
 
   it('does not mix a legacy independent copy with a new linked group', () => {
@@ -1309,7 +1309,7 @@ describe('format-local element insertion', () => {
     const legacyDoc = {
       ...store.getState().doc,
       outputs: store.getState().doc.outputs.map((out) => {
-        const { contentLinkGroup, ...legacyOut } = out;
+        const { contentLinkGroup, ...legacyOut } = out as DesignerOutput;
         void contentLinkGroup;
         return legacyOut;
       }),
@@ -1318,18 +1318,18 @@ describe('format-local element insertion', () => {
     store.getState().setCurrentOutput(0);
     store.getState().addOutput({ formatId: 'linkedin-post', name: 'Linked D', width: 1200, height: 627 });
 
-    const groups = store.getState().doc.outputs.map((out) => out.contentLinkGroup);
+    const groups = store.getState().doc.outputs.map((out) => (out as DesignerOutput).contentLinkGroup);
     expect(groups[0]).toBeDefined();
     expect(groups[0]).toBe(groups[2]);
     expect(groups[1]).toBeUndefined();
     store.getState().setCurrentOutput(1);
     store.getState().addElement(makeElement('shape', 'legacy-independent-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([1, 2, 1]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([1, 2, 1]);
 
     store.getState().setCurrentOutput(0);
     const independentAfterLocal = store.getState().doc.outputs[1];
     store.getState().addElement(makeElement('shape', 'legacy-linked-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2, 2]);
     expect(store.getState().doc.outputs[1]).toBe(independentAfterLocal);
   });
 
@@ -1344,8 +1344,8 @@ describe('format-local element insertion', () => {
       ...store.getState().doc,
       outputs: store.getState().doc.outputs.map((out, index) => ({
         ...out,
-        contentLinkGroup: index === 0 ? undefined : out.contentLinkGroup,
-        children: out.children.map((child) => ({ ...child, originId: child.id })),
+        contentLinkGroup: index === 0 ? undefined : (out as DesignerOutput).contentLinkGroup,
+        children: (out as DesignerOutput).children.map((child) => ({ ...child, originId: child.id })),
       })),
     } as DesignerDoc;
     store.getState().replaceDocTrusted(mixedDoc);
@@ -1353,13 +1353,13 @@ describe('format-local element insertion', () => {
     store.getState().setCurrentOutput(0);
     const groupedBefore = store.getState().doc.outputs[1];
     store.getState().addElement(makeElement('shape', 'legacy-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1]);
     expect(store.getState().doc.outputs[1]).toBe(groupedBefore);
 
     store.getState().setCurrentOutput(1);
     const legacyBefore = store.getState().doc.outputs[0];
     store.getState().addElement(makeElement('shape', 'grouped-shape'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2]);
     expect(store.getState().doc.outputs[0]).toBe(legacyBefore);
   });
 
@@ -1370,23 +1370,23 @@ describe('format-local element insertion', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Original',
     });
     store.getState().addOutput({ formatId: 'x-post', name: 'Grouped', width: 1200, height: 675 });
-    const group = store.getState().doc.outputs[0].contentLinkGroup;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).contentLinkGroup;
     const remintedDoc = {
       ...store.getState().doc,
       outputs: store.getState().doc.outputs.map((out) => ({
         ...out,
         contentLinkGroup: group,
-        children: out.children.map((child) => ({ ...child, originId: child.id })),
+        children: (out as DesignerOutput).children.map((child) => ({ ...child, originId: child.id })),
       })),
     } as DesignerDoc;
     store.getState().replaceDocTrusted(remintedDoc);
 
     store.getState().setCurrentOutput(0);
     store.getState().addElement(makeElement('shape', 'reminted-linked-first'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2]);
     store.getState().setCurrentOutput(1);
     store.getState().addElement(makeElement('shape', 'reminted-linked-second'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([3, 3]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([3, 3]);
   });
 
   it('keeps already-reminted legacy formats with unshared origins local', () => {
@@ -1401,17 +1401,17 @@ describe('format-local element insertion', () => {
       outputs: store.getState().doc.outputs.map((out) => ({
         ...out,
         contentLinkGroup: undefined,
-        children: out.children.map((child) => ({ ...child, originId: child.id })),
+        children: (out as DesignerOutput).children.map((child) => ({ ...child, originId: child.id })),
       })),
     } as DesignerDoc;
     store.getState().replaceDocTrusted(remintedDoc);
 
     store.getState().setCurrentOutput(0);
     store.getState().addElement(makeElement('shape', 'reminted-first'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1]);
     store.getState().setCurrentOutput(1);
     store.getState().addElement(makeElement('shape', 'reminted-second'));
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 2]);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 2]);
   });
 
   it('skips frozen and independent siblings but seeds mutable linked siblings', () => {
@@ -1431,11 +1431,11 @@ describe('format-local element insertion', () => {
 
     store.getState().addElement(makeElement('shape', 'linked-shape'));
 
-    expect(store.getState().doc.outputs.map((out) => out.children.length)).toEqual([2, 1, 2, 1]);
-    expect(store.getState().doc.outputs[2].children[1].originId)
-      .toBe(store.getState().doc.outputs[0].children[1].originId);
+    expect(store.getState().doc.outputs.map((out) => (out as DesignerOutput).children.length)).toEqual([2, 1, 2, 1]);
+    expect((store.getState().doc.outputs[2] as DesignerOutput).children[1].originId)
+      .toBe((store.getState().doc.outputs[0] as DesignerOutput).children[1].originId);
     store.getState().undo();
-    expect(store.getState().doc.outputs.every((out) => out.children.length === 1)).toBe(true);
+    expect(store.getState().doc.outputs.every((out) => (out as DesignerOutput).children.length === 1)).toBe(true);
   });
 
   it('attaches a detected focal point only to the independent output', async () => {
@@ -1447,10 +1447,10 @@ describe('format-local element insertion', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const outputs = store.getState().doc.outputs;
-    expect(outputs[0].children).toHaveLength(1);
-    expect(outputs[1].children).toHaveLength(1);
-    expect(outputs[2].children).toHaveLength(2);
-    expect(outputs[2].children[1].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+    expect((outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((outputs[1] as DesignerOutput).children).toHaveLength(1);
+    expect((outputs[2] as DesignerOutput).children).toHaveLength(2);
+    expect((outputs[2] as DesignerOutput).children[1].focalPoint).toEqual({ x: 0.25, y: 0.75 });
   });
 
   it('keeps a late focal point on the insertion output after a format switch', async () => {
@@ -1469,12 +1469,12 @@ describe('format-local element insertion', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const outputs = store.getState().doc.outputs;
-    expect(outputs[0].children).toHaveLength(2);
-    expect(outputs[0].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
-    expect(outputs[1].children).toHaveLength(2);
-    expect(outputs[1].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    expect((outputs[0] as DesignerOutput).children).toHaveLength(2);
+    expect((outputs[0] as DesignerOutput).children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    expect((outputs[1] as DesignerOutput).children).toHaveLength(2);
+    expect((outputs[1] as DesignerOutput).children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
     // The format the user switched to is untouched.
-    expect(outputs[2].children).toHaveLength(1);
+    expect((outputs[2] as DesignerOutput).children).toHaveLength(1);
   });
 });
 
@@ -1500,9 +1500,9 @@ describe('grouped output cloning', () => {
     store.getState().addOutput({ formatId: 'x-post', name: 'Source', width: 600, height: 300 });
     store.getState().setCurrentOutput(1);
     store.getState().setCurrentPage(0);
-    store.getState().groupSelection(store.getState().doc.outputs[1].children.map((el) => el.id));
+    store.getState().groupSelection((store.getState().doc.outputs[1] as DesignerOutput).children.map((el) => el.id));
     store.getState().setCurrentPage(1);
-    store.getState().groupSelection(store.getState().doc.outputs[1].pages![0].children.map((el) => el.id));
+    store.getState().groupSelection((store.getState().doc.outputs[1] as DesignerOutput).pages![0].children.map((el) => el.id));
     const before = store.getState().doc;
     const historyBefore = store.getState().history.length;
 
@@ -1512,11 +1512,11 @@ describe('grouped output cloning', () => {
     )).toBe(true);
 
     const cloned = store.getState().doc.outputs[2];
-    expect(cloned.children.filter((el) => el.type !== 'group')).toHaveLength(4);
-    expect(cloned.pages).toHaveLength(1);
-    expect(cloned.pages![0].children.filter((el) => el.type !== 'group')).toHaveLength(1);
+    expect((cloned as DesignerOutput).children.filter((el) => el.type !== 'group')).toHaveLength(4);
+    expect((cloned as DesignerOutput).pages).toHaveLength(1);
+    expect((cloned as DesignerOutput).pages![0].children.filter((el) => el.type !== 'group')).toHaveLength(1);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
-    for (const page of [cloned.children, cloned.pages![0].children]) {
+    for (const page of [(cloned as DesignerOutput).children, (cloned as DesignerOutput).pages![0].children]) {
       const ids = new Set(page.map((el) => el.id));
       expect(page.some((el) => el.type === 'group')).toBe(true);
       for (const el of page) {
@@ -1524,8 +1524,8 @@ describe('grouped output cloning', () => {
         if (el.parentId) expect(ids.has(el.parentId)).toBe(true);
       }
     }
-    const sourceLogo = before.outputs[1].children.find((el) => el.type === 'image' && el.src === '/logo.png');
-    const clonedLogo = cloned.children.find((el) => el.type === 'image' && el.src === '/logo.png');
+    const sourceLogo = (before.outputs[1] as DesignerOutput).children.find((el) => el.type === 'image' && el.src === '/logo.png');
+    const clonedLogo = (cloned as DesignerOutput).children.find((el) => el.type === 'image' && el.src === '/logo.png');
     expect(clonedLogo?.crop).toEqual(sourceLogo?.crop);
 
     store.getState().undo();
@@ -1545,7 +1545,7 @@ describe('grouped output cloning', () => {
     store.getState().addOutput({ formatId: 'x-post', name: 'Source', width: 600, height: 300 });
     const beforeGroup = store.getState().doc;
     const groupHistory = store.getState().history.length;
-    store.getState().groupSelection(beforeGroup.outputs[1].children.map((el) => el.id));
+    store.getState().groupSelection((beforeGroup.outputs[1] as DesignerOutput).children.map((el) => el.id));
     const grouped = store.getState().doc;
     expect(store.getState().history).toHaveLength(groupHistory + 1);
     store.getState().undo();
@@ -1557,10 +1557,10 @@ describe('grouped output cloning', () => {
     store.getState().addOutput({ formatId: 'ig-story', name: 'Linked clone', width: 300, height: 500 });
     const source = store.getState().doc.outputs[1];
     const cloned = store.getState().doc.outputs[2];
-    const clonedIds = new Set(cloned.children.map((el) => el.id));
+    const clonedIds = new Set((cloned as DesignerOutput).children.map((el) => el.id));
     expect(store.getState().history).toHaveLength(cloneHistory + 1);
-    for (const sourceEl of source.children) {
-      const copy = cloned.children.find((el) => el.originId === sourceEl.originId);
+    for (const sourceEl of (source as DesignerOutput).children) {
+      const copy = (cloned as DesignerOutput).children.find((el) => el.originId === sourceEl.originId);
       expect(copy).toBeTruthy();
       expect(copy?.id).not.toBe(sourceEl.id);
       expect(copy?.groupId).toBe(sourceEl.groupId);
@@ -1621,12 +1621,12 @@ describe('repeated output dimensions', () => {
     store.getState().setCurrentOutput(0);
     store.getState().setCurrentPage(0);
     store.getState().updateElement('headline', { text: 'Only the source' });
-    expect(store.getState().doc.outputs[1].children[0].text).toBe('Original');
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].text).toBe('Original');
 
     store.getState().undo();
     store.getState().undo();
     expect(store.getState().doc.outputs).toHaveLength(1);
-    expect(store.getState().doc.outputs[0].children[0].text).toBe('Original');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('Original');
   });
 
   it('keeps the default repeated format linked', () => {
@@ -1638,10 +1638,10 @@ describe('repeated output dimensions', () => {
     store.getState().addOutput({ formatId: 'ig-post', name: 'Instagram Post', width: 1080, height: 1080 });
 
     const outputs = store.getState().doc.outputs;
-    expect(outputs[1].children[0].originId).toBe(outputs[0].children[0].originId);
+    expect((outputs[1] as DesignerOutput).children[0].originId).toBe((outputs[0] as DesignerOutput).children[0].originId);
     store.getState().setCurrentOutput(0);
     store.getState().updateElement('headline', { text: 'Shared' });
-    expect(store.getState().doc.outputs[1].children[0].text).toBe('Shared');
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].text).toBe('Shared');
   });
 
   it.each([true, false])('reflows stacks and contain media without changing the source (linked=%s)', (linkContent) => {
@@ -1661,7 +1661,7 @@ describe('repeated output dimensions', () => {
       crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }, focalPoint: { x: 0.2, y: 0.7 },
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
-    const sourceGeometry = store.getState().doc.outputs[0].children.map((el) => ({
+    const sourceGeometry = (store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => ({
       id: el.id, x: el.x, y: el.y, width: el.width, height: el.height,
     }));
 
@@ -1671,14 +1671,14 @@ describe('repeated output dimensions', () => {
     );
 
     const outputs = store.getState().doc.outputs;
-    const headline = outputs[1].children.find((el) => el.text === 'Headline')!;
-    const subhead = outputs[1].children.find((el) => el.text === 'Subhead')!;
-    const logo = outputs[1].children.find((el) => el.type === 'image')!;
+    const headline = (outputs[1] as DesignerOutput).children.find((el) => el.text === 'Headline')!;
+    const subhead = (outputs[1] as DesignerOutput).children.find((el) => el.text === 'Subhead')!;
+    const logo = (outputs[1] as DesignerOutput).children.find((el) => el.type === 'image')!;
     expect(subhead.y).toBeGreaterThanOrEqual(headline.y + headline.height);
     expect(logo.width / logo.height).toBe(2);
     expect(logo.crop).toEqual({ x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
     expect(logo.focalPoint).toEqual({ x: 0.2, y: 0.7 });
-    expect(outputs[0].children.map((el) => ({
+    expect((outputs[0] as DesignerOutput).children.map((el) => ({
       id: el.id, x: el.x, y: el.y, width: el.width, height: el.height,
     }))).toEqual(sourceGeometry);
     expect(!!headline.originId).toBe(linkContent);
@@ -1726,7 +1726,7 @@ describe('raster buffer lifecycle', () => {
         rotation: 0, opacity: 1, locked: false, hidden: false, src,
       });
     });
-    return result.current.doc.outputs[0].children[0].id;
+    return (result.current.doc.outputs[0] as DesignerOutput).children[0].id;
   };
 
   it('disposes the buffer when the element is removed', () => {
@@ -1753,7 +1753,7 @@ describe('raster buffer lifecycle', () => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(0);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(getBuffer(id)).toBeUndefined();
   });
 
@@ -1771,7 +1771,7 @@ describe('raster buffer lifecycle', () => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children[0].src).toBe('https://example.com/a.png');
+    expect((result.current.doc.outputs[0] as DesignerOutput).children[0].src).toBe('https://example.com/a.png');
     // The stale buffer comes down synchronously; the re-seed from the restored
     // src is async (jsdom never fires img.onload, so it stays down here).
     expect(getBuffer(id)).toBeUndefined();
@@ -1848,7 +1848,7 @@ describe('raster buffer lifecycle', () => {
       result.current.undo();
     });
 
-    expect(result.current.doc.outputs[0].children).toHaveLength(1);
+    expect((result.current.doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
     expect(getBuffer(id)).toBeTruthy();
   });
 
@@ -3296,7 +3296,7 @@ describe('late focal detection on locked layers', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'locked-image')!;
+    const image = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === 'locked-image')!;
     expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
     expect(store.getState().isDirty).toBe(false);
   });
@@ -3306,14 +3306,14 @@ describe('late focal detection on locked layers', () => {
     const store = createDesignerStore();
     store.getState().addElement(imageElement('grouped-image'));
     store.getState().groupSelection(['grouped-image']);
-    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.type === 'group')!;
     store.getState().updateElement(group.id, { locked: true });
     store.getState().markSaved();
     expect(store.getState().isDirty).toBe(false);
 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'grouped-image')!;
+    const image = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === 'grouped-image')!;
     expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
     expect(store.getState().isDirty).toBe(false);
   });
@@ -3809,21 +3809,21 @@ describe('Magic Grab actions', () => {
       id: 'photo', type: 'image', x: 10, y: 20, width: 300, height: 200,
       rotation: 0, opacity: 1, locked: false, hidden: false, src: '/photo.png',
     });
-    const original = store.getState().doc.outputs[0].children[0];
+    const original = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const depth = store.getState().history.length;
     store.getState().applyMagicGrab('photo',
       { ...original, src: '/background.png' },
       { ...original, id: '', src: '/photo.png', maskSrc: '/subject-mask.png' }
     );
 
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children.map((child) => child.src)).toEqual(['/background.png', '/photo.png']);
     expect(store.getState().history.length).toBe(depth + 1);
     expect(store.getState().selectedIds).toHaveLength(1);
     expect(store.getState().selectedIds[0]).not.toBe('photo');
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/photo.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/photo.png');
   });
 
   it('splits a still clip into background and subject tracks with one history entry', () => {
@@ -3912,11 +3912,11 @@ describe('preset preview isolation', () => {
     store.getState().previewElements({ [text.id]: { fontSize: 72 } });
 
     store.getState().duplicateElements([text.id]);
-    const children = store.getState().doc.outputs[0].children;
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(children).toHaveLength(2);
     expect(children.map((child) => child.fontSize)).toEqual([32, 32]);
     expect(store.getState().history).toHaveLength(depth + 1);
-    expect(store.getState().history.at(-1)?.outputs[0].children.map((child) => child.fontSize))
+    expect((store.getState().history.at(-1)?.outputs[0] as DesignerOutput).children.map((child) => child.fontSize))
       .toEqual([32, 32]);
     expect(store.getState().previewPatches).toBeNull();
   });
@@ -3926,7 +3926,7 @@ describe('preset preview isolation', () => {
     grouped.getState().addElement(text);
     grouped.getState().previewElements({ [text.id]: { fontSize: 72 } });
     grouped.getState().groupSelection([text.id]);
-    const groupedText = grouped.getState().doc.outputs[0].children.find(
+    const groupedText = (grouped.getState().doc.outputs[0] as DesignerOutput).children.find(
       (element) => element.id === text.id
     );
     expect(groupedText).toMatchObject({ fontSize: 32 });
@@ -3938,16 +3938,16 @@ describe('preset preview isolation', () => {
     pasted.getState().previewElements({ [text.id]: { fontSize: 72 } });
     pasted.getState().cutSelection();
     expect(pasted.getState().clipboard[0].fontSize).toBe(32);
-    expect(pasted.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((pasted.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     pasted.getState().paste();
-    expect(pasted.getState().doc.outputs[0].children[0].fontSize).toBe(32);
+    expect((pasted.getState().doc.outputs[0] as DesignerOutput).children[0].fontSize).toBe(32);
 
     const removed = createDesignerStore();
     removed.getState().addElement(text);
     removed.getState().previewElements({ [text.id]: { fontSize: 72 } });
     removed.getState().removeElements([text.id]);
-    expect(removed.getState().doc.outputs[0].children).toHaveLength(0);
-    expect(removed.getState().history.at(-1)?.outputs[0].children).toHaveLength(0);
+    expect((removed.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
+    expect((removed.getState().history.at(-1)?.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(removed.getState().previewPatches).toBeNull();
   });
 
@@ -3964,7 +3964,7 @@ describe('preset preview isolation', () => {
 
     store.getState().updateElement(text.id, { fill: '#abcdef' });
     expect(sent).toHaveLength(2);
-    expect(sent[1].outputs[0].children[0]).toMatchObject({ fontSize: 32, fill: '#abcdef' });
+    expect((sent[1].outputs[0] as DesignerOutput).children[0]).toMatchObject({ fontSize: 32, fill: '#abcdef' });
     unsubscribe();
   });
 
@@ -3982,7 +3982,7 @@ describe('preset preview isolation', () => {
 
     store.getState().endGesture();
     expect(sent).toHaveLength(2);
-    expect(sent[1].outputs[0].children[0]).toMatchObject({ x: 120, fontSize: 32 });
+    expect((sent[1].outputs[0] as DesignerOutput).children[0]).toMatchObject({ x: 120, fontSize: 32 });
     unsubscribe();
   });
 
@@ -4000,7 +4000,7 @@ describe('preset preview isolation', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      const photo = store.getState().doc.outputs[0].children[0];
+      const photo = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
       expect(photo.focalPoint).toEqual({ x: 0.25, y: 0.75 });
       expect(photo.mask).toBeUndefined();
     } finally {
@@ -4017,8 +4017,8 @@ describe('preset preview isolation', () => {
     store.getState().previewElements({ [text.id]: { fontSize: 72 } });
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children[0].fontSize).toBe(32);
-    expect(store.getState().doc.outputs[0].children[0].fill).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].fontSize).toBe(32);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].fill).toBeUndefined();
     expect(store.getState().previewPatches).toBeNull();
   });
 });
@@ -4036,18 +4036,18 @@ describe('output freeze and carousel workflows', () => {
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     store.getState().setCurrentOutput(0);
     store.getState().setOutputFrozen(1, true);
-    const sourceId = store.getState().doc.outputs[0].children[0].id;
+    const sourceId = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
 
     store.getState().updateElement(sourceId, { text: 'After' });
-    expect(store.getState().doc.outputs[0].children[0].text).toBe('After');
-    expect(store.getState().doc.outputs[1].children[0].text).toBe('Before');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('After');
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].text).toBe('Before');
 
     store.getState().setOutputFrozen(0, true);
     store.getState().updateElementEphemeral(sourceId, { text: 'Rejected', x: 99 });
     store.getState().addPage();
     store.getState().resizeOutput(0, 500, 500);
     expect(store.getState().doc.outputs[0]).toMatchObject({ width: 1080, height: 1080 });
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({ text: 'After', x: 0 });
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({ text: 'After', x: 0 });
     expect(store.getState().currentPage).toBe(0);
 
     store.getState().setCurrentOutput(1);
@@ -4055,13 +4055,13 @@ describe('output freeze and carousel workflows', () => {
     store.getState().setOutputFrozen(0, false);
     store.getState().setCurrentOutput(0);
     store.getState().updateElement(sourceId, { text: 'Allowed' });
-    expect(store.getState().doc.outputs[0].children[0].text).toBe('Allowed');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('Allowed');
   });
 
   it('rejects frozen timeline edits and incoming linked clip edits', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().addClip(0, trackId, {
       id: 'clip', startMs: 0, endMs: 1000, text: 'Before',
     });
@@ -4070,7 +4070,7 @@ describe('output freeze and carousel workflows', () => {
     store.getState().setOutputFrozen(1, true);
 
     expect(store.getState().updateClipSilent(0, trackId, 'clip', { text: 'Source edit' })).toBe(true);
-    expect(store.getState().doc.outputs[1].tracks[0].clips[0].text).toBe('Before');
+    expect((store.getState().doc.outputs[1] as VideoOutput).tracks[0].clips[0].text).toBe('Before');
 
     store.getState().setOutputFrozen(0, true);
     expect(store.getState().updateClipSilent(0, trackId, 'clip', { text: 'Rejected' })).toBe(false);
@@ -4100,18 +4100,18 @@ describe('output freeze and carousel workflows', () => {
     historyLength = store.getState().history.length;
     store.getState().removePage(0, true);
     expect(store.getState().history).toHaveLength(historyLength + 1);
-    expect(store.getState().doc.outputs[0].children[0].text).toBe('First');
-    expect(store.getState().doc.outputs[0].children[0].id).not.toBe('el-1');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('First');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].id).not.toBe('el-1');
     expect(store.getState().currentPage).toBe(0);
 
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(3);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(3);
     store.getState().redo();
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(2);
 
     const saved = structuredClone(store.getState().doc);
     store.getState().loadDesign(saved, 'carousel', 'Carousel');
-    expect(store.getState().doc.outputs[0].pages).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).pages).toHaveLength(2);
 
     store.getState().loadDesign({
       version: 8,
@@ -4151,14 +4151,14 @@ describe('freeze review regressions', () => {
     store.getState().undo();
 
     expect(store.getState().historyIndex).toBe(editIndex - 1);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(store.getState().doc.outputs[1].frozen).toBe(true);
   });
 
   it('does not change selection, history, or redo for blocked edits', () => {
     const store = createDesignerStore();
     addTextEl(store, 'Keep me');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().setSelectedIds([id]);
     store.getState().setOutputFrozen(0, true);
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
@@ -4188,7 +4188,7 @@ describe('freeze review regressions', () => {
     addTextEl(store, 'Primary');
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
     store.getState().setEditFormatOnly(true);
-    const secondId = store.getState().doc.outputs[1].children[0].id;
+    const secondId = (store.getState().doc.outputs[1] as DesignerOutput).children[0].id;
     store.getState().updateElement(secondId, { text: 'Secondary' });
     store.getState().pushHistory();
     store.getState().setEditFormatOnly(false);
@@ -4198,15 +4198,15 @@ describe('freeze review regressions', () => {
     expect(store.getState().addOutput({ formatId: 'ig-story', name: 'Story', width: 1080, height: 1920 })).toBe(true);
 
     expect(store.getState().doc.outputs).toHaveLength(3);
-    expect(store.getState().doc.outputs[2].children[0].text).toBe('Secondary');
-    expect(store.getState().doc.outputs[0].children[0].text).toBe('Primary');
-    expect(store.getState().doc.outputs[2].pages).toHaveLength(4);
+    expect((store.getState().doc.outputs[2] as DesignerOutput).children[0].text).toBe('Secondary');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].text).toBe('Primary');
+    expect((store.getState().doc.outputs[2] as DesignerOutput).pages).toHaveLength(4);
   });
 
   it('rejects a linked Add format that would backfill a frozen source, but allows an independent copy', () => {
     const store = createDesignerStore();
     addTextEl(store, 'Needs an origin');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().updateElement(id, { originId: undefined });
     store.getState().setOutputFrozen(0, true);
     const historyLength = store.getState().history.length;
@@ -4279,7 +4279,7 @@ describe('freeze review regressions', () => {
   it('rejects symbol-master edits referenced by a frozen output', () => {
     const store = createDesignerStore();
     addTextEl(store, 'Master');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().setSelectedIds([id]);
     store.getState().createSymbol('Shared');
     store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
@@ -4318,8 +4318,8 @@ describe('freeze review regressions', () => {
     const output = store.getState().doc.outputs[0];
     expect(output.name).toBe('Original');
     expect(output.bg).toEqual({ type: 'color', color: '#0000ff' });
-    expect(output.pages?.[0].background).toEqual({ type: 'color', color: '#ff0000' });
-    expect(output.pages?.[1].background).toEqual({ type: 'color', color: '#00ff00' });
+    expect((output as DesignerOutput).pages?.[0].background).toEqual({ type: 'color', color: '#ff0000' });
+    expect((output as DesignerOutput).pages?.[1].background).toEqual({ type: 'color', color: '#00ff00' });
   });
 
   it('pins the legacy output color on inheriting slides when slide 1 is deleted', () => {
@@ -4341,7 +4341,7 @@ describe('freeze review regressions', () => {
     const output = store.getState().doc.outputs[0];
     expect(output.name).toBe('Legacy format');
     expect(output.bg).toEqual({ type: 'color', color: '#123456' });
-    expect(output.pages?.[0].background).toEqual({ type: 'color', color: '#123456' });
+    expect((output as DesignerOutput).pages?.[0].background).toEqual({ type: 'color', color: '#123456' });
   });
 });
 
@@ -4400,7 +4400,7 @@ describe('static clipboard paste placement', () => {
     expect(pasted.find((child) => child.groupId)?.groupId).not.toBe(source.children.find((child) => child.groupId)?.groupId);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children).toHaveLength(source.children.length);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(source.children.length);
   });
 
   it('reflows a complete group and centers its bounds at the cross-format pointer', () => {
@@ -4457,7 +4457,7 @@ describe('static clipboard paste placement', () => {
     expect(JSON.stringify(store.getState().clipboard)).toBe(clipboardJson);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs[1].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children).toHaveLength(0);
   });
 
   it('clamps a pointer-pasted batch onto the target without moving members independently', () => {
@@ -4471,14 +4471,14 @@ describe('static clipboard paste placement', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
     store.getState().groupSelection(['wide', 'small']);
-    const group = store.getState().doc.outputs[0].children.find((child) => child.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'group')!;
     store.getState().setSelectedIds([group.id]);
     store.getState().copySelection();
-    const originalIds = new Set(store.getState().doc.outputs[0].children.map((child) => child.id));
+    const originalIds = new Set((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.id));
 
     store.getState().paste({ x: 590, y: 390 });
 
-    const leaves = store.getState().doc.outputs[0].children
+    const leaves = (store.getState().doc.outputs[0] as DesignerOutput).children
       .filter((child) => child.type === 'shape' && !originalIds.has(child.id));
     expect(Math.min(...leaves.map((child) => child.x))).toBe(400);
     expect(Math.max(...leaves.map((child) => child.x + child.width))).toBe(600);
@@ -4495,14 +4495,14 @@ describe('static clipboard paste placement', () => {
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
     store.getState().groupSelection(['oversized']);
-    const group = store.getState().doc.outputs[0].children.find((child) => child.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'group')!;
     store.getState().setSelectedIds([group.id]);
     store.getState().copySelection();
 
     store.getState().paste({ x: 300, y: 200 });
 
-    const pasted = store.getState().doc.outputs[0].children.find((child) => child.id === 'oversized');
-    const copy = store.getState().doc.outputs[0].children.find((child) => child.type === 'shape' && child.id !== 'oversized')!;
+    const pasted = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.id === 'oversized');
+    const copy = (store.getState().doc.outputs[0] as DesignerOutput).children.find((child) => child.type === 'shape' && child.id !== 'oversized')!;
     expect(pasted).toBeTruthy();
     expect(copy.x).toBe(-50);
     expect(copy.x + copy.width).toBe(650);
@@ -4518,16 +4518,16 @@ describe('static clipboard paste placement', () => {
       });
     }
     store.getState().groupSelection(['first', 'second']);
-    const before = store.getState().doc.outputs[0].children;
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const group = before.find((child) => child.type === 'group')!;
     store.getState().setSelectedIds([group.id]);
 
     store.getState().cutSelection();
 
-    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(0);
     expect(store.getState().clipboard.map((child) => child.type)).toEqual(['group', 'shape', 'shape']);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].children.map((child) => child.type)).toEqual(['group', 'shape', 'shape']);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.map((child) => child.type)).toEqual(['group', 'shape', 'shape']);
   });
 });
 
@@ -4608,7 +4608,7 @@ describe('frozen output read-only clipboard actions', () => {
   it('copies clips and animation while still rejecting paste mutations', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().addClip(0, trackId, {
       id: 'clip', startMs: 0, endMs: 1000,
       keyframes: [{ tMs: 0, props: { x: 25 } }],
@@ -4637,7 +4637,7 @@ describe('motion path recording and document history', () => {
   const storeWithClip = () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().addClip(0, trackId, {
       id: 'clip', startMs: 0, endMs: 4000, src: '/movie.mp4', x: 10, y: 20,
     } as never);
@@ -4648,12 +4648,12 @@ describe('motion path recording and document history', () => {
     const { store, trackId } = storeWithClip();
     const historyBefore = store.getState().history.length;
     expect(store.getState().startMotionPathRecording(0, trackId, 'clip')).toBe(true);
-    const original = store.getState().doc.outputs[0].tracks[0].clips[0].motionPath;
+    const original = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].motionPath;
     store.getState().updateClipSilent(0, trackId, 'clip', {
       motionPath: { points: [{ x: 10, y: 20, tMs: 0 }, { x: 100, y: 200, tMs: 1000 }] },
     });
     store.getState().cancelMotionPathRecording();
-    expect(store.getState().doc.outputs[0].tracks[0].clips[0].motionPath).toBe(original);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].motionPath).toBe(original);
     expect(store.getState().history).toHaveLength(historyBefore);
     expect(store.getState().motionPathRecording).toBeNull();
 
@@ -4674,12 +4674,12 @@ describe('motion path recording and document history', () => {
     });
     const historyBefore = store.getState().history.length;
     store.getState().updateClip(0, trackId, 'clip', { endMs: 2000 });
-    const clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points.map((point) => point.tMs)).toEqual([0, 1000, 2000]);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
 
     store.getState().splitClip(0, trackId, 'clip', 1000);
-    const clips = store.getState().doc.outputs[0].tracks[0].clips;
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
     expect(clips).toHaveLength(2);
     expect(clips[0].motionPath?.points.at(-1)).toMatchObject({ x: 100, y: 100, tMs: 1000 });
     expect(clips[1].motionPath?.points[0]).toMatchObject({ x: 100, y: 100, tMs: 1000 });
@@ -4691,7 +4691,7 @@ describe('motion path recording and document history', () => {
     });
     expect(store.getState().history).toHaveLength(historyBefore + 2);
     store.getState().undo();
-    expect(store.getState().doc.outputs[0].tracks[0].clips).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
   });
 
   it('keeps motion paths local to linked video variants', () => {
@@ -4701,7 +4701,7 @@ describe('motion path recording and document history', () => {
     store.getState().updateClip(0, trackId, 'clip', {
       motionPath: { points: [{ x: 10, y: 20, tMs: 0 }, { x: 100, y: 200, tMs: 4000 }] },
     });
-    expect(store.getState().doc.outputs[1].tracks[0].clips[0].motionPath).toBeUndefined();
+    expect((store.getState().doc.outputs[1] as VideoOutput).tracks[0].clips[0].motionPath).toBeUndefined();
   });
 });
 
@@ -4923,7 +4923,7 @@ describe('exact page and output duplication', () => {
     expect(copy.tracks.map((track) => track.id)).not.toEqual(source.tracks.map((track) => track.id));
     expect(copy.tracks[0]).toMatchObject({ type: 'video', name: 'Footage', gain: 0.8, locked: true });
     expect(copy.tracks[1]).toMatchObject({ type: 'text', hidden: true });
-    const copiedVideo = copy.tracks[0].clips[0];
+    const copiedVideo = copy.tracks[0].clips[0] as VideoClip;
     expect(copiedVideo).toEqual({
       ...source.tracks[0].clips[0], id: copiedVideo.id, groupId: copiedVideo.groupId,
       originId: linkContent ? copiedVideo.originId : undefined,
@@ -4931,8 +4931,8 @@ describe('exact page and output duplication', () => {
     expect(copiedVideo.id).not.toBe('video-clip');
     expect(copiedVideo.groupId).not.toBe('shared-move');
     expect(copiedVideo.groupId).toBe(copy.tracks[1].clips[0].groupId);
-    expect(copiedVideo.keyframes).toEqual(source.tracks[0].clips[0].keyframes);
-    expect(copiedVideo.speedCurve).toEqual(source.tracks[0].clips[0].speedCurve);
+    expect(copiedVideo.keyframes).toEqual((source.tracks[0].clips[0] as VideoClip).keyframes);
+    expect(copiedVideo.speedCurve).toEqual((source.tracks[0].clips[0] as VideoClip).speedCurve);
     expect(copy.tracks[1].clips[0]).toEqual({
       ...source.tracks[1].clips[0], id: copy.tracks[1].clips[0].id, groupId: copy.tracks[1].clips[0].groupId,
       originId: linkContent ? copy.tracks[1].clips[0].originId : undefined,
@@ -4983,9 +4983,9 @@ describe('exact page and output duplication', () => {
     const duplicatedDoc = store.getState().doc;
     const output = duplicatedDoc.outputs[0] as DesignerOutput;
     const copy = output.pages![0].children;
-    const sourceGroup = before.outputs[0].children.find((element) => element.type === 'group')!;
-    const sourceLeaf = before.outputs[0].children.find((element) => element.id === 'first')!;
-    const sourceOrigins = new Set(before.outputs[0].children.map((element) => element.originId));
+    const sourceGroup = (before.outputs[0] as DesignerOutput).children.find((element) => element.type === 'group')!;
+    const sourceLeaf = (before.outputs[0] as DesignerOutput).children.find((element) => element.id === 'first')!;
+    const sourceOrigins = new Set((before.outputs[0] as DesignerOutput).children.map((element) => element.originId));
     const copyGroup = copy.find((element) => element.type === 'group')!;
     const copyLeaf = copy.find((element) => element.type !== 'group')!;
     expect(copyGroup.id).not.toBe(sourceGroup.id);
@@ -5020,7 +5020,7 @@ describe('motion path versioning and trim contract', () => {
   it('stamps a real v14 document when a path is written through updateClipSilent', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().addClip(0, trackId, {
       id: 'clip', startMs: 0, endMs: 1000, src: '/movie.mp4',
     } as never);
@@ -5036,7 +5036,7 @@ describe('motion path versioning and trim contract', () => {
   it('rescales path times on trim while preserving ordinary keyframe timestamps', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const trackId = store.getState().doc.outputs[0].tracks[0].id;
+    const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
     store.getState().addClip(0, trackId, {
       id: 'clip', startMs: 0, endMs: 4000, src: '/movie.mp4',
       keyframes: [{ tMs: 0, props: { opacity: 1 } }, { tMs: 4000, props: { opacity: 0.5 } }],
@@ -5045,7 +5045,7 @@ describe('motion path versioning and trim contract', () => {
 
     store.getState().updateClip(0, trackId, 'clip', { endMs: 2000 });
 
-    const clip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    const clip = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0];
     expect(clip.motionPath?.points.map((point) => point.tMs)).toEqual([0, 2000]);
     expect(clip.keyframes?.map((keyframe) => keyframe.tMs)).toEqual([0, 4000]);
   });
@@ -5158,20 +5158,20 @@ describe('duplication review regressions', () => {
     expect(store.getState().duplicateOutput(0)).toBe(true);
 
     const outputs = store.getState().doc.outputs;
-    const sourceTitle = outputs[0].children[0];
-    const copyTitle = outputs[1].children[0];
+    const sourceTitle = (outputs[0] as DesignerOutput).children[0];
+    const copyTitle = (outputs[1] as DesignerOutput).children[0];
     expect(sourceTitle.originId).toBeTruthy();
     expect(copyTitle.originId).toBe(sourceTitle.originId);
     store.getState().setCurrentOutput(0);
     store.getState().updateElement('legacy-title', { text: 'Shared edit' });
-    expect(store.getState().doc.outputs[1].children[0].text).toBe('Shared edit');
+    expect((store.getState().doc.outputs[1] as DesignerOutput).children[0].text).toBe('Shared edit');
   });
 
   it('backfills and shares origins when duplicating a legacy video source', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
     store.getState().addTrack(0, 'text');
-    const track = store.getState().doc.outputs[0].tracks.find((item) => item.type === 'text')!;
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks.find((item) => item.type === 'text')!;
     store.getState().addClip(0, track.id, {
       id: 'legacy-title', startMs: 0, endMs: 1000, text: 'Original',
     } as never);
@@ -5179,7 +5179,7 @@ describe('duplication review regressions', () => {
       ...store.getState().doc,
       outputs: store.getState().doc.outputs.map((output) => ({
         ...output,
-        tracks: output.tracks.map((item) => ({
+        tracks: (output as VideoOutput).tracks.map((item) => ({
           ...item,
           clips: item.clips.map((clip) => ({ ...clip, originId: undefined })),
         })),
@@ -5190,12 +5190,12 @@ describe('duplication review regressions', () => {
     expect(store.getState().duplicateOutput(0)).toBe(true);
 
     const outputs = store.getState().doc.outputs;
-    const sourceTrack = outputs[0].tracks.find((item) => item.type === 'text')!;
-    const copyTrack = outputs[1].tracks.find((item) => item.type === 'text')!;
+    const sourceTrack = (outputs[0] as VideoOutput).tracks.find((item) => item.type === 'text')!;
+    const copyTrack = (outputs[1] as VideoOutput).tracks.find((item) => item.type === 'text')!;
     expect(sourceTrack.clips[0].originId).toBeTruthy();
     expect(copyTrack.clips[0].originId).toBe(sourceTrack.clips[0].originId);
     store.getState().updateClip(1, copyTrack.id, copyTrack.clips[0].id, { text: 'Shared edit' });
-    expect(store.getState().doc.outputs[0].tracks.find((item) => item.type === 'text')!.clips[0].text)
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks.find((item) => item.type === 'text')!.clips[0].text)
       .toBe('Shared edit');
   });
 
@@ -5215,15 +5215,15 @@ describe('duplication review regressions', () => {
     expect(store.getState().duplicateOutput(0)).toBe(true);
 
     const outputs = store.getState().doc.outputs;
-    const linkGroup = outputs[0].contentLinkGroup;
+    const linkGroup = (outputs[0] as DesignerOutput).contentLinkGroup;
     expect(linkGroup).toBeTruthy();
-    expect(outputs.map((output) => output.contentLinkGroup)).toEqual([linkGroup, linkGroup, linkGroup]);
+    expect(outputs.map((output) => (output as DesignerOutput).contentLinkGroup)).toEqual([linkGroup, linkGroup, linkGroup]);
   });
 
   it('rejects frozen video origin backfill and creates an unfrozen independent copy', () => {
     const store = createDesignerStore();
     store.getState().setMode('video');
-    const track = store.getState().doc.outputs[0].tracks[0];
+    const track = (store.getState().doc.outputs[0] as VideoOutput).tracks[0];
     store.getState().addClip(0, track.id, {
       id: 'clip', startMs: 0, endMs: 1000, src: '/movie.mp4',
     } as never);
@@ -5233,7 +5233,7 @@ describe('duplication review regressions', () => {
       outputs: [{
         ...source,
         frozen: true,
-        tracks: source.tracks.map((item) => ({
+        tracks: (source as VideoOutput).tracks.map((item) => ({
           ...item,
           clips: item.clips.map((clip) => ({ ...clip, originId: undefined })),
         })),
@@ -5348,7 +5348,7 @@ describe('output and clip selection reconciliation', () => {
 
   const selectClip = (store: ReturnType<typeof createDesignerStore>, outputIndex: number, clipId = 'clip') => {
     store.getState().setCurrentOutput(outputIndex);
-    const track = store.getState().doc.outputs[outputIndex].tracks[0];
+    const track = (store.getState().doc.outputs[outputIndex] as VideoOutput).tracks[0];
     store.getState().addClip(outputIndex, track.id, {
       id: clipId, startMs: 0, endMs: 1000, src: '/movie.mp4',
     } as never);
@@ -5397,7 +5397,7 @@ describe('output and clip selection reconciliation', () => {
     store.getState().replaceDocTrusted({
       ...doc,
       outputs: doc.outputs.map((output, index) => index === 0
-        ? { ...output, tracks: output.tracks.map((track) => ({ ...track, clips: [] })) }
+        ? { ...output, tracks: (output as VideoOutput).tracks.map((track) => ({ ...track, clips: [] })) }
         : output),
     });
 
@@ -5540,7 +5540,7 @@ describe('scoped element deletion and restoration', () => {
     const result = store.getState().addElement(makeElement('added'));
     expect(result).toEqual({ affectedOutputs: [0], skippedFrozenOutputs: [1] });
     expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'add', ...result });
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 1, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([2, 1, 1]);
   });
 
   it('deletes linked origins with one Undo and preserves independent outputs', () => {
@@ -5548,11 +5548,11 @@ describe('scoped element deletion and restoration', () => {
     const historyLength = store.getState().history.length;
     const result = store.getState().removeElement('source', { scope: 'all' });
     expect(result.affectedOutputs).toEqual([0, 1]);
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([0, 0, 1]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'remove', affectedOutputs: [0, 1] });
     store.getState().undo();
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([1, 1, 1]);
   });
 
   it('deletes only the current format by default in linked editing', () => {
@@ -5560,10 +5560,10 @@ describe('scoped element deletion and restoration', () => {
     const historyLength = store.getState().history.length;
     const result = store.getState().removeElement('source');
     expect(result).toEqual({ affectedOutputs: [0], skippedFrozenOutputs: [] });
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([0, 1, 1]);
     expect(store.getState().elementMutationNotice).toMatchObject({ kind: 'remove', affectedOutputs: [0] });
     store.getState().undo();
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([1, 1, 1]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
 
@@ -5581,20 +5581,20 @@ describe('scoped element deletion and restoration', () => {
     const local = linkedStore();
     local.getState().setEditFormatOnly(true);
     local.getState().removeElement('source');
-    expect(local.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+    expect(local.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([0, 1, 1]);
 
     const frozen = linkedStore();
     frozen.getState().setOutputFrozen(1, true);
     expect(frozen.getState().removeElement('source', { scope: 'all' })).toEqual({
       affectedOutputs: [0], skippedFrozenOutputs: [1],
     });
-    expect(frozen.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 1, 1]);
+    expect(frozen.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([0, 1, 1]);
 
     const laterPage = linkedStore();
     laterPage.getState().addPage();
     laterPage.getState().addElement(makeElement('page-two'));
     laterPage.getState().removeElement('page-two');
-    expect(laterPage.getState().doc.outputs.map((output) => output.children.length)).toEqual([1, 1, 1]);
+    expect(laterPage.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([1, 1, 1]);
     expect((laterPage.getState().doc.outputs[0] as DesignerOutput).pages?.[0].children).toEqual([]);
   });
 
@@ -5604,10 +5604,10 @@ describe('scoped element deletion and restoration', () => {
     const historyLength = store.getState().history.length;
     const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((element) => element.id);
     store.getState().removeElements(ids, { scope: 'all' });
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([0, 0, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([0, 0, 1]);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     store.getState().undo();
-    expect(store.getState().doc.outputs.map((output) => output.children.length)).toEqual([2, 2, 1]);
+    expect(store.getState().doc.outputs.map((output) => (output as DesignerOutput).children.length)).toEqual([2, 2, 1]);
   });
 
   it('restores missing elements only on the requested linked output with one Undo', () => {

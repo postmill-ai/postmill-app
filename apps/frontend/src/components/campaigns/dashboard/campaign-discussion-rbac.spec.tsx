@@ -32,25 +32,25 @@ const note = {
   id: 'n1',
   content: '<p>Launch note</p>',
   createdById: 'u1',
-  parentId: null,
+  parentId: null as null,
   pinned: false,
-  resolvedAt: null,
-  editedAt: null,
+  resolvedAt: null as null,
+  editedAt: null as null,
   createdAt: '2026-01-01T00:00:00Z',
   isOwn: true,
-  author: { id: 'u1', name: 'Maya', avatarUrl: null },
+  author: { id: 'u1', name: 'Maya', avatarUrl: null as null },
   reactions: [{ emoji: '👍', count: 2, reactedByMe: false }],
-  replies: [],
+  replies: [] as never[],
 };
 
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
   useCampaignNotes: () => ({
     data: [note],
     isLoading: false,
-    error: undefined,
+    error: undefined as undefined,
     mutate: vi.fn(),
   }),
-  useTeamMembers: () => ({ data: [] }),
+  useTeamMembers: () => ({ data: [] as never[] }),
 }));
 
 describe('campaign discussion permissions', () => {

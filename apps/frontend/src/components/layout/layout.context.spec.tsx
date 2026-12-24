@@ -50,13 +50,13 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
-  useReturnUrl: () => ({ getAndClear: () => null }),
+  useReturnUrl: () => ({ getAndClear: (): null => null }),
 }));
 
 const signOutMock = vi.hoisted(() => ({ signOutUrl: vi.fn() }));
 vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
   signOutUrl: signOutMock.signOutUrl,
-  sameOriginPath: () => null,
+  sameOriginPath: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/no.workspace', async (importOriginal) => {
   const actual =
@@ -1024,7 +1024,7 @@ describe('LayoutContext afterRequest — provider bridge exemption', () => {
 describe('LayoutContext afterRequest — 402 payment prompt', () => {
   let capturedConfig: any;
 
-  const ConfigProbe = () => {
+  const ConfigProbe = (): null => {
     const config = useSWRConfig();
     React.useEffect(() => {
       capturedConfig = config;

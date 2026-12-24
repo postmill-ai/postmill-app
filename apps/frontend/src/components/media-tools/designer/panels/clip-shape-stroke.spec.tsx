@@ -20,9 +20,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
 }));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), close: vi.fn(), element: null as null }),
 }));
-vi.mock('./font-family-picker', () => ({ FontFamilyPicker: () => null }));
+vi.mock('./font-family-picker', () => ({ FontFamilyPicker: (): null => null }));
 
 const makeStore = (
   shape: 'rect' | 'ellipse' | 'star' | 'triangle' | 'polygon' | 'line' = 'rect',
@@ -62,7 +62,7 @@ const makeStore = (
 const currentClip = (store: ReturnType<typeof makeStore>) =>
   (store.getState().doc.outputs[0] as any).tracks[0].clips[0];
 
-const strokeGroup = () => screen.getByRole('group', { name: 'Stroke', exact: true });
+const strokeGroup = () => screen.getByRole('group', { name: 'Stroke' });
 
 describe('ClipInspector shape stroke controls', () => {
   it.each(['rect', 'ellipse', 'star', 'triangle', 'polygon'] as const)(
@@ -73,14 +73,14 @@ describe('ClipInspector shape stroke controls', () => {
 
       const group = strokeGroup();
       expect(within(group).getByRole('button', { name: /#123456/ })).toBeTruthy();
-      expect(within(group).getByRole('spinbutton', { name: 'Width', exact: true })).toHaveProperty('max', '40');
+      expect(within(group).getByRole('spinbutton', { name: 'Width' })).toHaveProperty('max', '40');
     }
   );
 
   it('does not replace the existing line semantics with closed-shape controls', () => {
     const store = makeStore('line');
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
-    expect(screen.queryByRole('group', { name: 'Stroke', exact: true })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Stroke' })).toBeNull();
   });
 
   it('keeps text outlines on textStroke instead of the closed-shape fields', () => {
@@ -94,8 +94,8 @@ describe('ClipInspector shape stroke controls', () => {
     store.getState().loadDesign(doc, 'text-stroke', 'Text stroke');
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
 
-    expect(screen.queryByRole('group', { name: 'Stroke', exact: true })).toBeNull();
-    const width = screen.getByRole('spinbutton', { name: 'Outline width', exact: true });
+    expect(screen.queryByRole('group', { name: 'Stroke' })).toBeNull();
+    const width = screen.getByRole('spinbutton', { name: 'Outline width' });
     fireEvent.change(width, { target: { value: '4' } });
     fireEvent.blur(width);
     expect(currentClip(store).textStroke).toEqual({ color: '#123456', width: 4 });
@@ -109,13 +109,13 @@ describe('ClipInspector shape stroke controls', () => {
     const initialHistory = store.getState().history.length;
 
     fireEvent.click(within(strokeGroup()).getByRole('button', { name: /#123456/ }));
-    const color = screen.getByRole('textbox', { name: 'Hex color', exact: true });
+    const color = screen.getByRole('textbox', { name: 'Hex color' });
     fireEvent.change(color, { target: { value: '#abcdef' } });
     fireEvent.keyDown(color, { key: 'Enter' });
     expect(currentClip(store).stroke).toBe('#ABCDEF');
     expect(store.getState().history).toHaveLength(initialHistory + 1);
 
-    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width', exact: true });
+    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width' });
     fireEvent.change(width, { target: { value: '0' } });
     fireEvent.blur(width);
     expect(currentClip(store)).toMatchObject({ stroke: '#ABCDEF', strokeWidth: 0 });
@@ -134,7 +134,7 @@ describe('ClipInspector shape stroke controls', () => {
     expect(swatch).toBeTruthy();
 
     fireEvent.click(swatch);
-    const color = screen.getByRole('textbox', { name: 'Hex color', exact: true });
+    const color = screen.getByRole('textbox', { name: 'Hex color' });
     fireEvent.change(color, { target: { value: '#abcdef' } });
     fireEvent.keyDown(color, { key: 'Enter' });
 
@@ -154,7 +154,7 @@ describe('ClipInspector shape stroke controls', () => {
     store.getState().setSelectedClip({ outputIndex: 0, trackId: 'track-shape', clipId: 'clip-shape' });
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Crop on canvas', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Crop on canvas' }));
     expect(store.getState().activeTool).toBe('crop');
     expect(store.getState().selectedClip).toMatchObject({ clipId: 'clip-shape' });
   });
@@ -165,9 +165,9 @@ describe('ClipInspector shape stroke controls', () => {
     const initialHistory = store.getState().history.length;
     const group = strokeGroup();
 
-    expect(within(group).getByRole('spinbutton', { name: 'Width', exact: true })).toHaveProperty('value', '80');
-    expect(within(group).getByRole('button', { name: 'Increase', exact: true })).toHaveProperty('disabled', true);
-    fireEvent.click(within(group).getByRole('button', { name: 'Decrease', exact: true }));
+    expect(within(group).getByRole('spinbutton', { name: 'Width' })).toHaveProperty('value', '80');
+    expect(within(group).getByRole('button', { name: 'Increase' })).toHaveProperty('disabled', true);
+    fireEvent.click(within(group).getByRole('button', { name: 'Decrease' }));
 
     expect(currentClip(store).strokeWidth).toBe(79);
     expect(store.getState().history).toHaveLength(initialHistory + 1);
@@ -177,7 +177,7 @@ describe('ClipInspector shape stroke controls', () => {
     const store = makeStore();
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
     const initialHistory = store.getState().history.length;
-    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width', exact: true });
+    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width' });
 
     fireEvent.change(width, { target: { value: '100' } });
     fireEvent.change(width, { target: { value: '40' } });
@@ -196,7 +196,7 @@ describe('ClipInspector shape stroke controls', () => {
     const store = makeStore('rect', { strokeWidth: 0 });
     render(<ClipInspector store={store} outputIndex={0} trackId="track-shape" clipId="clip-shape" />);
     const initialHistory = store.getState().history.length;
-    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width', exact: true });
+    const width = within(strokeGroup()).getByRole('spinbutton', { name: 'Width' });
 
     fireEvent.change(width, { target: { value: '4' } });
     fireEvent.blur(width);

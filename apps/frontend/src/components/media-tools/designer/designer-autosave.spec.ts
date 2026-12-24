@@ -1,6 +1,7 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDesignerStore, type DesignerDoc } from './designer.store';
-import { createAutosaveSubscription, createDesignAutosave, type PreviewUpload } from './designer-autosave';
+import { createAutosaveSubscription, createDesignAutosave, type DesignAutosave, type PreviewUpload } from './designer-autosave';
 
 /**
  * Covers the designer autosave pipeline (`designer-autosave.ts`) the way
@@ -485,7 +486,7 @@ describe('createDesignAutosave', () => {
   it('adopts a first-create id across silent edits without a second POST', async () => {
     const store = createDesignerStore();
     addText(store, 'Committed base');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().updateElementsSilent([id], { x: 10 });
     const firstSilentDoc = store.getState().doc;
     expect(store.getState().history).not.toContain(firstSilentDoc);
@@ -729,9 +730,9 @@ describe('createDesignAutosave retry bound', () => {
     // The user wipes the canvas before the retry fires: the doc is blank and
     // the design was never created, so there is nothing server-side to be out
     // of sync with — the pill must clear, not stick on "retrying" forever.
-    const ids = store
+    const ids = (store
       .getState()
-      .doc.outputs[0].children.map((c: { id: string }) => c.id);
+      .doc.outputs[0] as DesignerOutput).children.map((c: { id: string }) => c.id);
     store.getState().removeElements(ids);
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -895,7 +896,7 @@ describe('createDesignAutosave retry bound', () => {
     autosave.save(store.getState().doc);
     await flush();
 
-    const image = store.getState().doc.outputs[0].children[0];
+    const image = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(image).toMatchObject({ src: '/uploads/org-1/inline.png', fileId: 'file-inline' });
     expect(store.getState().history).toHaveLength(historyDepth);
     expect(store.getState().isDirty).toBe(false);
@@ -938,8 +939,8 @@ describe('createDesignAutosave retry bound', () => {
     await flush();
 
     expect(store.getState().doc).toBe(editedDoc);
-    expect(store.getState().doc.outputs[0].children).toHaveLength(2);
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('data:image/png;base64,aGVsbG8=');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(2);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('data:image/png;base64,aGVsbG8=');
     expect(store.getState().isDirty).toBe(true);
   });
 
@@ -1131,7 +1132,7 @@ describe('createDesignAutosave scheduling', () => {
     store.getState().setDesignId('design-a');
     store.getState().setDesignName('Design A');
     const pending: { url: string; resolve: (response: Response) => void }[] = [];
-    const fetchMock = vi.fn((url: string) => new Promise<Response>((resolve) => {
+    const fetchMock = vi.fn((url: string, _init?: RequestInit) => new Promise<Response>((resolve) => {
       pending.push({ url, resolve });
     }));
     const autosave = createDesignAutosave({
@@ -1405,7 +1406,7 @@ describe('createAutosaveSubscription', () => {
 
     store.getState().beginGesture();
     addText(store, 'Gesture edit');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     store.getState().updateElementsEphemeral([{ id, updates: { x: 50 } }]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1485,8 +1486,8 @@ describe('createAutosaveSubscription', () => {
       save,
       saveNow: vi.fn(),
       ensureCreated: vi.fn(),
-      createInFlight: () => null,
-    }, 2000);
+      createInFlight: (): null => null,
+    } as unknown as DesignAutosave, 2000);
 
     store.getState().beginGesture();
     addText(store, 'Incomplete gesture');
@@ -1522,10 +1523,10 @@ describe('createAutosaveSubscription', () => {
     const unsubscribe = createAutosaveSubscription(store, {
       save,
       ensureCreated: vi.fn(),
-      createInFlight: () => null,
-    }, 5);
+      createInFlight: (): null => null,
+    } as unknown as DesignAutosave, 5);
     addText(store, 'Preview');
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
 
     store.getState().previewElements({ [id]: { fontSize: 72 } });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1546,11 +1547,11 @@ describe('createAutosaveSubscription', () => {
     const unsubscribe = createAutosaveSubscription(store, {
       save,
       ensureCreated: vi.fn(),
-      createInFlight: () => null,
-    }, 5);
+      createInFlight: (): null => null,
+    } as unknown as DesignAutosave, 5);
     addText(store, 'First');
     addText(store, 'Second');
-    const id = store.getState().doc.outputs[0].children[1].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[1].id;
     store.getState().previewElements({ [id]: { fontSize: 72 } });
 
     store.getState().undo();
@@ -1569,7 +1570,7 @@ describe('createAutosaveSubscription', () => {
       const store = createDesignerStore(1080, 1080);
       store.getState().setDesignId('design-preview-retry');
       addText(store, 'Base text');
-      const id = store.getState().doc.outputs[0].children[0].id;
+      const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
       const fetchMock = vi.fn()
         .mockRejectedValueOnce(new Error('backend down'))
         .mockImplementation(() => Promise.resolve(okJson({})));

@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
-import { useDesignerActions, type DesignerActionCtx } from './actions';
+import { useDesignerActions, type DesignerAction, type DesignerActionCtx } from './actions';
 import {
   createDesignerStore,
   type DesignerElement,
@@ -43,7 +43,7 @@ const shape = (): DesignerElement => ({
   hidden: false,
 });
 
-const filterItems = (actions: { menu: string; id: string }[]) =>
+const filterItems = (actions: DesignerAction[]) =>
   actions.filter((a) => a.menu === 'filter');
 
 describe('Filter menu — nothing selected', () => {

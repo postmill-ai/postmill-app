@@ -122,7 +122,7 @@ describe('useImportStockMedia', () => {
     const { result } = renderHook(() => useImportStockMedia());
     const contentPackItem = {
       ...stockItem,
-      id: undefined,
+      id: undefined as undefined,
       stockSource: 'magnific',
       stockType: 'photo',
     };

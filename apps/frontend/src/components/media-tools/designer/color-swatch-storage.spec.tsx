@@ -54,7 +54,7 @@ describe('ColorSwatch recent colours', () => {
     if (localDescriptor) {
       Object.defineProperty(window, 'localStorage', localDescriptor);
     } else {
-      delete (window as unknown as Partial<Window>).localStorage;
+      Reflect.deleteProperty(window, 'localStorage');
     }
   });
 

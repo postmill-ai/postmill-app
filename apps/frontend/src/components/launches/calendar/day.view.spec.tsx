@@ -16,7 +16,7 @@ vi.mock('./context', () => ({
         name: 'Channel',
         identifier: 'x',
         picture: '',
-        time: [],
+        time: [] as never[],
       },
     ],
     posts: [
@@ -24,7 +24,7 @@ vi.mock('./context', () => ({
         id: 'draft-1',
         state: 'DRAFT',
         publishDate: '2030-01-01T09:00:00.000Z',
-        integration: null,
+        integration: null as null,
       },
     ],
   }),

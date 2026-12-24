@@ -24,7 +24,7 @@ vi.mock('@uppy/core', () => {
 
     addPreProcessor() {}
     use() {}
-    iteratePlugins() {
+    iteratePlugins(): never[] {
       return [];
     }
     once() {}
@@ -51,7 +51,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [] as never[] };
     }
 
     addFile(file: any) {
@@ -87,7 +87,7 @@ vi.mock('@uppy/compressor', () => ({
     prepareUpload() {}
   },
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({ Dashboard: (): null => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
   getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
 }));
@@ -154,7 +154,7 @@ const localComplete = (entries: Array<{ id: string; name: string }>) => ({
     meta: { addedOrder: '0' },
     response: { body: { id: `media-${name}`, path: `/uploads/${name}` } },
   })),
-  failed: [],
+  failed: [] as never[],
 });
 
 const transloaditComplete = (entries: Array<{ name: string }>) => ({
@@ -163,7 +163,7 @@ const transloaditComplete = (entries: Array<{ name: string }>) => ({
     meta: { addedOrder: '0' },
     response: { body: { Location: `https://cdn.test/${name}` } },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {

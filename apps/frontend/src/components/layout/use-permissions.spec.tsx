@@ -157,7 +157,7 @@ describe('usePermissions', () => {
   });
 
   it('does not report an error when stale data is present despite a failed revalidation', () => {
-    mockData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    mockData = { role: 'admin', permissions: [], isSystem: true, isSuperAdmin: false };
     mockError = new Error('revalidation failed');
     const { result } = renderHook(() => usePermissions());
     expect(result.current.isResolved).toBe(true);

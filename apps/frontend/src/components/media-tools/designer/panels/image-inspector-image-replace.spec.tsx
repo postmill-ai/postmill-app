@@ -1,3 +1,4 @@
+import type { DesignerOutput } from '../designer.store';
 import React from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,19 +32,19 @@ const pickerMocks = vi.hoisted(() => ({
 vi.mock('../../use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     pickerMocks.options = options;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
-vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+vi.mock('./use-brand-colors', () => ({ useBrandColors: (): never[] => [] }));
 vi.mock('../elements', () => ({
-  getImageNaturalSize: () => null,
-  useLoadedImage: () => null,
-  probeImageNaturalSize: async () => null,
+  getImageNaturalSize: (): null => null,
+  useLoadedImage: (): null => null,
+  probeImageNaturalSize: async (): Promise<null> => null,
 }));
 vi.mock('../use-preset-preview', () => ({
   usePresetPreview: () => ({ preview: vi.fn(), cancel: vi.fn() }),
 }));
-vi.mock('./cutout-refine-controls', () => ({ CutoutRefineControls: () => null }));
+vi.mock('./cutout-refine-controls', () => ({ CutoutRefineControls: (): null => null }));
 
 const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
@@ -77,7 +78,7 @@ const makeStore = () => {
 };
 
 const image = (store: ReturnType<typeof makeStore>) =>
-  store.getState().doc.outputs[0].children.find((el) => el.id === 'image')!;
+  (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === 'image')!;
 
 const renderInspector = (store: ReturnType<typeof makeStore>) => {
   const selected = image(store);

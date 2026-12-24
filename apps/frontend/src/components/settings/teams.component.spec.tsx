@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
       profile?: { name?: string | null; pictureId?: string | null } | null;
     };
   }>,
-  roles: [] as Array<{ id: string; key: string; name: string }>,
+  roles: [] as Array<{ id: string; key: string; name: string; isSystem: boolean }>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -60,7 +60,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 vi.mock('copy-to-clipboard', () => ({ default: mocks.copy }));
 vi.mock('swr', () => ({
-  default: () => ({ data: mocks.teamData(), mutate: mocks.mutate, isLoading: false, error: undefined }),
+  default: () => ({ data: mocks.teamData(), mutate: mocks.mutate, isLoading: false, error: undefined as undefined }),
 }));
 
 import { TeamsComponent } from './teams.component';
@@ -88,7 +88,7 @@ const member = (id: string, email: string, roleId = 'role-member') => ({
     id,
     email,
     activated: true,
-    profile: { name: email.split('@')[0], pictureId: null },
+    profile: { name: email.split('@')[0], pictureId: null as null },
   },
 });
 
@@ -262,8 +262,8 @@ describe('TeamsComponent', () => {
   it('surfaces a failed role change with the permission error', async () => {
     mocks.members = [member('user-1', 'alice@example.com')];
     mocks.roles = [
-      { id: 'role-member', key: 'member', name: 'Member' },
-      { id: 'role-admin', key: 'admin', name: 'Admin' },
+      { id: 'role-member', key: 'member', name: 'Member', isSystem: true },
+      { id: 'role-admin', key: 'admin', name: 'Admin', isSystem: true },
     ];
     mocks.fetch.mockResolvedValue(
       response({ message: 'You do not have permission to change this user role' }, false, 403)

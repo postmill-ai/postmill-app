@@ -54,15 +54,15 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => (
       openWith: vi.fn(),
       close: pickerCloseMock,
       isOpen: pickerIsOpen,
-      element: null,
+      element: null as null,
     };
   },
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: [] }),
+  default: () => ({ data: [] as never[] }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => null,
+  Composer: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: Object.assign(
@@ -71,7 +71,7 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/close-modal-button', () => ({
-  CloseModalButton: () => null,
+  CloseModalButton: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/files/file-preview-modal', () => ({
   FilePreviewModal: ({ file, onNewPostDraft, onRemoveFromCampaign }: any) => (
@@ -98,8 +98,8 @@ const file = {
   name: 'Hero',
   originalName: 'Hero.png',
   path: 'hero.png',
-  thumbnail: null,
-  alt: null,
+  thumbnail: null as null,
+  alt: null as null,
   createdAt: '2026-01-01T00:00:00Z',
   fileSize: 1234,
 };

@@ -19,19 +19,19 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({
-    status: undefined,
+    status: undefined as undefined,
     isLoading: false,
     operationAvailable: () => true,
     toolAvailable: () => true,
-    tool: () => undefined,
+    tool: (): undefined => undefined,
   }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
-const closestAspectRatioMock = vi.fn(() => '1:1');
+const closestAspectRatioMock = vi.fn((_width: number, _height: number) => '1:1');
 vi.mock('@postmill-ai/frontend/components/media-tools/replicate/aspect-ratio', () => ({
   closestAspectRatio: (width: number, height: number) => closestAspectRatioMock(width, height),
 }));

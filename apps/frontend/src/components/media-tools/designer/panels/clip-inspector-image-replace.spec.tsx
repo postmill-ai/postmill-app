@@ -31,10 +31,10 @@ const pickerMocks = vi.hoisted(() => ({
 vi.mock('../../use-media-picker', () => ({
   useMediaPicker: (options: Record<string, any>) => {
     pickerMocks.options = options;
-    return { open: vi.fn(), close: vi.fn(), element: null };
+    return { open: vi.fn(), close: vi.fn(), element: null as null };
   },
 }));
-vi.mock('./font-family-picker', () => ({ FontFamilyPicker: () => null }));
+vi.mock('./font-family-picker', () => ({ FontFamilyPicker: (): null => null }));
 
 const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({

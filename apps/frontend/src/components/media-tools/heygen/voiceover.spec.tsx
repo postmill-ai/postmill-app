@@ -36,7 +36,7 @@ const voices = [
     name: 'Ava',
     language: 'English',
     gender: 'Female',
-    previewAudio: null,
+    previewAudio: null as null,
     supportPause: false,
     emotionSupport: false,
   },

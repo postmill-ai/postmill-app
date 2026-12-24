@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DesignerElement } from '../designer.store';
+import type { DesignerElement } from './designer.store';
 import { selectedGroupOutlines, selectionGeometryTargets, selectionTargetGeometryPatches } from './group-selection';
 
 const element = (id: string, patch: Partial<DesignerElement> = {}): DesignerElement => ({

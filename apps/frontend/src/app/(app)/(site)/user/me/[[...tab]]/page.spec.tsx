@@ -50,23 +50,23 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
 }));
 
 vi.mock('@hookform/resolvers/class-validator', () => ({
-  classValidatorResolver: () => undefined,
+  classValidatorResolver: (): undefined => undefined,
 }));
 
 vi.mock('@postmill-ai/frontend/components/settings/profile.component', () => ({
-  ProfileComponent: () => null,
+  ProfileComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/settings/metric.component', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/settings/change-password.component', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/settings/notifications/notification-preferences.panel', () => ({
-  NotificationPreferencesPanel: () => null,
+  NotificationPreferencesPanel: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({
-  OverflowTabs: () => null,
+  OverflowTabs: (): null => null,
 }));
 
 const response = (body: unknown) => ({ json: async () => body }) as Response;

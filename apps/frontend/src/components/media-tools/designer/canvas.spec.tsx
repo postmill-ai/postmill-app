@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act } from 'react';
@@ -52,8 +53,8 @@ vi.mock('./use-paint-tools', async (importOriginal) => {
   return {
     ...actual,
     usePaintTools: () => ({
-      selection: null,
-      lassoPoints: null,
+      selection: null as null,
+      lassoPoints: null as null,
       paintNonce: 0,
       ...paintMocks,
     }),
@@ -177,7 +178,7 @@ const effectTextStore = (over: Partial<DesignerElement> = {}) => {
 
 const expectTransformerAuthoringBox = (stage: Konva.Stage, element: DesignerElement) => {
   const transformer = stage.findOne('Transformer') as Konva.Transformer;
-  const node = stage.findOne('#' + element.id)!;
+  const node = stage.findOne<Konva.Shape>('#' + element.id)!;
   transformer.forceUpdate();
   const position = node.getAbsolutePosition();
   const scale = stage.getTransform()
@@ -212,7 +213,7 @@ const renderCanvas = async (
       />
     );
   });
-  return Konva.stages[Konva.stages.length - 1];
+  return Konva.stages[Konva.stages.length - 1] as Konva.Stage;
 };
 
 /**
@@ -335,13 +336,13 @@ describe('DesignerCanvas docked workspace', () => {
 describe('DesignerCanvas crop session', () => {
   it('keeps ratio drafts and Escape cancellation out of the document and history', async () => {
     const store = imageCropStore();
-    const before = store.getState().doc.outputs[0].children[0];
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const history = store.getState().history;
     store.getState().setToolOption('crop', 'ratio', '1:1');
     await renderCanvas(store);
 
     expect(document.querySelector('[data-testid="crop-actions"]')).not.toBeNull();
-    expect(store.getState().doc.outputs[0].children[0]).toBe(before);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toBe(before);
     expect(store.getState().history).toBe(history);
 
     await act(async () => {
@@ -350,7 +351,7 @@ describe('DesignerCanvas crop session', () => {
       );
     });
     expect(store.getState().activeTool).toBe('move');
-    expect(store.getState().doc.outputs[0].children[0]).toBe(before);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toBe(before);
     expect(store.getState().history).toBe(history);
   });
 
@@ -366,7 +367,7 @@ describe('DesignerCanvas crop session', () => {
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       );
     });
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       x: 70,
       y: 30,
       width: 100,
@@ -505,7 +506,7 @@ describe('DesignerCanvas locked path editing', () => {
 
 describe('DesignerCanvas gradient session', () => {
   const drag = async (stage: Konva.Stage, targetId: string, end = { x: 120, y: 30 }) => {
-    const node = stage.findOne('#' + targetId)!;
+    const node = stage.findOne<Konva.Shape>('#' + targetId)!;
     let point = { x: 20, y: 30 };
     vi.spyOn(stage, 'getRelativePointerPosition').mockImplementation(() => point);
     await act(async () => {
@@ -552,8 +553,8 @@ describe('DesignerCanvas gradient session', () => {
     await act(async () => {
       document.querySelector('[data-testid="gradient-actions"] button:first-child')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'moving')?.fillGradient).toMatchObject(configured);
-    expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'unintended-text')?.fillGradient).toBeUndefined();
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.find((element) => element.id === 'moving')?.fillGradient).toMatchObject(configured);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children.find((element) => element.id === 'unintended-text')?.fillGradient).toBeUndefined();
     expect(store.getState().history.length).toBe(historyBefore + 1);
     expect(store.getState().historyLabels.at(-1)).toBe('apply_gradient');
     await act(async () => store.getState().undo());
@@ -578,7 +579,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('snaps the Konva node synchronously and commits it when release shares the frame', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const historyDepth = store.getState().history.length;
 
     await act(async () => {
@@ -587,12 +588,12 @@ describe('DesignerCanvas gesture wiring', () => {
       node.position({ x: 4, y: 30 });
       layer.fire('dragmove', { target: node });
       expect(node.x()).toBe(0);
-      expect(store.getState().doc.outputs[0].children[0].x).toBe(20);
+      expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(20);
       expect(frames.size).toBe(1);
       layer.fire('dragend', { target: node });
     });
 
-    expect(store.getState().doc.outputs[0].children[0].x).toBe(0);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].x).toBe(0);
     expect(store.getState().history).toHaveLength(historyDepth + 1);
     expect(store.getState().historyLabels.at(-1)).toBe('move_layer');
     expect(store.getState().gestureDepth).toBe(0);
@@ -602,7 +603,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('stores the plural move key for a multi-selection drag', async () => {
     const store = groupedStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const layer = node.getLayer()!;
 
     await act(async () => {
@@ -618,7 +619,7 @@ describe('DesignerCanvas gesture wiring', () => {
     const store = shapeStore();
     store.getState().setSelectedIds([]);
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const layer = node.getLayer()!;
 
     await act(async () => {
@@ -633,7 +634,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('brackets Transformer work and commits baked geometry once', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
     expect(transformer.nodes()).toContain(node);
     const historyDepth = store.getState().history.length;
@@ -648,7 +649,7 @@ describe('DesignerCanvas gesture wiring', () => {
       await Promise.resolve();
     });
 
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(element).toMatchObject({ width: 200, height: 120 });
     expect(node.scaleX()).toBe(1);
     expect(node.scaleY()).toBe(1);
@@ -660,7 +661,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('labels a rotation-only transform as rotate_layer', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
 
     await act(async () => {
@@ -672,7 +673,7 @@ describe('DesignerCanvas gesture wiring', () => {
       await Promise.resolve();
     });
 
-    expect(store.getState().doc.outputs[0].children[0].rotation).toBe(35);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].rotation).toBe(35);
     expect(store.getState().historyLabels.at(-1)).toBe('rotate_layer');
   });
   it('ends a transformend with no target or transformer nodes without throwing', async () => {
@@ -722,7 +723,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('commits in-flight geometry when the Transformer unmounts mid-drag', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
     const historyDepth = store.getState().history.length;
     const unhandled = captureUnhandledRejections();
@@ -752,7 +753,7 @@ describe('DesignerCanvas gesture wiring', () => {
     }
 
     expect(unhandled.rejections).toEqual([]);
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     expect(element).toMatchObject({ width: 200, height: 120 });
     expect(node.scaleX()).toBe(1);
     expect(node.scaleY()).toBe(1);
@@ -765,7 +766,7 @@ describe('DesignerCanvas gesture wiring', () => {
     const store = groupedStore();
     const stage = await renderCanvas(store);
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
-    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.type === 'group')!;
 
     expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
     expect(transformer.nodes().some((node) => node.id() === group.id)).toBe(false);
@@ -788,7 +789,7 @@ describe('DesignerCanvas gesture wiring', () => {
 
   it('does not bind Transformer handles to members of a locked group', async () => {
     const store = groupedStore();
-    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.type === 'group')!;
     store.getState().updateElement(group.id, { locked: true });
     const stage = await renderCanvas(store);
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
@@ -804,7 +805,7 @@ describe('DesignerCanvas gesture wiring', () => {
   it('does not snap a selected group to its own members or containers', async () => {
     const store = groupedStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#moving')!;
+    const node = stage.findOne<Konva.Shape>('#moving')!;
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
 
     await act(async () => {
@@ -815,7 +816,7 @@ describe('DesignerCanvas gesture wiring', () => {
 
     expect(node.x()).toBe(295);
     expect(store.getState().selectedIds).toEqual([
-      store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!.id,
+      (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.type === 'group')!.id,
     ]);
   });
 
@@ -831,7 +832,7 @@ describe('DesignerCanvas gesture wiring', () => {
     });
     const stage = await renderCanvas(store);
     const fire = async (id: string) => {
-      const node = stage.findOne('#' + id)!;
+      const node = stage.findOne<Konva.Shape>('#' + id)!;
       await act(async () => {
         node.fire('contextmenu', {
           evt: new MouseEvent('contextmenu', { button: 2, clientX: 10, clientY: 10, cancelable: true }),
@@ -855,10 +856,10 @@ describe('DesignerCanvas effect selection bounds', () => {
       textShadow: { color: '#00000080', blur: 12, offsetX: 10, offsetY: 8 },
       textStroke: { color: '#000000', width: 6 },
     });
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const stage = await renderCanvas(store);
 
-    expect(stage.findOne('#effect-text')!.className).toBe('TextPath');
+    expect(stage.findOne<Konva.Shape>('#effect-text')!.className).toBe('TextPath');
     expectTransformerAuthoringBox(stage, element);
   });
 
@@ -870,13 +871,13 @@ describe('DesignerCanvas effect selection bounds', () => {
     }) as DesignerElement;
     store.getState().addElement(text('curved', { curve: 80 }));
     store.getState().addElement(text('plain', { y: 330, text: 'Plain' }));
-    const ids = store.getState().doc.outputs[0].children.map((el) => el.id);
+    const ids = (store.getState().doc.outputs[0] as DesignerOutput).children.map((el) => el.id);
     store.getState().groupSelection(ids);
-    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    const group = (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.type === 'group')!;
     store.getState().updateElement(group.id, { opacity: 0.5 });
     const stage = await renderCanvas(store);
 
-    const curved = stage.findOne('#' + ids[0]) as Konva.TextPath;
+    const curved = stage.findOne<Konva.Shape>('#' + ids[0]) as Konva.TextPath;
     const glyphs = Konva.TextPath.prototype.getSelfRect.call(curved);
     let buffer: { x: number; y: number } | undefined;
     for (let node = curved.getParent(); node && !buffer; node = node.getParent()) {
@@ -895,7 +896,7 @@ describe('DesignerCanvas effect selection bounds', () => {
     const store = effectTextStore({
       textShadow: { color: '#00000080', blur: 18, offsetX: 16, offsetY: 12 },
     });
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const stage = await renderCanvas(store);
 
     expectTransformerAuthoringBox(stage, element);
@@ -908,7 +909,7 @@ describe('DesignerCanvas effect selection bounds', () => {
         { type: 'extrusion', color: '#123456', opacity: 0.8, depth: 24, angle: 45 },
       ],
     });
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const stage = await renderCanvas(store);
 
     expectTransformerAuthoringBox(stage, element);
@@ -922,9 +923,9 @@ describe('DesignerCanvas effect selection bounds', () => {
   it('does not let a thick shape stroke expand the selection box', async () => {
     const store = shapeStore();
     store.getState().updateElement('moving', { stroke: '#000000', strokeWidth: 24 });
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const stage = await renderCanvas(store);
-    const shape = stage.findOne('#moving')!;
+    const shape = stage.findOne<Konva.Shape>('#moving')!;
 
     expect(shape.getClientRect({ skipTransform: true, skipShadow: true }).x).toBeLessThan(0);
     expectTransformerAuthoringBox(stage, element);
@@ -937,9 +938,9 @@ describe('DesignerCanvas effect selection bounds', () => {
       textShadow: { color: '#00000080', blur: 8, offsetX: 4, offsetY: 4 },
       textStroke: { color: '#000000', width: 4 },
     });
-    const element = store.getState().doc.outputs[0].children[0];
+    const element = (store.getState().doc.outputs[0] as DesignerOutput).children[0];
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#effect-text')!;
+    const node = stage.findOne<Konva.Shape>('#effect-text')!;
     const transformer = stage.findOne('Transformer') as Konva.Transformer;
 
     expectTransformerAuthoringBox(stage, element);
@@ -952,7 +953,7 @@ describe('DesignerCanvas effect selection bounds', () => {
       await Promise.resolve();
     });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       x: 40,
       y: 50,
       width: 288,
@@ -1011,7 +1012,7 @@ describe('DesignerCanvas stock drops', () => {
     const store = imageStore();
     const onInsertMedia = vi.fn().mockResolvedValue(undefined);
     const stage = await renderCanvas(store, onInsertMedia);
-    const node = stage.findOne('#target-image')!;
+    const node = stage.findOne<Konva.Shape>('#target-image')!;
     vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
@@ -1031,8 +1032,8 @@ describe('DesignerCanvas stock drops', () => {
       await Promise.resolve();
     });
 
-    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       id: 'target-image', src: 'https://cdn.example.test/replacement.png',
       naturalWidth: 1600, naturalHeight: 800,
     });
@@ -1048,7 +1049,7 @@ describe('DesignerCanvas stock drops', () => {
       width: 1600, height: 800, type: 'image',
     });
     const stage = await renderCanvas(store, onInsertMedia);
-    const node = stage.findOne('#target-image')!;
+    const node = stage.findOne<Konva.Shape>('#target-image')!;
     vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
@@ -1073,8 +1074,8 @@ describe('DesignerCanvas stock drops', () => {
     expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
       source: 'stock', id: 'vecteezy-1', stockSource: 'vecteezy', stockType: 'photo',
     }));
-    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toHaveLength(1);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       id: 'target-image', src: '/uploads/licensed.png', fileId: 'licensed-1',
       naturalWidth: 1600, naturalHeight: 800,
     });
@@ -1089,7 +1090,7 @@ describe('DesignerCanvas stock drops', () => {
       resolveImport = resolve;
     }));
     const stage = await renderCanvas(store, onInsertMedia);
-    const node = stage.findOne('#target-image')!;
+    const node = stage.findOne<Konva.Shape>('#target-image')!;
     vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
@@ -1120,7 +1121,7 @@ describe('DesignerCanvas stock drops', () => {
       await Promise.resolve();
     });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       id: 'target-image', src: '/old.png', fileId: 'old-file',
     });
     expect(toasterShow).toHaveBeenCalledWith(
@@ -1141,7 +1142,7 @@ describe('DesignerCanvas stock drops', () => {
     const onInsertMedia = vi.fn().mockResolvedValue(undefined);
     mediaImportMocks.importStock.mockRejectedValue(new Error('Import unavailable'));
     const stage = await renderCanvas(store, onInsertMedia);
-    const node = stage.findOne('#target-image')!;
+    const node = stage.findOne<Konva.Shape>('#target-image')!;
     vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
@@ -1163,7 +1164,7 @@ describe('DesignerCanvas stock drops', () => {
       await Promise.resolve();
     });
 
-    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0]).toMatchObject({
       id: 'target-image', src: '/old.png', fileId: 'old-file',
     });
   });
@@ -1172,7 +1173,7 @@ describe('DesignerCanvas stock drops', () => {
     const store = imageStore();
     const onInsertMedia = vi.fn().mockResolvedValue(undefined);
     const stage = await renderCanvas(store, onInsertMedia);
-    vi.spyOn(stage, 'getIntersection').mockReturnValue(stage.findOne('#target-image')!);
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(stage.findOne<Konva.Shape>('#target-image')!);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
       url: 'https://cdn.example.test/insert.png', width: 100, height: 100,
@@ -1189,7 +1190,7 @@ describe('DesignerCanvas stock drops', () => {
       fireEvent(container, event);
     });
 
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/old.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/old.png');
     expect(onInsertMedia).toHaveBeenCalledWith('image', expect.objectContaining({
       url: 'https://cdn.example.test/insert.png',
     }), expect.anything());
@@ -1203,7 +1204,7 @@ describe('DesignerCanvas stock drops', () => {
     const store = imageStore();
     const onInsertMedia = vi.fn().mockResolvedValue(undefined);
     const stage = await renderCanvas(store, onInsertMedia);
-    vi.spyOn(stage, 'getIntersection').mockReturnValue(stage.findOne('#target-image')!);
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(stage.findOne<Konva.Shape>('#target-image')!);
     const data = new Map<string, string>();
     writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, kind, {
       url: `https://cdn.example.test/${kind}`, width: 100, height: 100,
@@ -1218,14 +1219,14 @@ describe('DesignerCanvas stock drops', () => {
       });
     });
 
-    expect(store.getState().doc.outputs[0].children[0].src).toBe('/old.png');
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children[0].src).toBe('/old.png');
     expect(onInsertMedia).toHaveBeenCalledWith(kind, expect.objectContaining({ type: mediaType }), expect.anything());
   });
 
   it('previews the target bounds and Drop to replace label during dragover', async () => {
     const store = imageStore();
     const stage = await renderCanvas(store);
-    const node = stage.findOne('#target-image')!;
+    const node = stage.findOne<Konva.Shape>('#target-image')!;
     vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
 
     await act(async () => {
@@ -1338,7 +1339,7 @@ describe('DesignerCanvas safe-zone overlays', () => {
         <DesignerCanvas store={store} showRulers={false} showSafeZones safeZonePreset="ig-story" />
       );
     });
-    const stage = Konva.stages[Konva.stages.length - 1];
+    const stage = Konva.stages[Konva.stages.length - 1] as Konva.Stage;
     await act(async () => {
       store.getState().setZoom(0.5);
     });
@@ -1424,7 +1425,7 @@ describe('DesignerCanvas viewport controls', () => {
 describe('DesignerCanvas group nudge', () => {
   it('moves each visible member once and leaves the placeholder untouched', async () => {
     const store = groupedStore();
-    const before = store.getState().doc.outputs[0].children;
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children;
     const group = before.find((element) => element.type === 'group')!;
     store.getState().setSelectedIds([group.id, 'moving']);
     const historyLength = store.getState().history.length;
@@ -1433,12 +1434,12 @@ describe('DesignerCanvas group nudge', () => {
 
     fireEvent.keyDown(canvas, { key: 'ArrowRight', shiftKey: true });
 
-    const after = store.getState().doc.outputs[0].children;
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
     expect(after.find((element) => element.id === 'moving')).toMatchObject({ x: 30, y: 30 });
     expect(after.find((element) => element.id === 'sibling')).toMatchObject({ x: 310, y: 40 });
     expect(after.find((element) => element.id === group.id)).toMatchObject({ x: 0, y: 0, width: 0 });
     expect(store.getState().history).toHaveLength(historyLength + 1);
     act(() => store.getState().undo());
-    expect(store.getState().doc.outputs[0].children).toEqual(before);
+    expect((store.getState().doc.outputs[0] as DesignerOutput).children).toEqual(before);
   });
 });

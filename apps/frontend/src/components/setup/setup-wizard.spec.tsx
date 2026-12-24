@@ -34,7 +34,7 @@ vi.mock('swr', () => ({
   default: (key: string) => {
     if (key === '/dashboard/summary') return { data: summaryData, mutate: vi.fn() };
     if (key === '/settings/roles/me' && permissionsError) {
-      return { data: undefined, error: new Error('boom'), isLoading: false, mutate: vi.fn() };
+      return { data: undefined as undefined, error: new Error('boom'), isLoading: false, mutate: vi.fn() };
     }
     return { data: permissionsData, mutate: vi.fn() };
   },

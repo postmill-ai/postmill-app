@@ -62,11 +62,11 @@ vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal', () => ({
-  CreateEditCampaignModal: () => null,
+  CreateEditCampaignModal: (): null => null,
 }));
 
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
-  CopyCampaignModal: () => null,
+  CopyCampaignModal: (): null => null,
 }));
 
 import { DashboardHeader } from './dashboard-header';

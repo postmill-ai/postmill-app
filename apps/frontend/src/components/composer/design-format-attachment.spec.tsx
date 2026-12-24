@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesignFormatAttachments } from './design-format-attachment';
 import { useLaunchStore } from './store';
+import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 
 const openModal = vi.fn();
 const useDesignExportedFormatsMock = vi.fn();
@@ -87,7 +88,7 @@ describe('DesignFormatAttachment', () => {
   it("uses the platform rather than Joe's Bakery for mapping and modal labels", () => {
     useLaunchStore.getState().reset();
     useLaunchStore.getState().addOrRemoveSelectedIntegration(
-      { id: 'ig-channel', identifier: 'instagram', name: "Joe's Bakery" },
+      { id: 'ig-channel', identifier: 'instagram', name: "Joe's Bakery" } as Integrations,
       {},
     );
     const { container } = render(

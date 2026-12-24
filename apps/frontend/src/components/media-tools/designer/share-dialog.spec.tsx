@@ -47,9 +47,9 @@ const existingShare = (overrides: Record<string, unknown> = {}) => ({
   enabled: true,
   commentsEnabled: true,
   expiresAt: '2027-01-15T23:59:59.000Z',
-  approvedAt: null,
-  approvedBy: null,
-  comments: [],
+  approvedAt: null as null,
+  approvedBy: null as null,
+  comments: [] as never[],
   ...overrides,
 });
 

@@ -6,9 +6,9 @@ const mocks = vi.hoisted(() => ({
   roots: [] as { render: ReturnType<typeof vi.fn>; unmount: ReturnType<typeof vi.fn> }[],
   stages: [] as Record<string, unknown>[],
   elements: [] as Record<string, unknown>[],
-  capture: vi.fn(() => 'data:image/jpeg;base64,preview'),
+  capture: vi.fn((_canvas: HTMLCanvasElement, _maxDim?: number) => 'data:image/jpeg;base64,preview'),
   texture: vi.fn(() => ({ fill: 'texture' })),
-  background: vi.fn(() => null),
+  background: vi.fn((_props: Record<string, unknown>) => null),
 }));
 
 vi.mock('react-dom/client', async () => {
@@ -39,12 +39,12 @@ vi.mock('react-konva', async () => {
   return {
     Stage,
     Layer: ({ children }: { children: React.ReactNode }) => children,
-    Rect: () => null,
+    Rect: (): null => null,
   };
 });
 
 vi.mock('./elements', () => ({
-  CanvasElements: (props: Record<string, unknown>) => {
+  CanvasElements: (props: Record<string, unknown>): null => {
     mocks.elements.push(props);
     return null;
   },
@@ -205,7 +205,7 @@ describe('output thumbnail render lifecycles', () => {
 
   it('renders library documents from output 0 page 1 rather than the active editor output', async () => {
     const first = output();
-    const second = { ...output(), id: 'second', width: 400, height: 400, children: [] };
+    const second = { ...output(), id: 'second', width: 400, height: 400, children: [] as never[] };
     const pending = renderDesignLibraryPreview({
       mode: 'image',
       outputs: [first, second],

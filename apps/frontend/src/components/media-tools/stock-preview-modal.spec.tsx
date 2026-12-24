@@ -9,7 +9,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
+vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: (): null => null }));
 
 const mockFetch = vi.fn();
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -27,7 +27,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => null,
+  Composer: (): null => null,
 }));
 
 const mockImportStock = vi.fn();

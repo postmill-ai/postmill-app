@@ -37,14 +37,14 @@ const profile = {
   id: 'org-1',
   name: 'Acme',
   addressLine1: '1 Market St',
-  addressLine2: null,
+  addressLine2: null as null,
   city: 'Springfield',
-  region: null,
-  postalCode: null,
+  region: null as null,
+  postalCode: null as null,
   country: 'United States',
-  phone: null,
-  primaryContactName: null,
-  primaryContactEmail: null,
+  phone: null as null,
+  primaryContactName: null as null,
+  primaryContactEmail: null as null,
 };
 const response = (body: unknown, ok = true) => ({ ok, json: vi.fn(async () => body) });
 

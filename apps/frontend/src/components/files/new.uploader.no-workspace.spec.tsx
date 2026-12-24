@@ -63,7 +63,7 @@ vi.mock('@uppy/core', () => {
       return {
         files: this.files,
         currentUploads: this.currentUploads,
-        info: [],
+        info: [] as never[],
       };
     }
 
@@ -77,7 +77,7 @@ vi.mock('@uppy/core', () => {
 
     once() {}
 
-    getPlugin() { return undefined; }
+    getPlugin(): undefined { return undefined; }
 
     info() {}
 
@@ -100,7 +100,7 @@ vi.mock('@uppy/compressor', () => ({
 }));
 
 vi.mock('@uppy/react', () => ({
-  Dashboard: () => null,
+  Dashboard: (): null => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
@@ -168,13 +168,12 @@ const limits = {
 };
 
 const saveMediaResponse = (status: number, body: Record<string, unknown>): any => {
-  const res = {
+  return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
+    clone: () => saveMediaResponse(status, body),
   };
-  res.clone = () => saveMediaResponse(status, body);
-  return res;
 };
 
 const noWorkspaceResponse = () =>
@@ -192,7 +191,7 @@ const transloaditBatch = (
     meta: { addedOrder: String(order) },
     response: { body: {} },
   })),
-  failed: [],
+  failed: [] as never[],
   transloadit: [
     {
       results: {
@@ -222,7 +221,7 @@ const savedMedia = (id: string, name: string) => ({
   name,
   originalName: name,
   path: `/uploads/${name}`,
-  thumbnail: null,
+  thumbnail: null as null,
   type: 'image',
 });
 
@@ -1046,7 +1045,7 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
       type: 'image/png',
       size: 100,
       meta: {},
-      progress: { uploadStarted: null, uploadComplete: false },
+      progress: { uploadStarted: null as number | null, uploadComplete: false },
     };
     uppy.files['file-2'] = queued;
     await act(async () => {

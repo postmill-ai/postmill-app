@@ -20,7 +20,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: permissionsResolved, hasPermission: mockHasPermission }),
 }));
 
-const budgetResponse = { monthlyCap: 10, dailyCap: null, alertThresholdPct: 0.8 };
+const budgetResponse = { monthlyCap: 10, dailyCap: null as null, alertThresholdPct: 0.8 };
 
 const fetchImpl = (url: unknown, init?: { method?: string }) => {
   if (url === '/settings/ai/budget' && !init?.method) {

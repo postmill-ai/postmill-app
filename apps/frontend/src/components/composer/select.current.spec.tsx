@@ -10,6 +10,7 @@ import {
 } from '@testing-library/react';
 import { SelectCurrent } from './select.current';
 import { useLaunchStore } from './store';
+import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 
 const decisionOpen = vi.hoisted(() => vi.fn());
 
@@ -47,7 +48,7 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
   ),
 }));
 
-const integration = {
+const integration: Integrations = {
   id: 'instagram-1',
   name: 'Postmill AI',
   identifier: 'instagram',
@@ -58,6 +59,10 @@ const integration = {
   editor: 'normal' as const,
   display: 'Postmill AI',
   type: 'social',
+  changeProfilePicture: false,
+  additionalSettings: '',
+  changeNickName: false,
+  time: [],
 };
 
 describe('SelectCurrent', () => {

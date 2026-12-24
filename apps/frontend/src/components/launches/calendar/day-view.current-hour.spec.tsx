@@ -23,8 +23,8 @@ vi.mock('./context', () => ({
   useCalendar: () => ({
     startDate: '2026-11-16',
     endDate: '2026-11-22',
-    integrations: [],
-    posts: [],
+    integrations: [] as never[],
+    posts: [] as never[],
     timezone: 'America/New_York',
   }),
 }));

@@ -39,7 +39,7 @@ let mediaPickerOnSelect: ((item: unknown) => void) | null = null;
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (opts: { onSelect: (item: unknown) => void }) => {
     mediaPickerOnSelect = opts.onSelect;
-    return { open: vi.fn(), element: null };
+    return { open: vi.fn(), element: null as null };
   },
 }));
 
@@ -59,7 +59,7 @@ const VOICES = {
       name: 'Aria',
       language: 'English',
       gender: 'Female',
-      previewAudio: null,
+      previewAudio: null as null,
       supportPause: false,
       emotionSupport: false,
     },

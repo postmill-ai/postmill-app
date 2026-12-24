@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FILTER_DESCRIPTORS } from '@postmill-ai/nestjs-libraries/media/designer-doc/filter-descriptors';
@@ -62,7 +63,7 @@ describe('Filter ▸ Last Filter command label', () => {
       id: '', type: 'shape', shape: 'rect', x: 0, y: 0, width: 10, height: 10,
       rotation: 0, opacity: 1, locked: false, hidden: false,
     });
-    store.getState().setSelectedIds([store.getState().doc.outputs[0].children[0].id]);
+    store.getState().setSelectedIds([(store.getState().doc.outputs[0] as DesignerOutput).children[0].id]);
 
     const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
     expect(result.current.lastFilterKey()).toBe('designer_last_filter');

@@ -15,7 +15,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: () => ({ open: vi.fn(), element: null as null }),
 }));
 
 const fetchMock = vi.fn();
@@ -239,7 +239,7 @@ describe('CompactStudio (descriptor provider)', () => {
       status: 'completed',
       artifactUrl: '/uploads/old.mp4',
       fileId: 'file-old',
-      error: null,
+      error: null as null,
       createdAt: '2026-10-19T00:00:00.000Z',
     };
     jobsPayload = [oldJob];

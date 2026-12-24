@@ -1,3 +1,4 @@
+import type { DesignerOutput } from './designer.store';
 import { describe, expect, it, vi } from 'vitest';
 import { createDesignerStore } from './designer.store';
 import { runGestureCommit } from './gesture-lifecycle';
@@ -48,7 +49,7 @@ describe('runGestureCommit', () => {
       locked: false,
       hidden: false,
     });
-    const id = store.getState().doc.outputs[0].children[0].id;
+    const id = (store.getState().doc.outputs[0] as DesignerOutput).children[0].id;
     const depth = store.getState().history.length;
     store.getState().beginGesture();
 

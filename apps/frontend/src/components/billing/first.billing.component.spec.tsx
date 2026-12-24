@@ -45,7 +45,7 @@ const renderWithAppRetryPolicy = () =>
   );
 
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (): null => null }),
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mocks.fetch,
@@ -62,7 +62,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => mocks.permissions,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/dubAnalytics', () => ({
-  useDubClickId: () => null,
+  useDubClickId: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
@@ -85,35 +85,35 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));
 vi.mock('react-use-cookie', () => ({ default: () => ['', vi.fn()] }));
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
-vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: () => null }));
+vi.mock('next/dynamic', () => ({ default: () => (): null => null }));
+vi.mock('@postmill-ai/react/helpers/safe.image', () => ({ default: (): null => null }));
 vi.mock('@stripe/stripe-js', () => ({
   loadStripe: () => Promise.resolve({}),
 }));
 vi.mock('@postmill-ai/frontend/components/ui/logo-text.component', () => ({
-  LogoTextComponent: () => null,
+  LogoTextComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/organization.selector', () => ({
   OrganizationSelector: () => <div data-testid="organization-selector" />,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/language.component', () => ({
-  LanguageComponent: () => null,
+  LanguageComponent: (): null => null,
 }));
 vi.mock(
   '@postmill-ai/frontend/components/new-layout/sentry.feedback.component',
-  () => ({ AttachToFeedbackIcon: () => null }),
+  () => ({ AttachToFeedbackIcon: (): null => null }),
 );
 vi.mock('@postmill-ai/frontend/components/notifications/notification.component', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/logout.component', () => ({
   LogoutComponent: () => <button type="button">Logout from Postmill</button>,
 }));
 vi.mock('@postmill-ai/frontend/components/developer/developer.icon.component', () => ({
-  DeveloperIconComponent: () => null,
+  DeveloperIconComponent: (): null => null,
 }));
 vi.mock('@postmill-ai/frontend/components/billing/faq.component', () => ({
-  FAQComponent: () => null,
+  FAQComponent: (): null => null,
 }));
 
 beforeEach(() => {
