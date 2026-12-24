@@ -6140,6 +6140,7 @@
   "sell_retention_days_other": "{{count}}日間",
   "sell_retention_video_days_one": "動画の送信では{{count}}日間",
   "sell_retention_video_days_other": "動画の送信では{{count}}日間",
+  "sell_retention_window": "{{days}}（{{videoDays}}）",
   "sell_format_one": "形式",
   "sell_format_other": "形式",
   "sell_job_error_inngest_health": "バックグラウンドジョブシステム（Inngest）の状態を確認できませんでした。再試行し、繰り返し発生する場合は管理者に確認を依頼してください。",

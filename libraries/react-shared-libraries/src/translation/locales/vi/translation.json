@@ -6140,6 +6140,7 @@
   "sell_retention_days_other": "{{count}} ngày",
   "sell_retention_video_days_one": "{{count}} ngày đối với lượt gửi video",
   "sell_retention_video_days_other": "{{count}} ngày đối với lượt gửi video",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "định dạng",
   "sell_format_other": "định dạng",
   "sell_job_error_inngest_health": "Không thể kiểm tra tình trạng hoạt động của hệ thống tác vụ nền (Inngest). Hãy thử lại, và nhờ quản trị viên kiểm tra nếu lỗi tiếp tục xảy ra.",

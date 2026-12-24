@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import i18next from 'i18next';
 import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
+import ja from '@postmill-ai/react/translation/locales/ja/translation.json';
 import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 import { copyCountLabel, pageCountLabel } from './sell-design-form';
 import { sellDesignRetentionWindow } from './sell-design-retention';
 
-type Locale = 'ar' | 'en' | 'pl' | 'ru';
+type Locale = 'ar' | 'en' | 'ja' | 'pl' | 'ru';
 
-const translations: Record<Locale, Record<string, string>> = { ar, en, pl, ru };
+const translations: Record<Locale, Record<string, string>> = { ar, en, ja, pl, ru };
 
 const instance = async (locale: Locale) => {
   const i18n = i18next.createInstance();
@@ -193,7 +194,7 @@ const retentionCases: Array<{ locale: Locale; expected: Record<number, string> }
     expected: {
       0: '0 يوم (0 يوم لعمليات إرسال الفيديو)',
       1: '1 يوم (1 يوم لعمليات إرسال الفيديو)',
-      2: '2 يومان (2 يومان لعمليات إرسال الفيديو)',
+      2: '2 يومين (2 يومين لعمليات إرسال الفيديو)',
       3: '3 أيام (3 أيام لعمليات إرسال الفيديو)',
       11: '11 يومًا (11 يومًا لعمليات إرسال الفيديو)',
       100: '100 يوم (100 يوم لعمليات إرسال الفيديو)',
@@ -236,5 +237,14 @@ describe('Sell Design retention window plurals', () => {
     expect(sellDesignRetentionWindow(i18n.t, 1, 2)).toBe(
       '1 day (2 days for video submissions)',
     );
+  });
+
+  it('uses the translated Japanese wrapper in the host sentence', async () => {
+    const i18n = await instance('ja');
+    const retention = sellDesignRetentionWindow(i18n.t, 7, 35);
+    expect(retention).toBe('7日間（動画の送信では35日間）');
+    expect(
+      i18n.t('sell_error_store_validation_unknown', { retention }),
+    ).toContain('ファイルは7日間（動画の送信では35日間）保存されます。');
   });
 });

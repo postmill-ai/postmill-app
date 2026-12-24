@@ -6140,6 +6140,7 @@
   "sell_retention_days_other": "{{count}} gün",
   "sell_retention_video_days_one": "video gönderimleri için {{count}} gün",
   "sell_retention_video_days_other": "video gönderimleri için {{count}} gün",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "format",
   "sell_format_other": "formatlar",
   "sell_job_error_inngest_health": "Arka plan iş sisteminin (Inngest) durumu kontrol edilemedi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden incelemesini isteyin.",

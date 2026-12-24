@@ -6147,6 +6147,7 @@
   "sell_retention_days_other": "{{count}} giorni",
   "sell_retention_video_days_one": "{{count}} giorno per gli invii video",
   "sell_retention_video_days_other": "{{count}} giorni per gli invii video",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "formato",
   "sell_format_other": "formati",
   "sell_job_error_inngest_health": "Non è stato possibile verificare lo stato del sistema di job in background (Inngest). Riprova e, se il problema si ripete, chiedi a un amministratore di controllarlo.",

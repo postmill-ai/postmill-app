@@ -6147,6 +6147,7 @@
   "sell_retention_days_other": "{{count}} días",
   "sell_retention_video_days_one": "{{count}} día para envíos de video",
   "sell_retention_video_days_other": "{{count}} días para envíos de video",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "formato",
   "sell_format_other": "formatos",
   "sell_job_error_inngest_health": "No se pudo comprobar el estado del sistema de tareas en segundo plano (Inngest). Inténtalo de nuevo y, si el problema se repite, pide a un administrador que lo revise.",

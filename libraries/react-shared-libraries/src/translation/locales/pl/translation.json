@@ -6220,6 +6220,7 @@
   "sell_retention_video_days_few": "{{count}} dni dla zgłoszeń wideo",
   "sell_retention_video_days_many": "{{count}} dni dla zgłoszeń wideo",
   "sell_retention_video_days_other": "{{count}} dni dla zgłoszeń wideo",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "format",
   "sell_format_few": "formaty",
   "sell_format_many": "formatów",

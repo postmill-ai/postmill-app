@@ -6208,6 +6208,7 @@
   "sell_retention_video_days_few": "{{count}} дня для видео",
   "sell_retention_video_days_many": "{{count}} дней для видео",
   "sell_retention_video_days_other": "{{count}} дней для видео",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "формат",
   "sell_format_few": "формата",
   "sell_format_many": "форматов",

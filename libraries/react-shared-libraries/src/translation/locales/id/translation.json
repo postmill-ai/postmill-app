@@ -6140,6 +6140,7 @@
   "sell_retention_days_other": "{{count}} hari",
   "sell_retention_video_days_one": "{{count}} hari untuk pengiriman video",
   "sell_retention_video_days_other": "{{count}} hari untuk pengiriman video",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "format",
   "sell_format_other": "format",
   "sell_job_error_inngest_health": "Kesehatan sistem tugas latar belakang (Inngest) tidak dapat diperiksa. Coba lagi, dan minta administrator untuk meninjaunya jika masalah berulang.",

@@ -6140,6 +6140,7 @@
   "sell_retention_days_other": "{{count}} Tage",
   "sell_retention_video_days_one": "{{count}} Tag bei Videoübermittlungen",
   "sell_retention_video_days_other": "{{count}} Tage bei Videoübermittlungen",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "Format",
   "sell_format_other": "Formate",
   "sell_job_error_inngest_health": "Der Zustand des Hintergrund-Jobsystems (Inngest) konnte nicht geprüft werden. Versuchen Sie es erneut und bitten Sie einen Administrator, es zu prüfen, wenn sich das wiederholt.",

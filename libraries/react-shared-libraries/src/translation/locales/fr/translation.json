@@ -6147,6 +6147,7 @@
   "sell_retention_days_other": "{{count}} jours",
   "sell_retention_video_days_one": "{{count}} jour pour les soumissions vidéo",
   "sell_retention_video_days_other": "{{count}} jours pour les soumissions vidéo",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "format",
   "sell_format_other": "formats",
   "sell_job_error_inngest_health": "Impossible de vérifier l’état du système de tâches en arrière-plan (Inngest). Réessayez, et demandez à un administrateur de l’examiner si le problème se répète.",

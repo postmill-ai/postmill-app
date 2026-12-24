@@ -6152,6 +6152,7 @@
   "sell_retention_days_other": "{{count}} days",
   "sell_retention_video_days_one": "{{count}} day for video submissions",
   "sell_retention_video_days_other": "{{count}} days for video submissions",
+  "sell_retention_window": "{{days}} ({{videoDays}})",
   "sell_format_one": "format",
   "sell_format_other": "formats",
   "sell_job_error_inngest_health": "The background job system (Inngest) health could not be checked. Retry, and ask an administrator to review it if this repeats.",
