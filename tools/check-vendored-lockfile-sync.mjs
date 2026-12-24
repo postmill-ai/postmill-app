@@ -81,7 +81,14 @@ for (const ref of refs) {
 
 if (!upstreamFiles) {
   const missing = refs
-    .map((ref) => `${ref}: ${missingByRef.get(ref)?.join(', ') || 'none'}`)
+    .map((ref) => {
+      const missingFiles = missingByRef.get(ref);
+      const detail =
+        missingFiles.length === FILES.length
+          ? 'ref not found or has none of the files'
+          : missingFiles.join(', ');
+      return `${ref}: ${detail}`;
+    })
     .join('; ');
   throw new Error(
     `Could not find the vendored lockfile tools in ${upstreamRepository}; missing by ref: ${missing}`,
