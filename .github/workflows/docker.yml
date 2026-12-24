@@ -39,7 +39,6 @@ jobs:
   build:
     name: ${{ matrix.name }}-image
     needs: plan
-    if: needs.plan.outputs.images != '' && needs.plan.outputs.images != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
