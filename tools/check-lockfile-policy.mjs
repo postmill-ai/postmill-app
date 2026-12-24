@@ -36,10 +36,15 @@ export function parsePackageKey(key) {
   return { name, version, id: `${name}@${version}` };
 }
 
-function packageEntries(lockfileText) {
-  const packages = parseLockfilePackages(lockfileText);
+function packageEntries(lockfileText, lockfilePath = 'pnpm-lock.yaml') {
+  let packages;
+  try {
+    packages = parseLockfilePackages(lockfileText);
+  } catch (error) {
+    throw new Error(`${lockfilePath}: ${error.message}`, { cause: error });
+  }
   if (!packages || Object.keys(packages).length === 0) {
-    throw new Error('pnpm-lock.yaml has no packages object');
+    throw new Error(`${lockfilePath} has no packages object`);
   }
   return Object.entries(packages);
 }
@@ -55,9 +60,9 @@ function resolutionSignature(entry) {
   });
 }
 
-export function changedPackageVersions(baseLockfileText, currentLockfileText) {
+export function changedPackageVersions(baseLockfileText, currentLockfileText, lockfilePath = 'pnpm-lock.yaml') {
   const baseResolutions = new Map();
-  for (const [key, entry] of packageEntries(baseLockfileText)) {
+  for (const [key, entry] of packageEntries(baseLockfileText, lockfilePath)) {
     const { id } = parsePackageKey(key);
     if (!baseResolutions.has(id)) {
       baseResolutions.set(id, new Set());
@@ -66,7 +71,7 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
   }
 
   const changed = new Map();
-  for (const [key, entry] of packageEntries(currentLockfileText)) {
+  for (const [key, entry] of packageEntries(currentLockfileText, lockfilePath)) {
     const identity = parsePackageKey(key);
     if (
       entry?.resolution?.type === 'directory' ||
@@ -86,12 +91,12 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
   return [...changed.values()].sort((left, right) => left.id.localeCompare(right.id));
 }
 
-function exactExclusions(value, settingName) {
+function exactExclusions(value, settingName, workspacePath) {
   if (value === undefined || value === null) {
     return new Set();
   }
   if (!Array.isArray(value)) {
-    throw new Error(`${settingName} must be an array of exact name@version selectors`);
+    throw new Error(`${workspacePath}: ${settingName} must be an array of exact name@version selectors`);
   }
   return new Set(value.map((selector) => {
     if (typeof selector === 'string' && !selector.includes('(')) {
@@ -103,25 +108,30 @@ function exactExclusions(value, settingName) {
         // Report the policy setting below rather than a generic package-key error.
       }
     }
-    throw new Error(`${settingName} entry is not an exact name@version selector: ${String(selector)}`);
+    throw new Error(`${workspacePath}: ${settingName} entry is not an exact name@version selector: ${String(selector)}`);
   }));
 }
 
-export function readPolicy(workspaceText) {
+export function readPolicy(workspaceText, workspacePath = 'pnpm-workspace.yaml') {
   const workspace = parseWorkspacePolicy(workspaceText);
-  if (!workspace || typeof workspace !== 'object') {
-    throw new Error('pnpm-workspace.yaml is empty');
+  if (
+    !workspace ||
+    typeof workspace !== 'object' ||
+    Object.keys(workspace).length === 0
+  ) {
+    throw new Error(`${workspacePath} is empty`);
   }
   if (!Number.isFinite(workspace.minimumReleaseAge) || workspace.minimumReleaseAge < REQUIRED_MINIMUM_RELEASE_AGE) {
-    throw new Error(`minimumReleaseAge must be at least ${REQUIRED_MINIMUM_RELEASE_AGE} minutes`);
+    throw new Error(`${workspacePath}: minimumReleaseAge must be at least ${REQUIRED_MINIMUM_RELEASE_AGE} minutes`);
   }
   if (workspace.trustPolicy !== REQUIRED_TRUST_POLICY) {
-    throw new Error(`trustPolicy must be ${REQUIRED_TRUST_POLICY}`);
+    throw new Error(`${workspacePath}: trustPolicy must be ${REQUIRED_TRUST_POLICY}`);
   }
   return {
+    workspacePath,
     minimumReleaseAge: workspace.minimumReleaseAge,
-    minimumReleaseAgeExclude: exactExclusions(workspace.minimumReleaseAgeExclude, 'minimumReleaseAgeExclude'),
-    trustPolicyExclude: exactExclusions(workspace.trustPolicyExclude, 'trustPolicyExclude'),
+    minimumReleaseAgeExclude: exactExclusions(workspace.minimumReleaseAgeExclude, 'minimumReleaseAgeExclude', workspacePath),
+    trustPolicyExclude: exactExclusions(workspace.trustPolicyExclude, 'trustPolicyExclude', workspacePath),
   };
 }
 
@@ -193,7 +203,7 @@ export function checkPackagePolicy(pkg, packument, policy, now) {
   if (!policy.minimumReleaseAgeExclude.has(pkg.id)) {
     const ageMinutes = (now - publishedAt) / 60000;
     if (ageMinutes < policy.minimumReleaseAge) {
-      failures.push(`${pkg.id} was published ${ageMinutes.toFixed(1)} minutes ago; minimumReleaseAge is ${policy.minimumReleaseAge} minutes. Add an exact minimumReleaseAgeExclude entry only for a reviewed urgent bump.`);
+      failures.push(`${pkg.id} was published ${ageMinutes.toFixed(1)} minutes ago; minimumReleaseAge is ${policy.minimumReleaseAge} minutes. Add an exact minimumReleaseAgeExclude entry in ${policy.workspacePath} only for a reviewed urgent bump.`);
     }
   }
 
@@ -219,7 +229,7 @@ export function checkPackagePolicy(pkg, packument, policy, now) {
     }
   }
   if (currentTrust < strongestEarlierTrust) {
-    failures.push(`${pkg.id} has ${trustLabel(currentTrust)}, but earlier ${pkg.name}@${strongestEarlierVersion} has ${trustLabel(strongestEarlierTrust)}. Add an exact trustPolicyExclude entry only after reviewing the downgrade.`);
+    failures.push(`${pkg.id} has ${trustLabel(currentTrust)}, but earlier ${pkg.name}@${strongestEarlierVersion} has ${trustLabel(strongestEarlierTrust)}. Add an exact trustPolicyExclude entry in ${policy.workspacePath} only after reviewing the downgrade.`);
   }
   return failures;
 }
@@ -240,11 +250,13 @@ export async function evaluateLockfilePolicy({
   baseLockfileText,
   currentLockfileText,
   workspaceText,
+  lockfilePath = 'pnpm-lock.yaml',
+  workspacePath = 'pnpm-workspace.yaml',
   now = Date.now(),
   fetchPackument,
 }) {
-  const policy = readPolicy(workspaceText);
-  const changed = changedPackageVersions(baseLockfileText, currentLockfileText);
+  const policy = readPolicy(workspaceText, workspacePath);
+  const changed = changedPackageVersions(baseLockfileText, currentLockfileText, lockfilePath);
   const packuments = new Map();
   const failures = await mapLimit(changed, 4, async (pkg) => {
     if (pkg.nonRegistry) {
@@ -298,31 +310,43 @@ function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
 }
 
-async function main() {
-  const baseArgument = process.argv.indexOf('--base');
-  if (baseArgument === -1 || !process.argv[baseArgument + 1]) {
-    throw new Error('Usage: node tools/check-lockfile-policy.mjs --base <base-ref>');
+function argumentValue(name, fallback) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return fallback;
+  if (!process.argv[index + 1]) {
+    throw new Error(`${name} requires a value`);
   }
-  const baseRef = process.argv[baseArgument + 1];
+  return process.argv[index + 1];
+}
+
+async function main() {
+  const baseRef = argumentValue('--base');
+  if (!baseRef) {
+    throw new Error('Usage: node tools/check-lockfile-policy.mjs --base <base-ref> [--lockfile <path> --workspace <path>]');
+  }
+  const lockfilePath = argumentValue('--lockfile', 'pnpm-lock.yaml');
+  const workspacePath = argumentValue('--workspace', 'pnpm-workspace.yaml');
   const mergeBase = git(['merge-base', baseRef, 'HEAD']);
   const [baseLockfileText, currentLockfileText, workspaceText] = await Promise.all([
-    Promise.resolve(git(['show', `${mergeBase}:pnpm-lock.yaml`])),
-    readFile('pnpm-lock.yaml', 'utf8'),
-    readFile('pnpm-workspace.yaml', 'utf8'),
+    Promise.resolve(git(['show', `${mergeBase}:${lockfilePath}`])),
+    readFile(lockfilePath, 'utf8'),
+    readFile(workspacePath, 'utf8'),
   ]);
   const result = await evaluateLockfilePolicy({
     baseLockfileText,
     currentLockfileText,
     workspaceText,
+    lockfilePath,
+    workspacePath,
     fetchPackument: fetchNpmPackument,
   });
   if (result.failures.length > 0) {
     for (const failure of result.failures) {
       console.error(`::error::${failure}`);
     }
-    throw new Error(`${result.failures.length} changed lockfile ${result.failures.length === 1 ? 'entry fails' : 'entries fail'} the release policy`);
+    throw new Error(`${result.failures.length} changed lockfile ${result.failures.length === 1 ? 'entry fails' : 'entries fail'} the release policy in ${lockfilePath}`);
   }
-  console.log(`Lockfile release policy passed for ${result.changed.length} new or changed package ${result.changed.length === 1 ? 'entry' : 'entries'}.`);
+  console.log(`Lockfile release policy passed for ${lockfilePath}: ${result.changed.length} new or changed package ${result.changed.length === 1 ? 'entry' : 'entries'}.`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

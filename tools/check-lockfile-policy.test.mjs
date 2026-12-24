@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   changedPackageVersions,
@@ -61,6 +65,7 @@ async function fixtures() {
 async function evaluate(overrides = {}) {
   return evaluateLockfilePolicy({
     ...await fixtures(),
+    ...overrides,
     now: NOW,
     fetchPackument: async (name) => {
       assert.ok(packuments[name], `Unexpected registry request for ${name}`);
@@ -110,11 +115,15 @@ test('only new versions and changed resolutions are selected', async () => {
 });
 
 test('fixture lockfile rejects policy violations and unsafe resolutions', async () => {
-  const { changed, failures } = await evaluate();
+  const { changed, failures } = await evaluate({
+    workspacePath: 'e2e/pnpm-workspace.yaml',
+  });
   assert.equal(changed.length, 14);
   assert.equal(failures.length, 9, failures.join('\n'));
   assert.ok(failures.some((failure) => failure.startsWith('young@2.0.0 was published 1380.0 minutes ago')));
   assert.ok(failures.some((failure) => failure.startsWith('provenance-loss@2.0.0 has no trust evidence')));
+  assert.ok(failures.some((failure) => failure.includes('minimumReleaseAgeExclude entry in e2e/pnpm-workspace.yaml')));
+  assert.ok(failures.some((failure) => failure.includes('trustPolicyExclude entry in e2e/pnpm-workspace.yaml')));
   assert.ok(failures.some((failure) => failure.startsWith('trusted-loss@2.0.0 has provenance attestation')));
   assert.ok(failures.some((failure) => failure.startsWith('integrity-change@1.0.0 lockfile integrity does not match')));
   assert.ok(failures.some((failure) => failure.startsWith('remote-tarball@1.0.0 has a non-registry resolution')));
@@ -143,6 +152,15 @@ test('policy requires the minimum age, no-downgrade, and exact exclusions', asyn
   assert.throws(() => readPolicy(workspaceText.replace('trustPolicy: no-downgrade', 'trustPolicy: off')), /must be no-downgrade/);
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0')), /minimumReleaseAgeExclude.*exact name@version/);
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', "'@scope/'")), /minimumReleaseAgeExclude.*exact name@version/);
+  assert.throws(() => readPolicy('', 'e2e/pnpm-workspace.yaml'), /e2e\/pnpm-workspace\.yaml is empty/);
+  assert.throws(
+    () => readPolicy(workspaceText.replace('minimumReleaseAge: 1440', 'minimumReleaseAge: 1439'), 'e2e/pnpm-workspace.yaml'),
+    /e2e\/pnpm-workspace\.yaml: minimumReleaseAge must be at least 1440/,
+  );
+  assert.throws(
+    () => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0'), 'e2e/pnpm-workspace.yaml'),
+    /e2e\/pnpm-workspace\.yaml: minimumReleaseAgeExclude entry/,
+  );
 });
 
 test('missing current registry metadata fails closed', () => {
@@ -228,6 +246,21 @@ test('non-canonical package entries fail closed instead of being skipped', () =>
   }
 });
 
+test('lockfile reader errors name the selected lockfile', () => {
+  assert.throws(
+    () => changedPackageVersions(
+      'packages:\n? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil}\n',
+      'packages:\n? evil-pkg@1.0.0\n  : resolution: {integrity: sha512-evil}\n',
+      'e2e/pnpm-lock.yaml',
+    ),
+    /e2e\/pnpm-lock\.yaml: Unsupported/,
+  );
+  assert.throws(
+    () => changedPackageVersions('', '', 'e2e/pnpm-lock.yaml'),
+    /e2e\/pnpm-lock\.yaml has no packages object/,
+  );
+});
+
 test('git resolution commit, path, and type changes are detected', () => {
   const base = `packages:\n  git-package@git+ssh://git@github.com/example/repo.git:\n    resolution: {commit: abc, repo: git+ssh://git@github.com/example/repo.git, type: git}\n`;
   const current = base.replace('commit: abc', 'commit: evil');
@@ -282,4 +315,52 @@ test('manual and tag runs compare against the default branch', async () => {
   assert.match(action, /elif \[ -n "\$DEFAULT_BRANCH" \]; then\n\s+BASE_REF="origin\/\$DEFAULT_BRANCH"/);
   assert.match(action, /git cat-file -e "\$EVENT_BEFORE\^\{commit\}"/);
   assert.match(action, /GITHUB_REF" = "refs\/heads\/\$DEFAULT_BRANCH"/);
+});
+
+test('action checks both the root and e2e lockfiles', async () => {
+  const action = await readFile(new URL('../.github/actions/check-lockfile-policy/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /node tools\/check-lockfile-policy\.mjs --base "\$BASE_REF"\n/);
+  assert.match(action, /--lockfile e2e\/pnpm-lock\.yaml --workspace e2e\/pnpm-workspace\.yaml/);
+});
+
+test('CLI rejects a changed non-registry entry in a non-root lockfile', async () => {
+  const repository = await mkdtemp(join(tmpdir(), 'lockfile-policy-e2e-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore' });
+    await mkdir(join(repository, 'e2e'));
+    const lockfile = 'packages:\n  existing@1.0.0:\n    resolution: {integrity: sha512-existing}\n';
+    await writeFile(join(repository, 'e2e/pnpm-lock.yaml'), lockfile);
+    await writeFile(
+      join(repository, 'e2e/pnpm-workspace.yaml'),
+      'minimumReleaseAge: 1440\ntrustPolicy: no-downgrade\n',
+    );
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Lockfile Policy Test');
+    git('config', 'user.email', 'lockfile-policy@example.invalid');
+    git('add', 'e2e/pnpm-lock.yaml', 'e2e/pnpm-workspace.yaml');
+    git('commit', '-m', 'base');
+    await writeFile(
+      join(repository, 'e2e/pnpm-lock.yaml'),
+      `${lockfile}  evil@git+https://evil.example/e.git#abc:\n    resolution: {commit: abc, repo: git+https://evil.example/e.git, type: git}\n`,
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./check-lockfile-policy.mjs', import.meta.url)),
+        '--base',
+        'main',
+        '--lockfile',
+        'e2e/pnpm-lock.yaml',
+        '--workspace',
+        'e2e/pnpm-workspace.yaml',
+      ],
+      { cwd: repository, encoding: 'utf8' },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /evil@git\+https:\/\/evil\.example\/e\.git#abc.*non-semver, non-registry resolution/);
+    assert.match(result.stderr, /release policy in e2e\/pnpm-lock\.yaml/);
+  } finally {
+    await rm(repository, { recursive: true, force: true });
+  }
 });
