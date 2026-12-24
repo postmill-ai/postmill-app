@@ -69,6 +69,29 @@ jobs:
       - name: Check lockfile release policy
         uses: ./.github/actions/check-lockfile-policy
 
+      - name: Determine vendored lockfile sync access
+        id: vendored-sync
+        env:
+          HAS_SYNC_TOKEN: ${{ secrets.VENDORED_LOCKFILE_SYNC_TOKEN != '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$HAS_SYNC_TOKEN" != true ]; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- tools/check-lockfile-policy.mjs tools/lockfile-yaml.mjs tools/check-vendored-lockfile-sync.mjs; then
+              echo "::warning::Skipping the cross-repository sync check because VENDORED_LOCKFILE_SYNC_TOKEN is unavailable and this pull request does not change the synchronized files."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Changes to synchronized lockfile tooling require VENDORED_LOCKFILE_SYNC_TOKEN with contents read access to postmill-templates."
+              exit 1
+            fi
+          fi
+
+      - name: Check vendored lockfile tooling sync
+        if: steps.vendored-sync.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.VENDORED_LOCKFILE_SYNC_TOKEN || github.token }}
+        run: node tools/check-vendored-lockfile-sync.mjs postmill-ai/postmill-templates
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
