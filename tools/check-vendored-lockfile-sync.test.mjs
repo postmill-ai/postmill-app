@@ -74,6 +74,28 @@ test('names missing files for each ref', async () => {
   });
 });
 
+test('says when a ref has none of the files', async () => {
+  const remote = Object.fromEntries(
+    FILES.flatMap((file) => [
+      [`feature:${file}`, apiError(404)],
+      [`main:${file}`, apiError(404)],
+    ]),
+  );
+  const { run } = harness({ remote });
+  await assert.rejects(
+    run,
+    /missing by ref: feature: ref not found or has none of the files; main: ref not found or has none of the files$/,
+  );
+});
+
+test('reports other HTTP failures when reading a file', async () => {
+  const { run } = harness({ remote: { [`feature:${FILES[1]}`]: apiError(500) } });
+  await assert.rejects(
+    run,
+    /Failed to read postmill-ai\/postmill-app\/feature\/tools\/lockfile-yaml\.mjs: HTTP 500/,
+  );
+});
+
 test('reports repository access failure for a 404', async () => {
   const { run } = harness({ repositoryError: apiError(404) });
   await assert.rejects(run, /Cannot access postmill-ai\/postmill-app: HTTP 404.*GH_TOKEN/);

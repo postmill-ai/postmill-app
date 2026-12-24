@@ -88,10 +88,10 @@ export async function checkVendoredLockfileSync({
   if (!upstreamFiles) {
     const missing = refs
       .map((ref) => {
-        const missingFiles = missingByRef.get(ref) ?? [];
+        const missingFiles = missingByRef.get(ref);
         const detail = missingFiles.length === FILES.length
           ? 'ref not found or has none of the files'
-          : missingFiles.join(', ') || 'none';
+          : missingFiles.join(', ');
         return `${ref}: ${detail}`;
       })
       .join('; ');
