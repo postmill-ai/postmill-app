@@ -145,8 +145,9 @@ the YAML.
 `tools/lockfile-yaml.mjs`, and `tools/check-vendored-lockfile-sync.mjs` must remain byte-identical
 with postmill-templates. Port every change to both repositories in the same change set and run
 `node --test tools/check-lockfile-policy.test.mjs` in each. Open both PRs on the same branch name;
-merge templates first, merge app through the queue, then rerun the templates `main` workflow. CI
-wiring and repository-specific tests can differ; this repository also checks `e2e/`.
+merge templates first, merge app through the queue, then rerun the templates `main` workflow.
+After the second merge, rerun other affected PRs' sync checks in both repositories because they can
+also fail during the merge window. CI wiring and repository-specific tests can differ; this repository also checks `e2e/`.
 
 - **Tests run on Vitest** (`vitest run --root <pkg>`). The old root `jest.config.ts` has been
   deleted — do not resurrect jest-style configuration. Details: [`agents/testing.md`](./agents/testing.md).

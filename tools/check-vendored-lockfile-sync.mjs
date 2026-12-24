@@ -18,6 +18,7 @@ if (!REPOSITORIES.includes(upstreamRepository)) {
 const requestedRef =
   process.env.VENDORED_LOCKFILE_SYNC_REF || process.env.GITHUB_HEAD_REF;
 const refs = [...new Set([requestedRef, 'main'].filter(Boolean))];
+const missingByRef = new Map();
 
 const readUpstreamRepository = () => {
   try {
@@ -62,6 +63,8 @@ const readUpstreamFiles = async (ref) => {
       );
     }
   });
+  const missing = FILES.filter((_, index) => !files[index]);
+  if (missing.length) missingByRef.set(ref, missing);
   return files.every(Boolean) ? files : null;
 };
 
@@ -77,8 +80,11 @@ for (const ref of refs) {
 }
 
 if (!upstreamFiles) {
+  const missing = refs
+    .map((ref) => `${ref}: ${missingByRef.get(ref)?.join(', ') || 'none'}`)
+    .join('; ');
   throw new Error(
-    `Could not find the vendored lockfile tools in ${upstreamRepository}; tried ${refs.join(', ')}`,
+    `Could not find the vendored lockfile tools in ${upstreamRepository}; missing by ref: ${missing}`,
   );
 }
 
