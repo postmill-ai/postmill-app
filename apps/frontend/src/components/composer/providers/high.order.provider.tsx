@@ -35,6 +35,7 @@ import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 import { normalizeForComparison } from '@postmill-ai/frontend/components/composer/composer-dirty';
+import { UserEditContext } from '@postmill-ai/react/form/user-edit-context';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 class Empty {
@@ -500,6 +501,19 @@ export const withProvider = function <T extends object>(params: {
       },
       [form]
     );
+    const markUserEdit = useCallback((name: string) => {
+      if (baselineCaptured.current && settingsReady) return;
+      const key = name.split('.')[0];
+      if (!earlyEditedSettings.current.has(key)) {
+        const values = form.getValues();
+        editedBaselineValues.current[key] = structuredClone(
+          Object.prototype.hasOwnProperty.call(values, key)
+            ? values[key]
+            : get(form.control._defaultValues, key)
+        );
+      }
+      earlyEditedSettings.current.add(key);
+    }, [form, settingsReady]);
     useEffect(
       () => () => clearPendingUserInteractions(),
       [clearPendingUserInteractions]
@@ -943,116 +957,118 @@ export const withProvider = function <T extends object>(params: {
           })),
         }}
       >
-        <FormProvider {...form}>
-          <div
-            className={clsx(
-              'border border-borderPreview rounded-[12px] shadow-previewShadow',
-              !current && 'hidden'
-            )}
-          >
-            {current &&
-              (tab === 0 ||
-                (!SettingsComponent && !data?.internalPlugs?.length)) &&
-              !value?.[0]?.content?.length && (
-                <div>
-                  {t(
-                    'start_writing_your_post',
-                    'Start writing your post for a preview'
-                  )}
-                </div>
+        <UserEditContext.Provider value={markUserEdit}>
+          <FormProvider {...form}>
+            <div
+              className={clsx(
+                'border border-borderPreview rounded-[12px] shadow-previewShadow',
+                !current && 'hidden'
               )}
-            {current &&
-              (tab === 0 ||
-                (!SettingsComponent && !data?.internalPlugs?.length)) &&
-              !!value?.[0]?.content?.length &&
-              (CustomPreviewComponent ? (
-                <CustomPreviewComponent
-                  maximumCharacters={
-                    typeof maximumCharacters === 'number'
-                      ? maximumCharacters
-                      : maximumCharacters(
-                          JSON.parse(
-                            selectedIntegration.integration
-                              .additionalSettings || '[]'
+            >
+              {current &&
+                (tab === 0 ||
+                  (!SettingsComponent && !data?.internalPlugs?.length)) &&
+                !value?.[0]?.content?.length && (
+                  <div>
+                    {t(
+                      'start_writing_your_post',
+                      'Start writing your post for a preview'
+                    )}
+                  </div>
+                )}
+              {current &&
+                (tab === 0 ||
+                  (!SettingsComponent && !data?.internalPlugs?.length)) &&
+                !!value?.[0]?.content?.length &&
+                (CustomPreviewComponent ? (
+                  <CustomPreviewComponent
+                    maximumCharacters={
+                      typeof maximumCharacters === 'number'
+                        ? maximumCharacters
+                        : maximumCharacters(
+                            JSON.parse(
+                              selectedIntegration.integration
+                                .additionalSettings || '[]'
+                            )
                           )
-                        )
-                  }
-                />
-              ) : (
-                <GeneralPreviewComponent
-                  maximumCharacters={
-                    typeof maximumCharacters === 'number'
-                      ? maximumCharacters
-                      : maximumCharacters(
-                          JSON.parse(
-                            selectedIntegration.integration
-                              .additionalSettings || '[]'
+                    }
+                  />
+                ) : (
+                  <GeneralPreviewComponent
+                    maximumCharacters={
+                      typeof maximumCharacters === 'number'
+                        ? maximumCharacters
+                        : maximumCharacters(
+                            JSON.parse(
+                              selectedIntegration.integration
+                                .additionalSettings || '[]'
+                            )
                           )
-                        )
-                  }
-                />
-              ))}
-            {(SettingsComponent ||
-              !!visibleInternalPlugs.length ||
-              !!omittedSavedPlugs.length) &&
-              settingsTarget &&
-              createPortal(
-                <section
-                  {...interactionBubbleHandlers}
-                  data-id={props.id}
-                  onInputCapture={markUserInteraction}
-                  onChangeCapture={markUserInteraction}
-                  onKeyDownCapture={markUserInteraction}
-                  onClickCapture={markUserInteraction}
-                  hidden={!current}
-                  aria-label={t('platform_details', '{{platform}} details', {
-                    platform: getChannelPlatformName(
-                      selectedIntegration.integration
-                    ),
-                  })}
-                  className={clsx(
-                    'flex flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newSettings p-[16px]',
-                    !current && 'hidden'
-                  )}
-                >
-                  <h2 className="flex items-center gap-[8px] text-[16px] font-[600] text-textColor">
-                    <span aria-hidden="true" className="flex shrink-0">
-                      <PlatformIcon
-                        identifier={selectedIntegration.integration.identifier}
-                        name={getChannelPlatformName(
-                          selectedIntegration.integration
-                        )}
-                        size={22}
-                        rounded
-                      />
-                    </span>
-                    {t('platform_details', '{{platform}} details', {
+                    }
+                  />
+                ))}
+              {(SettingsComponent ||
+                !!visibleInternalPlugs.length ||
+                !!omittedSavedPlugs.length) &&
+                settingsTarget &&
+                createPortal(
+                  <section
+                    {...interactionBubbleHandlers}
+                    data-id={props.id}
+                    onInputCapture={markUserInteraction}
+                    onChangeCapture={markUserInteraction}
+                    onKeyDownCapture={markUserInteraction}
+                    onClickCapture={markUserInteraction}
+                    hidden={!current}
+                    aria-label={t('platform_details', '{{platform}} details', {
                       platform: getChannelPlatformName(
                         selectedIntegration.integration
                       ),
                     })}
-                  </h2>
-                  {SettingsComponent && <SettingsComponent />}
-                  {!dummy && (
-                    <ChannelGlobalPlugs
-                      integration={selectedIntegration.integration}
-                    />
-                  )}
-                  {(!!visibleInternalPlugs.length ||
-                    !!omittedSavedPlugs.length) &&
-                    !dummy && (
-                      <InternalChannels
-                        plugs={visibleInternalPlugs}
-                        omittedSavedPlugs={omittedSavedPlugs}
-                        onRemoveSavedPlug={removeSavedPlug}
-                        onReady={() => setInternalPlugsReady(true)}
+                    className={clsx(
+                      'flex flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newSettings p-[16px]',
+                      !current && 'hidden'
+                    )}
+                  >
+                    <h2 className="flex items-center gap-[8px] text-[16px] font-[600] text-textColor">
+                      <span aria-hidden="true" className="flex shrink-0">
+                        <PlatformIcon
+                          identifier={selectedIntegration.integration.identifier}
+                          name={getChannelPlatformName(
+                            selectedIntegration.integration
+                          )}
+                          size={22}
+                          rounded
+                        />
+                      </span>
+                      {t('platform_details', '{{platform}} details', {
+                        platform: getChannelPlatformName(
+                          selectedIntegration.integration
+                        ),
+                      })}
+                    </h2>
+                    {SettingsComponent && <SettingsComponent />}
+                    {!dummy && (
+                      <ChannelGlobalPlugs
+                        integration={selectedIntegration.integration}
                       />
                     )}
-                </section>,
-                settingsTarget
-              )}
-          </div>
-        </FormProvider>
+                    {(!!visibleInternalPlugs.length ||
+                      !!omittedSavedPlugs.length) &&
+                      !dummy && (
+                        <InternalChannels
+                          plugs={visibleInternalPlugs}
+                          omittedSavedPlugs={omittedSavedPlugs}
+                          onRemoveSavedPlug={removeSavedPlug}
+                          onReady={() => setInternalPlugsReady(true)}
+                        />
+                      )}
+                  </section>,
+                  settingsTarget
+                )}
+            </div>
+          </FormProvider>
+        </UserEditContext.Provider>
       </IntegrationContext.Provider>
     );
   });

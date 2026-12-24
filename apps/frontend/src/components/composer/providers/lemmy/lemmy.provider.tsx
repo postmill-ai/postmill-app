@@ -14,7 +14,7 @@ import { LemmySettingsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/provi
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { FirstCommentField } from '@postmill-ai/frontend/components/composer/providers/shared/first-comment.field';
 const LemmySettings: FC = () => {
-  const { register, control } = useSettings();
+  const { register, control, markUserEdit } = useSettings();
   const { fields, append, remove } = useFieldArray({
     control,
     // control props comes from useForm (optional: if you are using FormContext)
@@ -36,9 +36,10 @@ const LemmySettings: FC = () => {
         ))
       )
         return;
+      markUserEdit?.('subreddit');
       remove(index);
     },
-    [fields, remove]
+    [fields, remove, markUserEdit]
   );
   return (
     <>

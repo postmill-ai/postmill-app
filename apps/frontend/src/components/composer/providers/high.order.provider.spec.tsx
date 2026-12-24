@@ -13,14 +13,15 @@ import dayjs from 'dayjs';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
-import { useFormContext } from 'react-hook-form';
+import { useFieldArray, useFormContext } from 'react-hook-form';
+import { Canonical } from '@postmill-ai/react/form/canonical';
+import { useMarkUserEdit } from '@postmill-ai/react/form/user-edit-context';
 import { createPortal } from 'react-dom';
 import { sameNormalizedValue, withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
 import LemmyProvider from './lemmy/lemmy.provider';
 import WarpcastProvider from './warpcast/warpcast.provider';
-import { Canonical } from '@postmill-ai/react/form/canonical';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -404,6 +405,53 @@ const DeferredProvider = withProvider({
   maximumCharacters: 100,
 });
 
+const ModalGatedSettings = () => {
+  const { control, register, setValue } = useFormContext();
+  const markUserEdit = useMarkUserEdit();
+  const { fields, remove } = useFieldArray({ control, name: 'subreddit' });
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('canonical', 'auto-init', { shouldDirty: true })
+  );
+  return (
+    <>
+      {fields.map((field, index) => (
+        <input
+          key={field.id}
+          aria-label={`Subreddit ${index}`}
+          {...register(`subreddit.${index}.name`)}
+        />
+      ))}
+      <button
+        data-testid="delayed-delete"
+        onClick={async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2100));
+          markUserEdit('subreddit');
+          remove(0);
+          mocks.secondaryProgrammaticWrite();
+        }}
+      />
+      <div data-testid="canonical-picker">
+        <Canonical
+          label="Canonical URL"
+          name="canonical"
+          date={dayjs()}
+          postSelector={async () => {
+            await new Promise((resolve) => setTimeout(resolve, 2100));
+            return 'post-123';
+          }}
+        />
+      </div>
+    </>
+  );
+};
+
+const ModalGatedProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: ModalGatedSettings,
+  maximumCharacters: 100,
+});
+
 const NestedInteractionSettings = () => {
   const { register, setValue } = useFormContext();
   mocks.programmaticWrite.mockImplementation(() =>
@@ -577,6 +625,32 @@ const renderDeferredProvider = () => {
     isLoading: false,
   }));
   render(<DeferredProvider id={deferredChannel.id} ref={ref} />);
+  return ref;
+};
+
+const renderModalGatedProvider = () => {
+  const modalChannel = {
+    ...channel,
+    id: 'modal-gated-channel',
+    identifier: 'modal-gated-test',
+  };
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([modalChannel]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(modalChannel, {
+    subreddit: [{ name: 'initial' }],
+    canonical: '',
+  });
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+  mocks.swr.mockImplementation(() => ({
+    data: plugData,
+    isLoading: false,
+  }));
+  render(<ModalGatedProvider id={modalChannel.id} ref={ref} />);
   return ref;
 };
 
@@ -842,6 +916,37 @@ describe('withProvider selection lifecycle', () => {
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
 
     expect(ref?.current.getBaselineSettings().post_type).toBe('post');
+  });
+
+  it('tracks a modal-confirmed delete after the interaction window before readiness', async () => {
+    const ref = renderModalGatedProvider();
+    fireEvent.click(await screen.findByTestId('delayed-delete'));
+    await waitFor(
+      () => expect(ref?.current.getValues().settings.subreddit).toEqual([]),
+      { timeout: 3000 }
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit).toEqual([
+      { name: 'initial' },
+    ]);
+    expect(ref?.current.getBaselineSettings().canonical).toBe('auto-init');
+  });
+
+  it('tracks a delayed Canonical pick after the interaction window before readiness', async () => {
+    const ref = renderModalGatedProvider();
+    fireEvent.click(
+      (await screen.findByTestId('canonical-picker')).querySelector('svg')!
+    );
+    await waitFor(
+      () => expect(ref?.current.getValues().settings.canonical).toBe('post-123'),
+      { timeout: 3000 }
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().canonical).toBe('');
   });
 
   it('tracks a post-click effect write before readiness', async () => {

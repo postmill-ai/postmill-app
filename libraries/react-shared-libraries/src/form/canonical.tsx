@@ -11,6 +11,7 @@ import { useFormContext } from 'react-hook-form';
 import dayjs from 'dayjs';
 import { TranslatedLabel } from '../translation/translated-label';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useMarkUserEdit } from './user-edit-context';
 
 export const Canonical: FC<
   DetailedHTMLProps<InputHTMLAttributes<HTMLInputElement>, HTMLInputElement> & {
@@ -37,6 +38,7 @@ export const Canonical: FC<
   } = props;
   const form = useFormContext();
   const t = useT();
+  const markUserEdit = useMarkUserEdit();
   const err =
     error ||
     (form && form.formState.errors[props?.name!]
@@ -50,6 +52,7 @@ export const Canonical: FC<
     if (id === null) {
       return;
     }
+    markUserEdit(props.name);
     if (disableForm) {
       // @ts-ignore
       return rest.onChange({
@@ -61,7 +64,15 @@ export const Canonical: FC<
       });
     }
     return form.setValue(props.name, id, { shouldDirty: true });
-  }, [form, postSelector, date, disableForm, props.name, rest.onChange]);
+  }, [
+    form,
+    markUserEdit,
+    postSelector,
+    date,
+    disableForm,
+    props.name,
+    rest.onChange,
+  ]);
   return (
     <div className="flex flex-col gap-[6px]">
       <div className="flex items-center gap-[3px]">
