@@ -90,6 +90,15 @@ test('each Docker image has an independent path-filtered PR build', async () => 
   }
 });
 
+test('development image receives its required backend URL', async () => {
+  const dockerfile = await readFile('docker/Dockerfile.dev', 'utf8');
+  assert.ok(dockerfile.includes('ARG NEXT_PUBLIC_BACKEND_URL=http://localhost:4007/api'));
+  assert.ok(dockerfile.includes('ENV NEXT_PUBLIC_BACKEND_URL=$NEXT_PUBLIC_BACKEND_URL'));
+
+  const workflow = await readFile('.github/workflows/docker-dev.yml', 'utf8');
+  assert.ok(workflow.includes('--build-arg NEXT_PUBLIC_BACKEND_URL="$NEXT_PUBLIC_BACKEND_URL"'));
+});
+
 test('render image uses the repository pnpm version', async () => {
   const dockerfile = await readFile('docker/Containerfile.render', 'utf8');
   assert.ok(dockerfile.includes('pnpm@10.34.4'));

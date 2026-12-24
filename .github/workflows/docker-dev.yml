@@ -38,6 +38,7 @@ jobs:
             --load \
             -f docker/Dockerfile.dev \
             -t "$CONTAINER_TAG" \
+            --build-arg NEXT_PUBLIC_BACKEND_URL="$NEXT_PUBLIC_BACKEND_URL" \
             --pull \
             --no-cache \
             --provenance=false --sbom=false \
