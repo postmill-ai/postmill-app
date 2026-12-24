@@ -159,7 +159,7 @@ The Playwright suite lives in `e2e/`, outside the pnpm workspace scripts. Instal
 
 ```bash
 cd e2e
-pnpm install --ignore-workspace
+pnpm install
 pnpm test            # playwright.config.ts → e2e/tests/
 pnpm run test:audit  # playwright.audit.config.ts (axe a11y audit)
 ```

@@ -2,13 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parseLockfilePackages, parseWorkspacePolicy } from './lockfile-yaml.mjs';
 
 const REQUIRED_MINIMUM_RELEASE_AGE = 1440;
 const REQUIRED_TRUST_POLICY = 'no-downgrade';
 const REGISTRY_URL = 'https://registry.npmjs.org';
-
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export function parsePackageKey(key) {
   const peerStart = key.indexOf('(');
@@ -38,11 +37,11 @@ export function parsePackageKey(key) {
 }
 
 function packageEntries(lockfileText) {
-  const lockfile = parse(lockfileText);
-  if (!lockfile || typeof lockfile !== 'object' || !lockfile.packages || typeof lockfile.packages !== 'object') {
+  const packages = parseLockfilePackages(lockfileText);
+  if (!packages || Object.keys(packages).length === 0) {
     throw new Error('pnpm-lock.yaml has no packages object');
   }
-  return Object.entries(lockfile.packages);
+  return Object.entries(packages);
 }
 
 function resolutionSignature(entry) {
@@ -50,6 +49,9 @@ function resolutionSignature(entry) {
     integrity: entry?.resolution?.integrity ?? null,
     tarball: entry?.resolution?.tarball ?? null,
     repo: entry?.resolution?.repo ?? null,
+    commit: entry?.resolution?.commit ?? null,
+    path: entry?.resolution?.path ?? null,
+    type: entry?.resolution?.type ?? null,
   });
 }
 
@@ -77,7 +79,7 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText) {
       changed.set(identity.id, {
         ...identity,
         resolution: entry?.resolution ?? {},
-        nonRegistry: !SEMVER.test(identity.version),
+        nonRegistry: !SEMVER_PATTERN.test(identity.version),
       });
     }
   }
@@ -95,7 +97,7 @@ function exactExclusions(value, settingName) {
     if (typeof selector === 'string' && !selector.includes('(')) {
       try {
         const parsed = parsePackageKey(selector);
-        const isExactVersion = SEMVER.test(parsed.version);
+        const isExactVersion = SEMVER_PATTERN.test(parsed.version);
         if (isExactVersion && parsed.id === selector) return selector;
       } catch {
         // Report the policy setting below rather than a generic package-key error.
@@ -106,7 +108,7 @@ function exactExclusions(value, settingName) {
 }
 
 export function readPolicy(workspaceText) {
-  const workspace = parse(workspaceText);
+  const workspace = parseWorkspacePolicy(workspaceText);
   if (!workspace || typeof workspace !== 'object') {
     throw new Error('pnpm-workspace.yaml is empty');
   }
@@ -163,6 +165,9 @@ function manifestIntegrity(manifest) {
 
 export function checkPackagePolicy(pkg, packument, policy, now) {
   const failures = [];
+  if (!SEMVER_PATTERN.test(pkg.version)) {
+    return [`${pkg.id} has a non-registry version or resolution; changed packages must use an exact npm version from ${REGISTRY_URL}.`];
+  }
   const currentManifest = packument?.versions?.[pkg.version];
   if (!currentManifest || typeof currentManifest !== 'object') {
     throw new Error(`Registry metadata has no version manifest for ${pkg.id}`);

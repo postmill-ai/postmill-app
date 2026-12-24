@@ -196,7 +196,7 @@ export class FileRepository {
   private readonly _logger = new Logger(FileRepository.name);
 
   constructor(
-    private _file: PrismaRepository<'file'>,
+    private _file: PrismaRepository<'file' | '$queryRaw'>,
     private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
     private _transaction: PrismaTransaction,
     @Optional() private _storageRepository?: StorageRepository,
@@ -806,6 +806,16 @@ export class FileRepository {
       },
       data: { metadata: metadata as Prisma.InputJsonValue },
     });
+  }
+
+  async getHistoricalUploadOrigins(org: string): Promise<string[]> {
+    const rows = await this._file.model.$queryRaw<Array<{ origin: string | null }>>`
+      SELECT DISTINCT substring(lower(path) from '^(https?://[^/]+)/(?:api/)?uploads/') AS origin
+      FROM "File"
+      WHERE "organizationId" = ${org}
+        AND lower(path) ~ '^(https?://[^/]+)/(?:api/)?uploads/'
+    `;
+    return rows.map((row) => row.origin).filter((origin): origin is string => !!origin);
   }
 
   getFileById(org: string, id: string) {

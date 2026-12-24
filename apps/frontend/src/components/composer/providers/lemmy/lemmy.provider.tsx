@@ -45,12 +45,14 @@ const LemmySettings: FC = () => {
       <div className="flex flex-col gap-[20px] mb-[20px]">
         {fields.map((field, index) => (
           <div key={field.id} className="flex flex-col relative">
-            <div
+            <button
+              type="button"
+              aria-label={t('remove_community', 'Remove Community')}
               onClick={deleteField(index)}
               className="absolute inset-s-[-10px] justify-center items-center flex top-[-10px] w-[20px] h-[20px] bg-red-600 rounded-full text-textColor"
             >
               x
-            </div>
+            </button>
             <Subreddit {...register(`subreddit.${index}.value`)} />
           </div>
         ))}

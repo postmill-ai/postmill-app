@@ -257,6 +257,10 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- Semantic settings controls retain the asynchronous attribution window, including network-driven
+  result and delete buttons. Static hits, Tab on non-input controls, and unregistered local-only
+  text input events expire at their task boundary; `data-deferred-write` remains available for
+  non-semantic asynchronous widgets.
 - The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
   saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
   Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only

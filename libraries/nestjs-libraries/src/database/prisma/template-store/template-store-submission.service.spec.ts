@@ -110,6 +110,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     ]),
   };
   const files = {
+    getHistoricalUploadOrigins: vi.fn(async () => []),
     getFileById: vi.fn(async () => ({
       id: 'file-1', folderId: null, path: 'missing-current.mp4', fileSize: renderBytes.length,
       metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
@@ -532,6 +533,30 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     );
   });
 
+  it('records configured aliases and historical upload origins', async () => {
+    const f = fixture();
+    vi.stubEnv('FRONTEND_URL', 'https://app.example.com/designer');
+    vi.stubEnv('MAIN_URL', 'https://alias.example.com/studio');
+    f.files.getHistoricalUploadOrigins.mockResolvedValue([
+      'https://old.example.com',
+      'https://app.example.com',
+      'local',
+    ]);
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: imageDoc });
+    f.designerDocs.validate.mockReturnValue(imageDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, createBody, 'image', undefined, f.jobsReady);
+
+    const metadata = JSON.parse(f.repository.createSubmission.mock.calls[0][0].metadataJson);
+    expect(metadata.mediaOrigin).toBe('https://app.example.com');
+    expect(metadata.mediaOrigins).toEqual([
+      'https://alias.example.com',
+      'https://app.example.com',
+      'https://old.example.com',
+    ]);
+  });
+
   it('refuses to upload retained artifacts when the seller account changed', async () => {
     const f = fixture();
     f.repository.findPairing.mockResolvedValue({
@@ -795,6 +820,118 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     await f.service.processOne(f.submission.id);
     expect(f.store.request.mock.calls.map((call) => call[2].headers['idempotency-key'])).toEqual(['stable-key', 'stable-key']);
     expect(f.submission.storeTemplateId).toBe('store-template-recovered');
+  });
+
+  it('keeps a generic store validation 400 recoverable with its frozen files', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'Bad Request',
+      message: 'property mediaOrigin should not exist',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.submission.errorCode).toBe('store_validation_unknown');
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.submission.renders).toEqual([]);
+    expect(f.local.removeFile).not.toHaveBeenCalled();
+    expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
+  });
+
+  it('keeps the documented unsupported_field envelope recoverable', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'unsupported_field',
+      error_description: 'mediaOrigin: property mediaOrigin should not exist',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.submission.errorCode).toBe('store_validation_unknown');
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.local.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('resumes a parked unsupported-field submission with the same frozen files', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      errorMessage: 'property mediaOrigin should not exist',
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.archivePath).toBe('archive.pdesign');
+    expect(f.submission.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('cancels a parked unsupported-field submission and releases its files', async () => {
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+    });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+  });
+
+  it('expires a parked unsupported-field submission and releases its files', async () => {
+    const f = fixture({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    f.repository.expiredSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('store_validation_expired');
+    expect(f.submission.errorMessage).toContain('Its files have now been released');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    const message = f.notifications.notify.mock.calls[0][0].message;
+    expect(message).toContain('7 days (35 days for video submissions)');
+    expect(message).toContain('Start a new submission once they are compatible');
+    expect(message).not.toMatch(/duplicate|selling dashboard|safe outcome/i);
+  });
+
+  it('fails other generic validation 400s with the actionable store message', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'Bad Request',
+      message: 'description must be shorter than or equal to 2000 characters',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('store_validation_refused');
+    expect(f.submission.errorMessage).toContain('2000 characters');
+  });
+
+  it('keeps a documented store refusal terminal', async () => {
+    const f = fixture();
+    f.store.request.mockResolvedValue(response(400, {
+      error: 'doc_unreadable',
+      error_description: 'The design document is unreadable',
+    }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('doc_unreadable');
+    expect(f.local.removeFile).toHaveBeenCalledWith('archive.pdesign');
   });
 
   it('stops at the upload attempt limit and expires a stale ready intent', async () => {

@@ -61,6 +61,24 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     });
   });
 
+  it('expires only known-refusal reconciliation rows with preserved artifacts', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+    const now = new Date();
+
+    await repository.expiredSubmissions(now);
+
+    expect(findMany.mock.calls[0][0].where.OR[1]).toEqual({
+      status: 'needs_reconciliation',
+      errorCode: 'store_validation_unknown',
+      expiresAt: { not: null, lte: now },
+    });
+  });
+
   it('selects queued and rendering submissions older than the handler-progress cutoff', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new TemplateStoreRepository(
@@ -92,7 +110,10 @@ describe('TemplateStoreRepository active submission dedupe', () => {
       where: {
         organizationId: 'org-1',
         storeTemplateId: null,
-        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
+        OR: [
+          { status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] } },
+          { status: 'needs_reconciliation', archivePath: { not: null } },
+        ],
       },
       select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
     });

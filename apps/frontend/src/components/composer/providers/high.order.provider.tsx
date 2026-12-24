@@ -48,6 +48,27 @@ export const sameNormalizedValue = (left: any, right: any) =>
   JSON.stringify(normalizeForComparison({ value: left })) ===
   JSON.stringify(normalizeForComparison({ value: right }));
 
+const findInteractionName = (
+  target: HTMLElement | null,
+  section: Element
+): string | null => {
+  let current = target;
+  while (current && current !== section) {
+    if (current.contains(section)) break;
+    if (
+      current !== target &&
+      !section.contains(current) &&
+      current.parentElement === document.body
+    ) {
+      break;
+    }
+    const name = current.getAttribute('name');
+    if (name) return name;
+    current = current.parentElement;
+  }
+  return null;
+};
+
 export { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 
@@ -302,6 +323,8 @@ export const withProvider = function <T extends object>(params: {
         number,
         {
           name: string | null;
+          registered: boolean;
+          claimed: boolean;
           timeout: ReturnType<typeof setTimeout>;
         }
       >()
@@ -310,12 +333,14 @@ export const withProvider = function <T extends object>(params: {
       id: number;
       target: HTMLElement;
     } | null>(null);
+    const browserInteractionId = useRef<number | null>(null);
     const clearPendingUserInteractions = useCallback(() => {
       for (const interaction of pendingUserInteractions.current.values()) {
         clearTimeout(interaction.timeout);
       }
       pendingUserInteractions.current.clear();
       pendingInteractionEvent.current = null;
+      browserInteractionId.current = null;
     }, []);
     const previousSettingsReady = useRef<boolean | null>(null);
     const previousRecoveryData = useRef(data);
@@ -398,6 +423,21 @@ export const withProvider = function <T extends object>(params: {
       settingsReady,
       bumpSettingsRevision,
     ]);
+    const finishBrowserInteraction = useCallback(() => {
+      const id = browserInteractionId.current;
+      browserInteractionId.current = null;
+      if (id === null) return;
+      const interaction = pendingUserInteractions.current.get(id);
+      if (interaction?.claimed) {
+        pendingUserInteractions.current.delete(id);
+      }
+    }, []);
+    const interactionBubbleHandlers = {
+      onInput: finishBrowserInteraction,
+      onChange: finishBrowserInteraction,
+      onKeyDown: finishBrowserInteraction,
+      onClick: finishBrowserInteraction,
+    };
     const markUserInteraction = useCallback(
       (event: React.SyntheticEvent) => {
         const target = event.target as HTMLElement | null;
@@ -405,25 +445,33 @@ export const withProvider = function <T extends object>(params: {
         if (pendingInteractionEvent.current?.target === target) return;
         const id = ++userInteractionVersion.current;
         previousFormValues.current = structuredClone(form.getValues());
-        const namedTarget = target?.closest('[name]');
-        const namedName = namedTarget?.getAttribute('name');
-        const wrapsSection = namedTarget?.contains(event.currentTarget) ?? false;
-        const name =
-          namedName &&
-          get(form.control._fields, namedName) &&
-          !wrapsSection
-            ? namedName
-            : namedTarget && event.currentTarget.contains(namedTarget)
-              ? namedName
-              : null;
-        // Slow network writes beyond this bound are treated as initialization.
+        const name = findInteractionName(target, event.currentTarget);
+        const registered = !!name && !!get(form.control._fields, name);
+        const explicitlyDeferred = !!target?.closest('[data-deferred-write]');
+        const control = target?.closest(
+          'button, input, select, textarea, a[href], [role="button"], [role="option"], [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
+        );
+        const tabOnNonInput =
+          event.type === 'keydown' &&
+          (event as React.KeyboardEvent).key === 'Tab' &&
+          !target?.closest('input, select, textarea, [contenteditable="true"]');
+        const localInput =
+          !registered &&
+          !explicitlyDeferred &&
+          (event.type === 'input' || event.type === 'change') &&
+          !!target?.closest('input, textarea');
+        const deferred =
+          explicitlyDeferred || (!!control && !tabOnNonInput && !localInput);
         const timeout = setTimeout(() => {
           pendingUserInteractions.current.delete(id);
-        }, USER_INTERACTION_WINDOW_MS);
+        }, deferred ? USER_INTERACTION_WINDOW_MS : 0);
         pendingUserInteractions.current.set(id, {
           name,
+          registered,
+          claimed: false,
           timeout,
         });
+        browserInteractionId.current = id;
         pendingInteractionEvent.current = { id, target };
         setTimeout(() => {
           if (pendingInteractionEvent.current?.id === id) {
@@ -512,28 +560,31 @@ export const withProvider = function <T extends object>(params: {
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
         if (name && (!baselineCaptured.current || !settingsReady)) {
-          const isRegisteredInteraction = (interactionName: string | null) =>
-            !!interactionName && !!get(form.control._fields, interactionName);
-          const matchesInteraction = (interactionName: string | null) => {
-            const registeredInteraction = isRegisteredInteraction(interactionName);
-            return (
-              !interactionName ||
-              !registeredInteraction ||
-              interactionName.split('.')[0] === name.split('.')[0]
-            );
-          };
-          const hasNamedInteraction = [
-            ...pendingUserInteractions.current.values(),
-          ].some(
-            (interaction) =>
-              isRegisteredInteraction(interaction.name) &&
-              matchesInteraction(interaction.name)
+          const pending = [...pendingUserInteractions.current].map(
+            ([id, interaction]) => ({
+              id,
+              interaction,
+              registered:
+                interaction.registered ||
+                (!!interaction.name &&
+                  !!get(form.control._fields, interaction.name)),
+            })
           );
-          for (const [id, interaction] of pendingUserInteractions.current) {
-            const interactionName = interaction.name;
+          const matchesInteraction = (
+            interaction: { name: string | null },
+            registered: boolean
+          ) =>
+            !interaction.name ||
+            !registered ||
+            interaction.name.split('.')[0] === name.split('.')[0];
+          const hasNamedInteraction = pending.some(
+            ({ interaction, registered }) =>
+              registered && matchesInteraction(interaction, registered)
+          );
+          for (const { id, interaction, registered } of pending) {
             if (
-              (!isRegisteredInteraction(interactionName) && hasNamedInteraction) ||
-              !matchesInteraction(interactionName)
+              (!registered && hasNamedInteraction) ||
+              !matchesInteraction(interaction, registered)
             ) {
               continue;
             }
@@ -547,15 +598,13 @@ export const withProvider = function <T extends object>(params: {
               );
             }
             earlyEditedSettings.current.add(key);
-            if (!isRegisteredInteraction(interactionName)) {
+            if (!registered) {
+              interaction.claimed = true;
               clearTimeout(interaction.timeout);
-              // A single action may write several fields before the next task. Close
-              // its one-shot attribution at that boundary, then let no other write
-              // claim this interaction.
-              interaction.timeout = setTimeout(
-                () => pendingUserInteractions.current.delete(id),
-                0
-              );
+              if (pendingInteractionEvent.current?.id === id) {
+                pendingInteractionEvent.current = null;
+              }
+              queueMicrotask(() => pendingUserInteractions.current.delete(id));
               break;
             }
           }
@@ -815,6 +864,7 @@ export const withProvider = function <T extends object>(params: {
               settingsTarget &&
               createPortal(
                 <section
+                  {...interactionBubbleHandlers}
                   data-id={props.id}
                   onInputCapture={markUserInteraction}
                   onChangeCapture={markUserInteraction}

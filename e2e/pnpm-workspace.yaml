@@ -1,0 +1,11 @@
+packages:
+  - .
+
+# Wait 24 hours before resolving newly published versions. For an urgent security
+# bump, use exact name@version entries in minimumReleaseAgeExclude for the patch
+# and any new transitive releases, then remove them once they are older than 24 hours.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude: []
+# Exempt only a reviewed exact name@version from a historical trust downgrade.
+trustPolicy: no-downgrade
+trustPolicyExclude: []

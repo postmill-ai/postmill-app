@@ -93,6 +93,8 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
   handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
   destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
+  store_validation_unknown: t('sell_error_store_validation_unknown', 'The store and this install could not agree on the submission format. Your files are preserved for 7 days (35 days for video submissions). Update the store or install, then resume this submission, or cancel it to release the files.'),
+  store_validation_expired: t('sell_error_store_validation_expired', 'This submission was kept for 7 days (35 days for video submissions) waiting for the store or install to be updated. Its files have now been released. Start a new submission once they are compatible.'),
 } as Record<string, string>)[errorCode || ''];
 
 const legacyDuplicateRisk = (submission?: SellDesignSubmission | null) =>
@@ -142,8 +144,10 @@ export const ResultView = ({
   onNew,
   onRetry,
   onResume,
+  onCancel,
   retrying = false,
   resuming = false,
+  cancelling = false,
   actionError = '',
 }: {
   submission: SellDesignSubmission;
@@ -151,14 +155,17 @@ export const ResultView = ({
   onNew: () => void;
   onRetry: () => void;
   onResume?: () => void;
+  onCancel?: () => void;
   retrying?: boolean;
   resuming?: boolean;
+  cancelling?: boolean;
   actionError?: string;
 }) => {
   const t = useT();
   const status = submission.status;
   const unbound = isDestinationUnbound(submission);
-  const canStartNew = NEW_ATTEMPT_STATUSES.has(status) || unbound;
+  const storeValidationUnknown = status === 'needs_reconciliation' && submission.errorCode === 'store_validation_unknown';
+  const canStartNew = !storeValidationUnknown && (NEW_ATTEMPT_STATUSES.has(status) || unbound);
   const content: Record<string, { title: string; description: string; tone: string }> = {
     pending_review: { title: t('sell_pending_title', 'Your design is pending review'), description: t('sell_pending_description', 'The store has verified the package and prepared protected samples. An operator now reviews rights, fonts, linked media and listing quality before it can go on sale.'), tone: 'text-priorityMedium' },
     live: { title: t('sell_live_title', 'Your design is live'), description: t('sell_live_description', 'The listing is approved and available in Postmill Templates.'), tone: 'text-(--positive)' },
@@ -175,7 +182,7 @@ export const ResultView = ({
     suspended: { title: t('sell_suspended_title', 'Paused by the store'), description: submission.listing?.rejectionReason || t('sell_suspended_description', 'The store has paused this listing. Existing purchases are unaffected.'), tone: 'text-priorityMedium' },
     delisted: { title: t('sell_delisted_title', 'Removed from sale'), description: t('sell_delisted_description', 'This listing is no longer available for new purchases. Existing buyers keep their files.'), tone: 'text-priorityMedium' },
     deleted: { title: t('sell_deleted_title', 'Deleted from the storefront'), description: t('sell_deleted_description', 'The store removed this listing from the storefront.'), tone: 'text-dangerText' },
-    needs_reconciliation: { title: t('sell_reconcile_title', 'Check the selling dashboard'), description: submissionFailureCopy(submission, t) || submission.processingError || t('sell_reconcile_description', 'The upload outcome stayed unknown beyond the safe retry window. Check whether the store accepted it before creating another submission.'), tone: 'text-priorityMedium' },
+    needs_reconciliation: { title: storeValidationUnknown ? t('sell_store_validation_title', 'Store and install versions are incompatible') : t('sell_reconcile_title', 'Check the selling dashboard'), description: submissionFailureCopy(submission, t) || submission.processingError || t('sell_reconcile_description', 'The upload outcome stayed unknown beyond the safe retry window. Check whether the store accepted it before creating another submission.'), tone: 'text-priorityMedium' },
   };
   const selected = content[status] || {
     title: t('sell_unknown_title', 'This listing has a new store status'),
@@ -203,8 +210,10 @@ export const ResultView = ({
         {status === 'live' && <a href={liveUrl} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] bg-btnPrimary px-[18px] text-[13px] text-white">{t('sell_view_live', 'View live listing')}</a>}
         <a href={selling} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] border border-newTableBorder bg-btnSimple px-[18px] text-[13px] text-btnText">{t('sell_view_selling', 'View selling dashboard')}</a>
         {status === 'failed' && submission.errorCode === 'handler_unavailable' && onResume && !unbound && <Button loading={resuming} onClick={onResume}>{t('sell_resume', 'Resume submission')}</Button>}
+        {storeValidationUnknown && onResume && !unbound && <Button loading={resuming} onClick={onResume}>{t('sell_resume', 'Resume submission')}</Button>}
+        {storeValidationUnknown && onCancel && !unbound && <Button secondary loading={cancelling} onClick={onCancel}>{t('sell_cancel_submission', 'Cancel submission')}</Button>}
         {canStartNew && <Button onClick={onNew}>{status === 'needs_reconciliation' ? t('sell_new_attempt_anyway', 'Start a new submission anyway') : ['suspended', 'delisted', 'deleted'].includes(status) ? t('sell_new_version', 'Submit a new version') : t('sell_new_attempt', 'Start a new submission')}</Button>}
-        {status === 'needs_reconciliation' && !unbound && <Button secondary loading={retrying} onClick={onRetry}>{t('sell_refresh_status', 'Refresh status')}</Button>}
+        {status === 'needs_reconciliation' && !storeValidationUnknown && !unbound && <Button secondary loading={retrying} onClick={onRetry}>{t('sell_refresh_status', 'Refresh status')}</Button>}
         <Button secondary onClick={onClose}>{t('sell_back_design', 'Back to design')}</Button>
       </div>
     </div>
@@ -378,7 +387,8 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const resetNew = async () => {
     const unbound = isDestinationUnbound(submission);
     const legacyRisk = legacyDuplicateRisk(submission);
-    if (submission?.status === 'needs_reconciliation' || legacyRisk) {
+    const storeValidationUnknown = submission?.status === 'needs_reconciliation' && submission.errorCode === 'store_validation_unknown';
+    if ((submission?.status === 'needs_reconciliation' && !storeValidationUnknown) || legacyRisk) {
       const approved = await decision.open({
         title: t('sell_reconcile_confirm_title', 'Start another submission?'),
         description: legacyRisk && submission?.status !== 'needs_reconciliation'
@@ -563,7 +573,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               </div>
             </div>
           )}
-          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} onResume={resume} resuming={actionPending === 'resume'} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
+          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} onResume={resume} onCancel={cancelSubmission} resuming={actionPending === 'resume'} cancelling={actionPending === 'cancel'} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
         </div>
       </main>
     </div>

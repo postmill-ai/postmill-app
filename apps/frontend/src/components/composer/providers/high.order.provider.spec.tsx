@@ -18,6 +18,9 @@ import { createPortal } from 'react-dom';
 import { sameNormalizedValue, withProvider } from './high.order.provider';
 import XProvider from './x/x.provider';
 import RedditProvider from './reddit/reddit.provider';
+import LemmyProvider from './lemmy/lemmy.provider';
+import WarpcastProvider from './warpcast/warpcast.provider';
+import { Canonical } from '@postmill-ai/react/form/canonical';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
   ThreadFinisher: () => null,
@@ -35,6 +38,13 @@ const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
   programmaticWrite: vi.fn(),
   secondaryProgrammaticWrite: vi.fn(),
+  unregisterTitle: vi.fn(),
+  deleteDialog: vi.fn(),
+  postSelector: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: mocks.deleteDialog,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
@@ -229,17 +239,43 @@ const ProgrammaticProvider = withProvider({
 });
 
 const AttributionScopeSettings = () => {
-  const { register, setValue } = useFormContext();
+  const { register, setValue, unregister } = useFormContext();
+  const [writeEffectDefault, setWriteEffectDefault] = React.useState(false);
   mocks.programmaticWrite.mockImplementation(() =>
     setValue('post_type', 'story', { shouldDirty: true })
   );
   mocks.secondaryProgrammaticWrite.mockImplementation(() =>
     setValue('title', 'Initialized title', { shouldDirty: true })
   );
+  mocks.unregisterTitle.mockImplementation(() => unregister('title'));
+  React.useEffect(() => {
+    if (writeEffectDefault) {
+      setValue('title', 'Effect default', { shouldDirty: true });
+    }
+  }, [setValue, writeEffectDefault]);
   return (
     <>
-      <button data-testid="unregistered-interaction" name="notRegistered" />
+      <button
+        data-testid="unregistered-interaction"
+        name="notRegistered"
+        data-deferred-write
+      />
       <button data-testid="nameless-interaction" />
+      <button data-testid="deferred-interaction" data-deferred-write />
+      <button
+        data-testid="effect-default-interaction"
+        onClick={() => {
+          setValue('post_type', 'story', { shouldDirty: true });
+          setWriteEffectDefault(true);
+        }}
+      />
+      <span data-testid="static-interaction">Static text</span>
+      <input data-testid="local-search" name="search" />
+      <button
+        data-testid="register-during-interaction"
+        name="post_type"
+        onClick={() => register('post_type')}
+      />
       <input aria-label="Scope title" {...register('title')} />
     </>
   );
@@ -263,10 +299,13 @@ const PortalInteractionSettings = () => {
   );
   register('post_type');
   React.useEffect(() => {
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('name', 'post_type');
     const element = document.createElement('div');
-    document.body.appendChild(element);
+    wrapper.appendChild(element);
+    document.body.appendChild(wrapper);
     setHost(element);
-    return () => element.remove();
+    return () => wrapper.remove();
   }, []);
   return host
     ? createPortal(
@@ -275,6 +314,7 @@ const PortalInteractionSettings = () => {
           <div name="post_type">
             <span aria-label="Portal option">Story</span>
           </div>
+          <span aria-label="Portal nameless">Nameless</span>
         </>,
         host
       )
@@ -291,6 +331,9 @@ const PortalInteractionProvider = withProvider({
 const DeferredSettings = () => {
   const { register, setValue } = useFormContext();
   const [writeFromEffect, setWriteFromEffect] = React.useState(false);
+  mocks.secondaryProgrammaticWrite.mockImplementation(() =>
+    setValue('title', 'Initialized title', { shouldDirty: true })
+  );
   const writeStory = () =>
     setValue('post_type', 'story', { shouldDirty: true });
   React.useEffect(() => {
@@ -318,6 +361,8 @@ const DeferredSettings = () => {
       />
       <div
         {...labelInteraction}
+        role="button"
+        tabIndex={0}
         data-testid="label-write"
       />
       <div
@@ -443,6 +488,22 @@ const TestProviderWithSettings = withProvider({
   maximumCharacters: 100,
 });
 
+const CanonicalSettings = () => (
+  <Canonical
+    label="Canonical URL"
+    name="canonical"
+    date={dayjs()}
+    postSelector={mocks.postSelector}
+  />
+);
+
+const CanonicalProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: CanonicalSettings,
+  maximumCharacters: 100,
+});
+
 const ThreadsTestProvider = withProvider({
   postComment: PostComment.POST,
   minimumCharacters: [],
@@ -452,6 +513,29 @@ const ThreadsTestProvider = withProvider({
 
 const selectChannel = (integration = channel) => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderProviderBeforeReadiness = (
+  Provider: React.ElementType,
+  integration: typeof channel,
+  settings: Record<string, unknown>
+) => {
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([integration]);
+  useLaunchStore.getState().setDummy(false);
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, settings);
+  useLaunchStore.getState().setCurrent(integration.id);
+  const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+  const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
+  mocks.swr.mockImplementation(() => ({
+    data: plugData,
+    isLoading: false,
+  }));
+  render(<Provider id={integration.id} ref={ref} />);
+  return ref;
 };
 
 const renderDeferredProvider = () => {
@@ -853,8 +937,8 @@ describe('withProvider selection lifecycle', () => {
   });
 
   it.each([
-    ['an unregistered and a nameless interaction', ['unregistered-interaction', 'nameless-interaction']],
-    ['two nameless interactions', ['nameless-interaction', 'nameless-interaction']],
+    ['an unregistered and a nameless interaction', ['unregistered-interaction', 'deferred-interaction']],
+    ['two nameless interactions', ['deferred-interaction', 'deferred-interaction']],
   ])('preserves a later write after %s', async (_label, interactions) => {
     const ref = renderAttributionScopeProvider();
     await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
@@ -933,6 +1017,99 @@ describe('withProvider selection lifecycle', () => {
     act(() => mocks.secondaryProgrammaticWrite());
 
     expect(ref?.current.getBaselineSettings().title).toBe('Initialized title');
+  });
+
+  it('expires no-op interactions at their task boundary', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.keyDown(await screen.findByTestId('nameless-interaction'), {
+      key: 'Tab',
+    });
+    fireEvent.click(await screen.findByTestId('static-interaction'));
+    fireEvent.input(await screen.findByTestId('local-search'), {
+      target: { value: 'local only' },
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => {
+      mocks.programmaticWrite();
+      mocks.secondaryProgrammaticWrite();
+    });
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'story',
+      title: 'Initialized title',
+    });
+  });
+
+  it('does not attribute a passive effect default after a claimed write', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('effect-default-interaction'));
+    await waitFor(() =>
+      expect(ref?.current.getValues().settings.title).toBe('Effect default')
+    );
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: 'Effect default',
+    });
+  });
+
+  it('does not merge a rapid repeat into an interaction that already claimed a write', async () => {
+    const ref = renderDeferredProvider();
+    const control = await screen.findByTestId('awaited-write');
+    fireEvent.click(control);
+    act(() => mocks.programmaticWrite());
+    fireEvent.click(control);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: '',
+    });
+  });
+
+  it('does not inherit a registered name from a portal host ancestor', async () => {
+    const ref = renderAttributionScopeProvider(false, true);
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByLabelText('Portal nameless'));
+    act(() => mocks.secondaryProgrammaticWrite());
+
+    expect(ref?.current.getBaselineSettings().title).toBe('');
+  });
+
+  it('rechecks a field that registers during the interaction before a deferred write', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.click(await screen.findByTestId('register-during-interaction'));
+    fireEvent.change(await screen.findByLabelText('Scope title'), {
+      target: { value: 'Edited title' },
+    });
+    act(() => mocks.programmaticWrite());
+
+    expect(ref?.current.getBaselineSettings()).toMatchObject({
+      post_type: 'post',
+      title: '',
+    });
+  });
+
+  it('keeps registration status from interaction creation after unregister', async () => {
+    const ref = renderAttributionScopeProvider();
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+    fireEvent.keyDown(await screen.findByLabelText('Scope title'), {
+      key: 'ArrowDown',
+    });
+    act(() => {
+      mocks.unregisterTitle();
+      mocks.programmaticWrite();
+    });
+
+    expect(ref?.current.getBaselineSettings().post_type).toBe('story');
   });
 
   it('clears pending edit keys when recovery settles without a fold', async () => {
@@ -1141,19 +1318,11 @@ describe('withProvider selection lifecycle', () => {
         },
       ],
     };
-    useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([redditChannel]);
-    useLaunchStore.getState().setDummy(false);
-    useLaunchStore
-      .getState()
-      .addOrRemoveSelectedIntegration(redditChannel, savedSubreddit);
-    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
-    const settingsRoot = document.createElement('div');
-    settingsRoot.id = 'social-settings';
-    document.body.appendChild(settingsRoot);
-    const plugData = { internalPlugs: [{ identifier: 'pending-plug' }] };
-    mocks.swr.mockImplementation(() => ({ data: plugData, isLoading: false }));
-    render(<RedditProvider id={redditChannel.id} ref={ref} />);
+    const ref = renderProviderBeforeReadiness(
+      RedditProvider,
+      redditChannel,
+      savedSubreddit
+    );
 
     fireEvent.change(await screen.findByDisplayValue('Saved title'), {
       target: { value: 'Edited title' },
@@ -1163,6 +1332,130 @@ describe('withProvider selection lifecycle', () => {
 
     expect(ref?.current.getBaselineSettings().subreddit[0].value.title).toBe(
       'Saved title'
+    );
+  });
+
+  it('keeps a delayed Reddit subreddit removal out of the baseline', async () => {
+    const redditChannel = {
+      ...channel,
+      id: 'reddit-remove-channel',
+      identifier: 'reddit',
+    };
+    const ref = renderProviderBeforeReadiness(RedditProvider, redditChannel, {
+      subreddit: [
+        {
+          value: {
+            id: 'subreddit-1',
+            subreddit: 'selfhosted',
+            title: 'First title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+        {
+          value: {
+            id: 'subreddit-2',
+            subreddit: 'postmill',
+            title: 'Second title',
+            type: 'self',
+            allow: ['self'],
+            flairs: [],
+            url: '',
+            media: [],
+          },
+        },
+      ],
+    });
+    let confirmDelete!: (confirmed: boolean) => void;
+    mocks.deleteDialog.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          confirmDelete = resolve;
+        })
+    );
+
+    fireEvent.click(
+      (await screen.findAllByRole('button', { name: 'Remove Subreddit' }))[1]
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      confirmDelete(true);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('button', { name: 'Remove Subreddit' })
+      ).toHaveLength(1)
+    );
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().subreddit).toHaveLength(2);
+  });
+
+  it('keeps a delayed Canonical post selection out of the baseline', async () => {
+    const canonicalChannel = {
+      ...channel,
+      id: 'canonical-channel',
+      identifier: 'canonical-test',
+    };
+    const ref = renderProviderBeforeReadiness(
+      CanonicalProvider,
+      canonicalChannel,
+      { canonical: '' }
+    );
+    let selectPost!: (url: string) => void;
+    mocks.postSelector.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          selectPost = resolve;
+        })
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Select post' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      selectPost('https://example.com/selected-post');
+      await Promise.resolve();
+    });
+    await screen.findByDisplayValue('https://example.com/selected-post');
+    fireEvent.click(await screen.findByTestId('internal-channels-ready'));
+    await waitFor(() => expect(ref?.current.isSettingsReady()).toBe(true));
+
+    expect(ref?.current.getBaselineSettings().canonical).toBe('');
+  });
+
+  it.each([
+    { name: 'Lemmy', Provider: LemmyProvider, label: 'Remove Community' },
+    { name: 'Warpcast', Provider: WarpcastProvider, label: 'Remove channel' },
+  ])('keeps the $name remove control semantic', async ({ Provider, label }) => {
+    const integration = {
+      ...channel,
+      id: `${label}-channel`,
+      identifier: label === 'Remove Community' ? 'lemmy' : 'warpcast',
+    };
+    renderProviderBeforeReadiness(Provider, integration, {
+      subreddit: [
+        {
+          value: {
+            id: 'community-1',
+            subreddit: 'selfhosted',
+            title: 'Saved title',
+            name: '',
+            url: '',
+            body: '',
+            media: [],
+          },
+        },
+      ],
+    });
+
+    expect(await screen.findByRole('button', { name: label })).toHaveProperty(
+      'type',
+      'button'
     );
   });
 
