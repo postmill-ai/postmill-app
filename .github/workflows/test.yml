@@ -223,6 +223,9 @@ jobs:
       - name: Deployment entrypoint unit tests
         run: node --test docker/entrypoint.test.mjs
 
+      - name: Docker PR workflow unit tests
+        run: node --test tools/check-docker-workflow.test.mjs
+
       - name: SDK publish tag contract unit tests
         run: node --test tools/release/publish-sdk-tag-contract.test.mjs
 

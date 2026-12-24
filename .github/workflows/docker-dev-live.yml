@@ -1,0 +1,38 @@
+---
+name: Docker development live
+
+on:
+  pull_request:
+    paths:
+      - 'docker/Dockerfile.dev-live'
+      - '.dockerignore'
+      - '.github/workflows/docker-dev-live.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: development-live-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v4
+      - name: Build development-live image
+        env:
+          CONTAINER_TAG: postmill-app:development-live-pr-${{ github.event.pull_request.number }}
+        run: |
+          docker buildx build --platform linux/amd64 \
+            --load \
+            -f docker/Dockerfile.dev-live \
+            -t "$CONTAINER_TAG" \
+            --pull \
+            --no-cache \
+            --provenance=false --sbom=false \
+            .
