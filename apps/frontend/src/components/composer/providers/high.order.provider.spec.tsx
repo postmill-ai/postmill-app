@@ -23,7 +23,7 @@ import WarpcastProvider from './warpcast/warpcast.provider';
 import { Canonical } from '@postmill-ai/react/form/canonical';
 
 vi.mock('@postmill-ai/frontend/components/composer/finisher/thread.finisher', () => ({
-  ThreadFinisher: () => null,
+  ThreadFinisher: (): null => null,
 }));
 import { Input } from '@postmill-ai/react/form/input';
 import { DribbbleDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
@@ -135,7 +135,7 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
-  default: () => null,
+  default: (): null => null,
 }));
 
 const channel = {
@@ -328,7 +328,7 @@ const PortalInteractionSettings = () => {
     ? createPortal(
         <>
           <input aria-label="Portal title" {...register('title')} />
-          <div name="post_type">
+          <div ref={(node) => node?.setAttribute('name', 'post_type')}>
             <span aria-label="Portal option">Story</span>
           </div>
           <span aria-label="Portal nameless">Nameless</span>
@@ -732,7 +732,9 @@ describe('withProvider selection lifecycle', () => {
     const [, fetcher, options] = mocks.swr.mock.calls.find(
       ([key]) => key === `internal-${channel.identifier}`
     )!;
-    const response = { internalPlugs: [] };
+    const response = {
+      internalPlugs: [] as Array<{ identifier: string }>,
+    };
     mocks.fetch
       .mockResolvedValueOnce({ ok: false, status: 403 })
       .mockResolvedValueOnce({ ok: false, status: 503 })
@@ -1396,9 +1398,9 @@ describe('withProvider selection lifecycle', () => {
             title: 'Saved title',
             type: 'self',
             allow: ['self'],
-            flairs: [],
+            flairs: [] as unknown[],
             url: '',
-            media: [],
+            media: [] as unknown[],
           },
         },
       ],
