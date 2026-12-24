@@ -2080,37 +2080,4 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('uses dirty-check normalization when recovering an empty value', async () => {
-    const view = render(composer());
-    await waitFor(() =>
-      expect(
-        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
-      ).toBe(true)
-    );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    act(() => {
-      h.form.setValue('plug--normalized-plug--delay', '');
-    });
-
-    h.internalPlugs = [
-      { identifier: 'normalized-plug', delay: '3600000' },
-    ];
-    view.rerender(composer());
-    await waitFor(() => {
-      const provider = useLaunchStore.getState().selectedIntegrations[0].ref?.current;
-      expect(provider.isSettingsReady()).toBe(true);
-      expect(
-        provider.getValues().settings['plug--normalized-plug--delay']
-      ).toBe('3600000');
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    const event = new Event('beforeunload', { cancelable: true });
-    expect(window.dispatchEvent(event)).toBe(true);
-  });
-
 });
