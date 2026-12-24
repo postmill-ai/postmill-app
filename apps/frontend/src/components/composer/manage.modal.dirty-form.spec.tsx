@@ -271,13 +271,26 @@ vi.mock('@postmill-ai/frontend/components/launches/internal.channels', async () 
         const timer = setTimeout(() => setLoaded(true), 20);
         return () => clearTimeout(timer);
       }, []);
+      // Apply a catalog plug's delay once when it (re)appears, not on every
+      // provider render: the provider rebuilds `plugs` each render, and
+      // re-applying would overwrite the user's edit. The real Plug never
+      // writes the delay at all.
+      const appliedDelays = React.useRef(new Map<string, unknown>());
       React.useEffect(() => {
+        const present = new Set(plugs.map((plug: TestPlug) => plug.identifier));
+        for (const identifier of appliedDelays.current.keys()) {
+          if (!present.has(identifier)) appliedDelays.current.delete(identifier);
+        }
         plugs.forEach((plug: TestPlug) => {
           form.setValue(
             `plug--${plug.identifier}--integrations`,
             plug.integrations ?? []
           );
-          if (plug.delay !== undefined) {
+          if (
+            plug.delay !== undefined &&
+            appliedDelays.current.get(plug.identifier) !== plug.delay
+          ) {
+            appliedDelays.current.set(plug.identifier, plug.delay);
             form.setValue(`plug--${plug.identifier}--delay`, plug.delay);
           }
         });
@@ -1927,7 +1940,15 @@ describe('ManageModal provider-form dirty baseline', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from post' }));
     h.internalPlugs = [{ identifier: 'saved', delay: '0' }];
     view.rerender(composer());
-    fireEvent.click(await screen.findByRole('button', { name: 'Toggle saved' }));
+    const toggle = await screen.findByRole('button', { name: 'Toggle saved' });
+    // Edit only once the returned plug has settled, as a user would; an edit
+    // before readiness is recorded against the returned default instead.
+    await expectSettled(() =>
+      expect(
+        useLaunchStore.getState().selectedIntegrations[0].ref?.current.isSettingsReady()
+      ).toBe(true)
+    );
+    fireEvent.click(toggle);
     fireEvent.change(
       document.querySelector('select[name="plug--saved--delay"]')!,
       { target: { value: '3600000' } }
