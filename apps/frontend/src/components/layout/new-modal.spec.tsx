@@ -209,6 +209,16 @@ describe('modal dismissal', () => {
     );
   });
 
+  it('keeps Tab on a dialog with no focusable controls', () => {
+    const dialog = renderModal({ withCloseButton: false });
+    expect(document.activeElement).toBe(dialog);
+
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(dialog);
+  });
+
   it('wraps Tab from the focused dialog container in both directions', () => {
     const offsetParent = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
