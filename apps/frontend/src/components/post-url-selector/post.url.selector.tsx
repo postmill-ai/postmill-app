@@ -1,7 +1,15 @@
 'use client';
 
 import { EventEmitter } from 'events';
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  FC,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { TopTitle } from '@postmill-ai/frontend/components/launches/helpers/top.title.component';
 import dayjs from 'dayjs';
 import useSWR from 'swr';
@@ -10,6 +18,7 @@ import removeMd from 'remove-markdown';
 import Image from 'next/image';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { useModalFocusTrap } from '@postmill-ai/frontend/components/layout/modal-focus';
 const postUrlEmitter = new EventEmitter();
 export const ShowPostSelector = () => {
   const [showPostSelector, setShowPostSelector] = useState(false);
@@ -94,6 +103,22 @@ export const PostSelector: FC<{
     onSelect(null);
     onClose();
   }, [onClose, onSelect]);
+  const dialogRef = useModalFocusTrap(!noModal);
+  const backdropMouseDown = useRef(false);
+  const titleId = useId();
+
+  useEffect(() => {
+    if (noModal) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
+    document.addEventListener('keydown', escape, true);
+    return () => document.removeEventListener('keydown', escape, true);
+  }, [cancel, noModal]);
+
   const select = useCallback(
     (id: string) => () => {
       onSelect(`(post:${id})`);
@@ -126,9 +151,34 @@ export const PostSelector: FC<{
     <>
       {(!noModal || data?.length > 0) && (
         <div
+          ref={dialogRef}
+          role={noModal ? undefined : 'dialog'}
+          aria-modal={noModal ? undefined : true}
+          aria-labelledby={noModal ? undefined : titleId}
+          tabIndex={noModal ? undefined : -1}
+          onMouseDown={
+            noModal
+              ? undefined
+              : (event) => {
+                  backdropMouseDown.current = event.target === event.currentTarget;
+                }
+          }
+          onClick={
+            noModal
+              ? undefined
+              : (event) => {
+                  if (
+                    backdropMouseDown.current &&
+                    event.target === event.currentTarget
+                  ) {
+                    cancel();
+                  }
+                  backdropMouseDown.current = false;
+                }
+          }
           className={
             !noModal
-              ? 'text-textColor fixed start-0 top-0 bg-primary/80 z-300 w-full h-full p-[60px] animate-fade'
+              ? 'text-textColor fixed start-0 top-0 bg-primary/80 z-300 w-full h-full p-[60px] animate-fade outline-hidden'
               : ''
           }
         >
@@ -141,7 +191,7 @@ export const PostSelector: FC<{
           >
             {!noModal && (
               <div className="flex">
-                <div className="flex-1">
+                <div className="flex-1" id={titleId}>
                   <TopTitle
                     title={t(
                       'select_post_before',
