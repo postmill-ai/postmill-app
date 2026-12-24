@@ -32,7 +32,9 @@ jobs:
         id: plan
         run: |
           git diff --name-only "${{ github.event.pull_request.base.sha }}" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files"
-          echo "images=$(node tools/docker-image-plan.mjs "$RUNNER_TEMP/changed-files")" >> "$GITHUB_OUTPUT"
+          PLAN="$(node tools/docker-image-plan.mjs "$RUNNER_TEMP/changed-files")"
+          printf '%s\n' "$PLAN"
+          echo "images=$PLAN" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.name }}-image

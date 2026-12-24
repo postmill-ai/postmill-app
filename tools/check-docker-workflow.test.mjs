@@ -22,7 +22,8 @@ test('Docker workflow builds selected images without publishing them', async () 
   }
   assert.match(workflow, /pull_request:\n    paths:/);
   assert.ok(workflow.includes('include: ${{ fromJSON(needs.plan.outputs.images) }}'));
-  assert.ok(workflow.includes('echo "images=$(node tools/docker-image-plan.mjs'));
+  assert.ok(workflow.includes('PLAN="$(node tools/docker-image-plan.mjs'));
+  assert.ok(workflow.includes('echo "images=$PLAN" >> "$GITHUB_OUTPUT"'));
   assert.ok(workflow.includes('uses: docker/setup-buildx-action@v4'));
   assert.ok(workflow.includes('docker buildx build --platform linux/amd64'));
   assert.ok(workflow.includes('--load'));
