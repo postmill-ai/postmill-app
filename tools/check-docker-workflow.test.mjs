@@ -89,3 +89,8 @@ test('each Docker image has an independent path-filtered PR build', async () => 
     }
   }
 });
+
+test('render image uses the repository pnpm version', async () => {
+  const dockerfile = await readFile('docker/Containerfile.render', 'utf8');
+  assert.ok(dockerfile.includes('pnpm@10.34.4'));
+});
