@@ -91,12 +91,12 @@ export function changedPackageVersions(baseLockfileText, currentLockfileText, lo
   return [...changed.values()].sort((left, right) => left.id.localeCompare(right.id));
 }
 
-function exactExclusions(value, settingName) {
+function exactExclusions(value, settingName, workspacePath) {
   if (value === undefined || value === null) {
     return new Set();
   }
   if (!Array.isArray(value)) {
-    throw new Error(`${settingName} must be an array of exact name@version selectors`);
+    throw new Error(`${workspacePath}: ${settingName} must be an array of exact name@version selectors`);
   }
   return new Set(value.map((selector) => {
     if (typeof selector === 'string' && !selector.includes('(')) {
@@ -108,7 +108,7 @@ function exactExclusions(value, settingName) {
         // Report the policy setting below rather than a generic package-key error.
       }
     }
-    throw new Error(`${settingName} entry is not an exact name@version selector: ${String(selector)}`);
+    throw new Error(`${workspacePath}: ${settingName} entry is not an exact name@version selector: ${String(selector)}`);
   }));
 }
 
@@ -122,16 +122,16 @@ export function readPolicy(workspaceText, workspacePath = 'pnpm-workspace.yaml')
     throw new Error(`${workspacePath} is empty`);
   }
   if (!Number.isFinite(workspace.minimumReleaseAge) || workspace.minimumReleaseAge < REQUIRED_MINIMUM_RELEASE_AGE) {
-    throw new Error(`minimumReleaseAge must be at least ${REQUIRED_MINIMUM_RELEASE_AGE} minutes`);
+    throw new Error(`${workspacePath}: minimumReleaseAge must be at least ${REQUIRED_MINIMUM_RELEASE_AGE} minutes`);
   }
   if (workspace.trustPolicy !== REQUIRED_TRUST_POLICY) {
-    throw new Error(`trustPolicy must be ${REQUIRED_TRUST_POLICY}`);
+    throw new Error(`${workspacePath}: trustPolicy must be ${REQUIRED_TRUST_POLICY}`);
   }
   return {
     workspacePath,
     minimumReleaseAge: workspace.minimumReleaseAge,
-    minimumReleaseAgeExclude: exactExclusions(workspace.minimumReleaseAgeExclude, 'minimumReleaseAgeExclude'),
-    trustPolicyExclude: exactExclusions(workspace.trustPolicyExclude, 'trustPolicyExclude'),
+    minimumReleaseAgeExclude: exactExclusions(workspace.minimumReleaseAgeExclude, 'minimumReleaseAgeExclude', workspacePath),
+    trustPolicyExclude: exactExclusions(workspace.trustPolicyExclude, 'trustPolicyExclude', workspacePath),
   };
 }
 

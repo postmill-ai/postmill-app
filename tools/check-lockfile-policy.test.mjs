@@ -153,6 +153,14 @@ test('policy requires the minimum age, no-downgrade, and exact exclusions', asyn
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0')), /minimumReleaseAgeExclude.*exact name@version/);
   assert.throws(() => readPolicy(workspaceText.replace('young-exempt@2.0.0', "'@scope/'")), /minimumReleaseAgeExclude.*exact name@version/);
   assert.throws(() => readPolicy('', 'e2e/pnpm-workspace.yaml'), /e2e\/pnpm-workspace\.yaml is empty/);
+  assert.throws(
+    () => readPolicy(workspaceText.replace('minimumReleaseAge: 1440', 'minimumReleaseAge: 1439'), 'e2e/pnpm-workspace.yaml'),
+    /e2e\/pnpm-workspace\.yaml: minimumReleaseAge must be at least 1440/,
+  );
+  assert.throws(
+    () => readPolicy(workspaceText.replace('young-exempt@2.0.0', 'young-exempt@^2.0.0'), 'e2e/pnpm-workspace.yaml'),
+    /e2e\/pnpm-workspace\.yaml: minimumReleaseAgeExclude entry/,
+  );
 });
 
 test('missing current registry metadata fails closed', () => {
