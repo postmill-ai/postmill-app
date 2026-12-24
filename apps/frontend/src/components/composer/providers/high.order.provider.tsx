@@ -329,6 +329,8 @@ export const withProvider = function <T extends object>(params: {
         number,
         {
           name: string | null;
+          plugIdentifier: string | null;
+          eventType: string;
           registered: boolean;
           claimed: boolean;
           timeout: ReturnType<typeof setTimeout>;
@@ -466,9 +468,6 @@ export const withProvider = function <T extends object>(params: {
         const plugIdentifier = target
           ?.closest('[data-plug-identifier]')
           ?.getAttribute('data-plug-identifier');
-        if (plugIdentifier && control) {
-          removedSavedPlugIdentifiers.current.delete(plugIdentifier);
-        }
         const tabOnNonInput =
           event.type === 'keydown' &&
           (event as React.KeyboardEvent).key === 'Tab' &&
@@ -485,6 +484,8 @@ export const withProvider = function <T extends object>(params: {
         }, deferred ? USER_INTERACTION_WINDOW_MS : 0);
         pendingUserInteractions.current.set(id, {
           name,
+          plugIdentifier,
+          eventType: event.type,
           registered,
           claimed: false,
           timeout,
@@ -581,7 +582,8 @@ export const withProvider = function <T extends object>(params: {
 
     useEffect(() => {
       const subscription = form.watch((values, { name }) => {
-        if (name && (!baselineCaptured.current || !settingsReady)) {
+        if (name) {
+          const key = name.split('.')[0];
           const pending = [...pendingUserInteractions.current].map(
             ([id, interaction]) => ({
               id,
@@ -598,36 +600,64 @@ export const withProvider = function <T extends object>(params: {
           ) =>
             !interaction.name ||
             !registered ||
-            interaction.name.split('.')[0] === name.split('.')[0];
+            interaction.name.split('.')[0] === key;
           const hasNamedInteraction = pending.some(
             ({ interaction, registered }) =>
               registered && matchesInteraction(interaction, registered)
           );
-          for (const { id, interaction, registered } of pending) {
-            if (
-              (!registered && hasNamedInteraction) ||
-              !matchesInteraction(interaction, registered)
-            ) {
-              continue;
-            }
-            const key = name.split('.')[0];
-            if (!earlyEditedSettings.current.has(key)) {
-              const previousValues = previousFormValues.current;
-              editedBaselineValues.current[key] = structuredClone(
-                Object.prototype.hasOwnProperty.call(previousValues, key)
-                  ? previousValues[key]
-                  : get(form.control._defaultValues, key)
-              );
-            }
-            earlyEditedSettings.current.add(key);
-            if (!registered) {
-              interaction.claimed = true;
-              clearTimeout(interaction.timeout);
-              if (pendingInteractionEvent.current?.id === id) {
-                pendingInteractionEvent.current = null;
+          const attributed = pending.filter(
+            ({ interaction, registered }) =>
+              !(!registered && hasNamedInteraction) &&
+              matchesInteraction(interaction, registered)
+          );
+          const removedIdentifier = /^plug--(.+?)--/.exec(key)?.[1];
+          if (
+            removedIdentifier &&
+            attributed.some(
+              ({ id, interaction }) =>
+                interaction.plugIdentifier === removedIdentifier &&
+                (interaction.eventType === 'input' ||
+                  interaction.eventType === 'change' ||
+                  browserInteractionId.current === id)
+            ) &&
+            removedSavedPlugIdentifiers.current.has(removedIdentifier)
+          ) {
+            removedSavedPlugIdentifiers.current.delete(removedIdentifier);
+            const liveSettings = form.getValues();
+            for (const [savedKey, savedValue] of Object.entries(
+              originalSavedSettings.current
+            )) {
+              if (
+                savedKey.startsWith(`plug--${removedIdentifier}--`) &&
+                !Object.prototype.hasOwnProperty.call(liveSettings, savedKey)
+              ) {
+                form.register(savedKey);
+                form.setValue(savedKey, structuredClone(savedValue), {
+                  shouldValidate: true,
+                });
               }
-              queueMicrotask(() => pendingUserInteractions.current.delete(id));
-              break;
+            }
+          }
+          if (!baselineCaptured.current || !settingsReady) {
+            for (const { id, interaction, registered } of attributed) {
+              if (!earlyEditedSettings.current.has(key)) {
+                const previousValues = previousFormValues.current;
+                editedBaselineValues.current[key] = structuredClone(
+                  Object.prototype.hasOwnProperty.call(previousValues, key)
+                    ? previousValues[key]
+                    : get(form.control._defaultValues, key)
+                );
+              }
+              earlyEditedSettings.current.add(key);
+              if (!registered) {
+                interaction.claimed = true;
+                clearTimeout(interaction.timeout);
+                if (pendingInteractionEvent.current?.id === id) {
+                  pendingInteractionEvent.current = null;
+                }
+                queueMicrotask(() => pendingUserInteractions.current.delete(id));
+                break;
+              }
             }
           }
         }
