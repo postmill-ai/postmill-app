@@ -2080,7 +2080,7 @@ describe('ManageModal provider-form dirty baseline', () => {
     );
   });
 
-  it('uses dirty-check normalization when recovering an empty value', async () => {
+  it('keeps a recovered empty plug value and stays clean', async () => {
     const view = render(composer());
     await waitFor(() =>
       expect(
