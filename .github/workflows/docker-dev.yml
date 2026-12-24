@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'docker/Dockerfile.dev'
+      - 'docker/docker-build.sh'
       - 'docker/nginx.conf'
       - '.dockerignore'
       - 'pnpm-lock.yaml'
