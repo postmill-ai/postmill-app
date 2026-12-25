@@ -13,7 +13,7 @@ export const metadata: ProviderMetadata = {
     "text-to-video"
   ],
   "hasModelList": false,
-  "docsUrl": "https://docs.beatapi.io",
+  "docsUrl": "https://beatapi.io/docs",
   "website": "https://beatapi.io",
   "description": {
     "en": "Use Muse Image 2 for stills and Muse Video 2 for 720p clips. Choose an image from your library to guide the video."
