@@ -103,7 +103,7 @@ A production-grade, layered editor inside your publishing workspace — no round
 - **Multi-format by design** — one editable file holds every channel variant (square post, portrait reel, story, and more), each with its own aspect ratio and layout. Export any variant to the media library, or attach the whole set to a multi-channel scheduled post.
 - **Templates** — save any design as a reusable, on-brand template for the team.
 
-Prefer to describe the design than draw it? The **AI Designer** drives the same production workflow through a conversational creative agent — see [47 built-in media tools](#-46-built-in-media-tools).
+Prefer to describe the design than draw it? The **AI Designer** drives the same production workflow through a conversational creative agent — see [47 built-in media tools](#-47-built-in-media-tools).
 
 ---
 

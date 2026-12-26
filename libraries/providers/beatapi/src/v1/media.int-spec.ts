@@ -177,6 +177,15 @@ describe('BeatAPI Media Studio', () => {
     await expect(adapter.pollJob(id, auth)).rejects.toThrow(/invalid task response/);
   });
 
+  it('returns a terminal failure without polling when the API key is empty', async () => {
+    const { adapter, recs } = setup(res(queued));
+    await expect(adapter.pollJob(id, { credentials: { apiKey: '' } })).resolves.toEqual({
+      status: 'failed',
+      error: 'BeatAPI API key is required',
+    });
+    expect(recs).toEqual([]);
+  });
+
   it.each([429, 503])('throws for retryable poll status %i', async (status) => {
     const { adapter } = setup(res('private detail', false, status));
     await expect(adapter.pollJob(id, auth)).rejects.toThrow(/BeatAPI/);

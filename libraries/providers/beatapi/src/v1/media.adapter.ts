@@ -150,6 +150,7 @@ class BeatApiAdapter extends BearerTokenMediaAdapter {
     options?: MediaCredentialOptions,
   ): Promise<MediaPollResult & { delay?: number }> {
     if (!validId(id)) return { status: 'failed', error: 'Invalid BeatAPI task ID.' };
+    if (!resolveApiKey(options)) return { status: 'failed', error: 'BeatAPI API key is required' };
     const res = await this._fetch(BASE + '/tasks/' + id, { headers: this._headers(options) });
     if (!res.ok) {
       await res.body?.cancel();
