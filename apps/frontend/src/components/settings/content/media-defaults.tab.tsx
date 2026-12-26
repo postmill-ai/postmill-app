@@ -199,6 +199,7 @@ const DESCRIPTOR_LOADERS: Record<string, () => Promise<StudioDescriptor>> = {
   deepinfra: async () =>
     (await import('../../media-tools/deepinfra/descriptor')).deepinfraDescriptor,
   gateway: async () => (await import('../../media-tools/gateway/descriptor')).gatewayDescriptor,
+  beatapi: async () => (await import('../../media-tools/beatapi/descriptor')).beatapiDescriptor,
   bedrock: async () => (await import('../../media-tools/bedrock/descriptor')).bedrockDescriptor,
   azure: async () => (await import('../../media-tools/azure/descriptor')).azureDescriptor,
   xai: async () => (await import('../../media-tools/xai/descriptor')).xaiDescriptor,

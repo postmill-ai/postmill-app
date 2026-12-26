@@ -2,7 +2,7 @@ import React from 'react';
 
 /**
  * The single enumeration of every tool under /media — 2 Platform tools,
- * 38 provider studios and 6 stock browsers.
+ * 39 provider studios and 6 stock browsers.
  *
  * Both the media rail (`app/(app)/(site)/media/layout.tsx`) and the /media index
  * read from here. `SORTED_MEDIA_TABS` is sorted once at module scope on purpose:
@@ -80,6 +80,17 @@ export const MEDIA_TABS: MediaTab[] = [
         <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
         <path d="M2 2l7.586 7.586" />
         <circle cx="11" cy="11" r="2" />
+      </svg>
+    ),
+  },
+  {
+    href: '/media/beatapi',
+    badges: ['Image', 'Video'],
+    label: 'BeatAPI',
+    section: 'Providers',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+        <path d="M2 12h5l3-9 4 18 3-9h5" />
       </svg>
     ),
   },

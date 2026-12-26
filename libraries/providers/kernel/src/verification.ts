@@ -15,6 +15,7 @@ export const BETA_PROVIDER_KEYS: ReadonlySet<string> = new Set<string>([
   // AI — OpenAI-compatible hub built without a live key
   'ai/demonroute',
   // Media — bespoke own-key studios built without a live key
+  'media/beatapi',
   'media/wan',
   'media/higgsfield',
   'media/ltx',

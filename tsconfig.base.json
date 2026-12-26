@@ -103,6 +103,12 @@
       "@postmill-ai/provider-backblaze-b2/*": [
         "libraries/providers/backblaze-b2/src/*"
       ],
+      "@postmill-ai/provider-beatapi": [
+        "libraries/providers/beatapi/src"
+      ],
+      "@postmill-ai/provider-beatapi/*": [
+        "libraries/providers/beatapi/src/*"
+      ],
       "@postmill-ai/provider-bedrock": [
         "libraries/providers/bedrock/src"
       ],

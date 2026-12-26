@@ -19,7 +19,7 @@ import { MEDIA_QUEUE_HREF } from '@postmill-ai/frontend/components/dashboard/des
 
 // The render queue is pinned above the studio sections rather than added to
 // MEDIA_TABS: it reports on the studios, it isn't one of them, and the tab
-// counts (46 = 2 platform + 38 provider + 6 stock) are a documented invariant.
+// counts (47 = 2 platform + 39 provider + 6 stock) are a documented invariant.
 const QueueIcon = () => (
   <svg
     width="18"

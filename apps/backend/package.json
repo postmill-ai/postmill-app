@@ -21,6 +21,7 @@
     "@postmill-ai/provider-apple": "workspace:*",
     "@postmill-ai/provider-azure": "workspace:*",
     "@postmill-ai/provider-backblaze-b2": "workspace:*",
+    "@postmill-ai/provider-beatapi": "workspace:*",
     "@postmill-ai/provider-bedrock": "workspace:*",
     "@postmill-ai/provider-bitdeer": "workspace:*",
     "@postmill-ai/provider-bitly": "workspace:*",

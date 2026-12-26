@@ -335,6 +335,9 @@ importers:
       '@postmill-ai/provider-backblaze-b2':
         specifier: workspace:*
         version: file:libraries/providers/backblaze-b2(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@postmill-ai/provider-beatapi':
+        specifier: workspace:*
+        version: file:libraries/providers/beatapi(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@postmill-ai/provider-bedrock':
         specifier: workspace:*
         version: file:libraries/providers/bedrock(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
@@ -1872,6 +1875,12 @@ importers:
         version: file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@6.29.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@6.29.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
 
   libraries/providers/backblaze-b2:
+    dependencies:
+      '@postmill-ai/provider-kernel':
+        specifier: workspace:*
+        version: file:libraries/providers/kernel(@opentelemetry/api@1.10.0)(google-auth-library@9.15.1)(zod@4.6.7)
+
+  libraries/providers/beatapi:
     dependencies:
       '@postmill-ai/provider-kernel':
         specifier: workspace:*
@@ -8342,6 +8351,10 @@ packages:
 
   '@postmill-ai/provider-backblaze-b2@file:libraries/providers/backblaze-b2':
     resolution: {directory: libraries/providers/backblaze-b2, type: directory}
+    engines: {node: '>=24.0.0 <25.0.0'}
+
+  '@postmill-ai/provider-beatapi@file:libraries/providers/beatapi':
+    resolution: {directory: libraries/providers/beatapi, type: directory}
     engines: {node: '>=24.0.0 <25.0.0'}
 
   '@postmill-ai/provider-bedrock@file:libraries/providers/bedrock':
@@ -30880,6 +30893,23 @@ snapshots:
       - zod
 
   '@postmill-ai/provider-backblaze-b2@file:libraries/providers/backblaze-b2(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
+    dependencies:
+      '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+    transitivePeerDependencies:
+      - '@aws-sdk/credential-provider-node'
+      - '@opentelemetry/api'
+      - '@opentelemetry/exporter-trace-otlp-proto'
+      - '@opentelemetry/sdk-trace-base'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - google-auth-library
+      - openai
+      - supports-color
+      - undici
+      - ws
+      - zod
+
+  '@postmill-ai/provider-beatapi@file:libraries/providers/beatapi(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)':
     dependencies:
       '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
     transitivePeerDependencies:
